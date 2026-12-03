@@ -106,6 +106,7 @@ function resolveContractCandidates(explicitPath?: string): string[] {
   const envPath = process.env.DEV_ORCHESTRATOR_VERSION_FLOOR_FILE?.trim()
   const candidates = [
     envPath || '',
+    path.resolve(__dirname, 'desktop-version-floor.json'),
     path.resolve(__dirname, '..', 'desktop-version-floor.json'),
     path.resolve(__dirname, '..', '..', 'desktop-version-floor.json'),
     path.resolve(__dirname, '..', '..', '..', 'desktop-version-floor.json'),

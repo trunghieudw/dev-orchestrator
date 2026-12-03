@@ -3,6 +3,8 @@ node_modules/
 dist/
 client/dist/
 server/dist/
+desktop/dist/
+desktop/resources/
 *.tsbuildinfo
 *.log
 

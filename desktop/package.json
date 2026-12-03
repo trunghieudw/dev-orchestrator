@@ -1,0 +1,25 @@
+{
+  "name": "desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Electron desktop shell for Dev Orchestrator",
+  "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
+  "license": "MIT",
+  "main": "dist/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit --pretty false",
+    "build": "tsc --noEmit --pretty false && tsc",
+    "dev": "npm run build && electron .",
+    "test": "tsx --test src/backup.test.ts src/settings.test.ts"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "electron": "35.7.5",
+    "electron-builder": "^26.0.12",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

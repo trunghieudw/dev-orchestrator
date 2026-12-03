@@ -5,7 +5,7 @@ import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
 import { localDateString } from '../utils/jira-time'
 import { readDailyConfig } from './daily-config.service'
 import { formatHoursMinutes, decideAutoAction, evaluateSchedulerGate } from './daily-allocate'
-import { buildDailyPlan, executeBatchLogwork, savePendingNoActivity, type HistoryRun } from './daily-logwork.service'
+import { buildDailyPlan, executeBatchLogwork, getActiveLogworkSubmissions, savePendingNoActivity, type HistoryRun } from './daily-logwork.service'
 import { peekDueReminders, type DueNote } from './notes.service'
 
 export type SchedulerStatusName = 'idle' | 'skipped_already_full' | 'pending_no_activity' | 'reminder_ready' | 'submitted' | 'error'
@@ -80,6 +80,7 @@ export async function getSchedulerStatus(now = new Date()): Promise<
     reminder: boolean
     today: string
     dueNotes: DueNote[]
+    activeSubmissions: number
   }
 > {
   const [config, state, dueNotes] = await Promise.all([readDailyConfig(), readState(), refreshDueNotes(now)])
@@ -95,6 +96,7 @@ export async function getSchedulerStatus(now = new Date()): Promise<
     reminder: fresh && state.status === 'reminder_ready',
     today,
     dueNotes,
+    activeSubmissions: getActiveLogworkSubmissions(),
   }
 }
 

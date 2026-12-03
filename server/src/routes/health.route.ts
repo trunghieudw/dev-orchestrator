@@ -6,6 +6,7 @@ import { ApiError } from '../utils/http'
 import { auditStorageSchemas, SchemaVersionTooNewError } from '../utils/storage-guard'
 import { evaluateVersionFloor } from '../utils/version-floor'
 import * as confluenceService from '../services/confluence.service'
+import { getActiveLogworkSubmissions } from '../services/daily-logwork.service'
 import * as jiraService from '../services/jira.service'
 import { inspectRepos } from '../services/git.service'
 
@@ -41,6 +42,7 @@ healthRouter.get('/', async (_req, res, next) => {
           repos: [],
           storageGuard,
           versionFloor,
+          activeSubmissions: getActiveLogworkSubmissions(),
         })
         return
       }
@@ -73,6 +75,7 @@ healthRouter.get('/', async (_req, res, next) => {
       repos,
       storageGuard,
       versionFloor,
+      activeSubmissions: getActiveLogworkSubmissions(),
     })
   } catch (error) {
     next(error)
