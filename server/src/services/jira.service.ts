@@ -1013,6 +1013,98 @@ export async function applyPostWorklogHandoff(
   return { transition, assigned, rule, warnings }
 }
 
+export type DirectHandoffIo = {
+  addComment?: typeof addComment
+  transitionIssue?: typeof transitionIssue
+  getIssueHandoffMeta?: typeof getIssueHandoffMeta
+  assignIssueToUser?: typeof assignIssueToUser
+}
+
+export type DirectHandoffServiceResult = {
+  ok: boolean
+  comment: { ok: boolean; error?: string } | null
+  transition: { ok: boolean; error?: string } | null
+  assigned: { ok: true; assignee: string } | { ok: false; error: string } | null
+  warnings: string[]
+}
+
+export async function executeDirectHandoff(
+  rawKey: string,
+  input: {
+    commentBody?: string
+    transitionId?: string
+    assignToReporter?: boolean
+  },
+  io: DirectHandoffIo = {},
+): Promise<DirectHandoffServiceResult> {
+  const key = normalizeIssueKey(rawKey)
+  const commentBody = input.commentBody?.trim() || ''
+  const transitionId = input.transitionId?.trim() || ''
+  const wantAssign = Boolean(input.assignToReporter)
+
+  if (!commentBody && !transitionId && !wantAssign) {
+    throw new ApiError(400, 'Cần nội dung comment QA, transition hoặc tùy chọn giao lại cho người tạo để bàn giao')
+  }
+
+  const runAddComment = io.addComment ?? addComment
+  const runTransition = io.transitionIssue ?? transitionIssue
+  const runGetMeta = io.getIssueHandoffMeta ?? getIssueHandoffMeta
+  const runAssign = io.assignIssueToUser ?? assignIssueToUser
+
+  let comment: { ok: boolean; error?: string } | null = null
+  let transition: { ok: boolean; error?: string } | null = null
+  let assigned: { ok: true; assignee: string } | { ok: false; error: string } | null = null
+  const warnings: string[] = []
+
+  if (commentBody) {
+    try {
+      await runAddComment(key, commentBody)
+      comment = { ok: true }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Lỗi gửi comment QA'
+      comment = { ok: false, error: message }
+      warnings.push(`Không gửi được comment QA: ${message}`)
+    }
+  }
+
+  if (transitionId) {
+    try {
+      await runTransition(key, transitionId)
+      transition = { ok: true }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Lỗi chuyển trạng thái'
+      transition = { ok: false, error: message }
+      warnings.push(`Không chuyển được trạng thái: ${message}`)
+    }
+  }
+
+  if (wantAssign) {
+    try {
+      const meta = await runGetMeta(key)
+      if (!meta.subtask) {
+        const reporter = meta.reporter
+        if (!reporter || (!reporter.name && !reporter.accountId)) {
+          const msg = 'Issue chưa có thông tin người tạo (reporter) để assign lại'
+          assigned = { ok: false, error: msg }
+          warnings.push(msg)
+        } else {
+          await runAssign(key, reporter)
+          assigned = {
+            ok: true,
+            assignee: reporter.displayName || reporter.name || reporter.accountId || 'Reporter',
+          }
+        }
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Lỗi assign lại người tạo'
+      assigned = { ok: false, error: msg }
+      warnings.push(`Assign lại người tạo thất bại: ${msg}`)
+    }
+  }
+
+  return { ok: warnings.length === 0, comment, transition, assigned, warnings }
+}
+
 export async function addComment(rawKey: string, body: string): Promise<void> {
   const key = normalizeIssueKey(rawKey)
   const text = body.trim()

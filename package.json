@@ -27,7 +27,7 @@
     "capture:showcase": "node scripts/capture-showcase.mjs",
     "desktop:build": "npm run build && node scripts/prepare-desktop-server.mjs && npm run build -w desktop",
     "desktop:dev": "npm run desktop:build && npm run dev -w desktop",
-    "test": "npm run test -w server && npm run test -w desktop",
+    "test": "npm run test -w server && npm run test -w client && npm run test -w desktop",
     "verify:zero-leak": "node scripts/verify-zero-leak.mjs",
     "sign:release": "powershell -ExecutionPolicy Bypass -File scripts/sign-and-hash.ps1",
     "verify:release": "powershell -ExecutionPolicy Bypass -File scripts/sign-and-hash.ps1 -VerifyOnly",

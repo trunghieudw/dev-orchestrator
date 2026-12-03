@@ -6,6 +6,7 @@ import { buildSuggestedComment } from '../../../server/src/utils/commit-comment'
 import { resolvePostWorklogRule, shouldAutoSetEstimate } from '../../../server/src/utils/handoff-rules'
 import { formatSecondsToDuration, roundUpToQuarterSeconds, tryParseDuration } from '../../../server/src/utils/jira-time'
 import { estimateBarTone, type EstimateBarTone } from '../semantic'
+import { toSafeHttpUrl } from '../utils/safe-url'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { ConfirmModal } from './ConfirmModal'
 import { DateTimePicker } from './DatePicker'
@@ -354,9 +355,11 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
               {loading ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--faint)]" /> : null}
             </h1>
           </div>
-          <a href={issueUrl} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
-            Mở Jira <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+          {toSafeHttpUrl(issueUrl) ? (
+            <a href={toSafeHttpUrl(issueUrl)} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
+              Mở Jira <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </a>
+          ) : null}
         </div>
 
         {loadError ? (
@@ -713,9 +716,9 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
                     API Test: {qaHandoff.apiEvidence.cases.filter((c) => c.lastRun.ok).length}/{qaHandoff.apiEvidence.cases.length} pass
                   </StatusBadge>
                 ) : null}
-                {qaHandoff.apiEvidence?.postmanUrl ? (
+                {toSafeHttpUrl(qaHandoff.apiEvidence?.postmanUrl) ? (
                   <a
-                    href={qaHandoff.apiEvidence.postmanUrl}
+                    href={toSafeHttpUrl(qaHandoff.apiEvidence?.postmanUrl)}
                     target="_blank"
                     rel="noreferrer"
                     className="link text-[11.5px]"
@@ -815,23 +818,35 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
                   type="button"
                   disabled={handoffSending || (!qaBody.trim() && !(doTransition && transitionId))}
                   onClick={() => {
+                    const effectiveTransitionId = doTransition && transitionId ? transitionId : undefined
+                    const effectiveAssign = Boolean(
+                      !issueMeta?.subtask && issueMeta?.reporter && doTransition && assignToReporter,
+                    )
                     setHandoffSending(true)
                     void postTaskDirectHandoff(taskKey, {
                       commentBody: qaBody.trim() || undefined,
-                      transitionId: doTransition && transitionId ? transitionId : undefined,
+                      transitionId: effectiveTransitionId,
+                      assignToReporter: effectiveAssign,
                     })
                       .then((res) => {
+                        const anySucceeded = Boolean(res.comment?.ok || res.transition?.ok || res.assigned?.ok)
+                        if (anySucceeded) {
+                          onLogged()
+                          void loadView()
+                        }
                         if (res.warnings.length > 0) {
                           onNotify(res.warnings.join(' · '), 'err')
                         } else {
+                          const parts: string[] = []
+                          if (res.comment?.ok) parts.push('gửi phiếu QA')
+                          if (res.transition?.ok) parts.push('chuyển trạng thái')
+                          if (res.assigned?.ok) parts.push(`giao lại cho ${res.assigned.assignee}`)
                           onNotify(
-                            doTransition && transitionId
-                              ? `Đã gửi phiếu QA & chuyển trạng thái ${taskKey}`
-                              : `Đã gửi comment QA lên ${taskKey}`,
+                            parts.length > 0
+                              ? `Đã ${parts.join(' · ')} (${taskKey})`
+                              : `Đã bàn giao ${taskKey}`,
                             'ok',
                           )
-                          onLogged()
-                          void loadView()
                         }
                       })
                       .catch((err) => onNotify(errorText(err), 'err'))

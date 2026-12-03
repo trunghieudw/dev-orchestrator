@@ -26,13 +26,14 @@ import {
 } from '../api/client'
 import { jiraStatusTone } from '../semantic'
 import type { CheckResult, CheckState, TaskAuditDetail } from '../types'
+import { toSafeHttpUrl } from '../utils/safe-url'
 import { ConfirmModal } from './ConfirmModal'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
   taskKey: string
   onNotify: (message: string, tone: 'ok' | 'err') => void
-  onCopy: (text: string) => void
+  onCopy: (text: string, successMessage?: string) => void
   onAuditUpdated?: (detail: TaskAuditDetail) => void
   onOpenApiStaging: () => void
   onReopenWork: (suggestBugfix: boolean) => void
@@ -207,15 +208,19 @@ export function TaskAuditPanel({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={detail.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="key link inline-flex items-center gap-1"
-                >
-                  {detail.key}
-                  <ExternalLink size={12} strokeWidth={1.5} />
-                </a>
+                {toSafeHttpUrl(detail.url) ? (
+                  <a
+                    href={toSafeHttpUrl(detail.url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="key link inline-flex items-center gap-1"
+                  >
+                    {detail.key}
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                  </a>
+                ) : (
+                  <span className="key">{detail.key}</span>
+                )}
                 <StatusBadge
                   tone={jiraStatusTone(detail.statusName, detail.statusCategory)}
                   surface="white"
@@ -474,35 +479,45 @@ export function TaskAuditPanel({
             <div className="space-y-2 rounded-xl bg-white p-3">
               <div className="text-[11px] font-medium uppercase tracking-wide text-[#71717A]">Liên kết ngoài</div>
               <div className="flex flex-wrap gap-2">
-                <a href={detail.links.jiraUrl} target="_blank" rel="noreferrer" className="btn btn-xs">
-                  <ExternalLink size={12} strokeWidth={1.5} />
-                  <span>Jira ({detail.key})</span>
-                </a>
-                {detail.links.postmanUrl ? (
-                  <a href={detail.links.postmanUrl} target="_blank" rel="noreferrer" className="btn btn-xs">
+                {toSafeHttpUrl(detail.links.jiraUrl) ? (
+                  <a href={toSafeHttpUrl(detail.links.jiraUrl)} target="_blank" rel="noreferrer" className="btn btn-xs">
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                    <span>Jira ({detail.key})</span>
+                  </a>
+                ) : null}
+                {toSafeHttpUrl(detail.links.postmanUrl) ? (
+                  <a href={toSafeHttpUrl(detail.links.postmanUrl)} target="_blank" rel="noreferrer" className="btn btn-xs">
                     <ExternalLink size={12} strokeWidth={1.5} />
                     <span>Postman Collection</span>
                   </a>
                 ) : null}
-                {detail.links.confluenceUrls.map((doc, idx) => (
-                  <a
-                    key={doc.url}
-                    href={doc.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-xs max-w-[240px]"
-                    title={doc.title || doc.url}
-                  >
-                    <ExternalLink size={12} strokeWidth={1.5} className="shrink-0" />
-                    <span className="truncate">{doc.title || `Confluence #${idx + 1}`}</span>
-                  </a>
-                ))}
-                {detail.links.figmaUrls.map((url, idx) => (
-                  <a key={url} href={url} target="_blank" rel="noreferrer" className="btn btn-xs">
-                    <ExternalLink size={12} strokeWidth={1.5} />
-                    <span>Figma #{idx + 1}</span>
-                  </a>
-                ))}
+                {detail.links.confluenceUrls.map((doc, idx) => {
+                  const safeDocUrl = toSafeHttpUrl(doc.url)
+                  if (!safeDocUrl) return null
+                  return (
+                    <a
+                      key={doc.url}
+                      href={safeDocUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-xs max-w-[240px]"
+                      title={doc.title || safeDocUrl}
+                    >
+                      <ExternalLink size={12} strokeWidth={1.5} className="shrink-0" />
+                      <span className="truncate">{doc.title || `Confluence #${idx + 1}`}</span>
+                    </a>
+                  )
+                })}
+                {detail.links.figmaUrls.map((url, idx) => {
+                  const safeFigmaUrl = toSafeHttpUrl(url)
+                  if (!safeFigmaUrl) return null
+                  return (
+                    <a key={url} href={safeFigmaUrl} target="_blank" rel="noreferrer" className="btn btn-xs">
+                      <ExternalLink size={12} strokeWidth={1.5} />
+                      <span>Figma #{idx + 1}</span>
+                    </a>
+                  )
+                })}
               </div>
             </div>
 
@@ -545,7 +560,7 @@ export function TaskAuditPanel({
                     {entry.path ? (
                       <button
                         type="button"
-                        onClick={() => onCopy(entry.path!)}
+                        onClick={() => onCopy(entry.path!, 'Đã copy đường dẫn file')}
                         className="btn btn-xs shrink-0"
                         title="Copy đường dẫn file"
                       >

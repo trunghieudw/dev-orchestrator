@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toSafeHttpUrl } from '../utils/safe-url'
 
 export type DesktopUpdateChannel = 'stable' | 'beta'
 
@@ -150,11 +151,13 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void }): UseDes
 
   const openExternal = useCallback(
     async (url: string) => {
+      const safeUrl = toSafeHttpUrl(url)
+      if (!safeUrl) return
       if (api) {
-        await api.openExternal(url)
+        await api.openExternal(safeUrl)
         return
       }
-      window.open(url, '_blank', 'noopener,noreferrer')
+      window.open(safeUrl, '_blank', 'noopener,noreferrer')
     },
     [api],
   )

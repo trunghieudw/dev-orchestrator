@@ -7,7 +7,6 @@ desktop/dist/
 desktop/resources/
 *.tsbuildinfo
 *.log
-.DS_Store
 
 # Zero-Leak: User secrets, local workspace config, runtime data & generated artifacts
 .env
@@ -25,3 +24,7 @@ docs/screenshots/
 *.cer
 release/
 SHA256SUMS.txt
+
+# OS artifacts
+.DS_Store
+**/.DS_Store

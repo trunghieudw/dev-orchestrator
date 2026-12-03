@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent,
 import { createPortal } from 'react-dom'
 import { createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
 import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
+import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
 import { StatusBadge } from './StatusBadge'
 
 type Doc = { url: string; title: string; markdown: string; selected: boolean; error: string | null }
@@ -66,7 +67,7 @@ type Props = {
   onExportSettled: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onGitResult: (payload: { specPath: string | null; kickoffPath: string | null; kickoff: string; results: BranchResult[] }) => void
-  onCopy: (text: string) => void
+  onCopy: (text: string, successMessage?: string) => void
 }
 
 const BRANCH_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
@@ -175,30 +176,32 @@ function DescriptionReadableView({
         const imgMatches = [...clean.matchAll(/!\[([^\]]*)\]\(([^)\s]+)\)/g)]
         if (imgMatches.length > 0) {
           const textWithoutImgs = clean.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '').trim()
+          const safeImgs = imgMatches
+            .map((m) => ({ alt: m[1] || 'Jira image', src: toSafeImageSrc(m[2]) }))
+            .filter((img): img is { alt: string; src: string } => Boolean(img.src))
+          if (safeImgs.length === 0 && !textWithoutImgs) return null
           return (
             <div key={idx} className="space-y-2">
               {textWithoutImgs ? <p className="whitespace-pre-wrap break-words text-[#27272A]">{textWithoutImgs}</p> : null}
-              <div className="flex flex-wrap gap-2">
-                {imgMatches.map((m, mIdx) => {
-                  const alt = m[1] || 'Jira image'
-                  const src = m[2] || ''
-                  return (
+              {safeImgs.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {safeImgs.map((img, mIdx) => (
                     <button
-                      key={`${src}-${mIdx}`}
+                      key={`${img.src}-${mIdx}`}
                       type="button"
-                      onClick={() => onZoomImage(src, alt)}
+                      onClick={() => onZoomImage(img.src, img.alt)}
                       className="group relative overflow-hidden rounded-[10px] border border-[#EBEBEB] bg-[#FAFAFA]"
                       title="Bấm để phóng to kiểm tra ảnh"
                     >
-                      <img src={src} alt={alt} className="max-h-44 max-w-[260px] object-contain" loading="lazy" />
+                      <img src={img.src} alt={img.alt} className="max-h-44 max-w-[260px] object-contain" loading="lazy" />
                       <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[10.5px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
-                        <Maximize2 size={10} />
+                        <Maximize2 size={10} strokeWidth={1.5} />
                         Phóng to
                       </span>
                     </button>
-                  )
-                })}
-              </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           )
         }
@@ -387,7 +390,9 @@ export function TaskPackBuilder({
   }
 
   function openAdHocZoom(src: string, alt: string) {
-    const existingIdx = galleryItems.findIndex((item) => item.src === src)
+    const safeSrc = toSafeImageSrc(src)
+    if (!safeSrc) return
+    const existingIdx = galleryItems.findIndex((item) => item.src === safeSrc)
     setLightboxActualSize(false)
     if (existingIdx >= 0) {
       setAdHocLightbox(null)
@@ -395,7 +400,7 @@ export function TaskPackBuilder({
       return
     }
     setLightboxIndex(null)
-    setAdHocLightbox({ id: 'inline', title: alt, subtitle: 'Ảnh trong mô tả Jira', src })
+    setAdHocLightbox({ id: 'inline', title: alt, subtitle: 'Ảnh trong mô tả Jira', src: safeSrc })
   }
 
   useEffect(() => {
@@ -591,6 +596,14 @@ export function TaskPackBuilder({
   const descriptionModified = descriptionDraft !== (context.issue.descriptionMarkdown || '')
   const selectedJiraAttCount = jiraAttachments.filter((att) => att.selected).length
   const activeLightbox = adHocLightbox ?? (lightboxIndex != null ? galleryItems[lightboxIndex] ?? null : null)
+  const safeIssueUrl = toSafeHttpUrl(context.issue.url)
+  const safeLightboxImgSrc = activeLightbox ? toSafeImageSrc(activeLightbox.src) : undefined
+  const safeLightboxLinkHref = activeLightbox
+    ? toSafeHttpUrl(activeLightbox.src) ??
+      (/^\/api\/jira\/attachments\/[A-Za-z0-9._-]+\/content(?:\?thumb=(?:1|true))?$/i.test(activeLightbox.src.trim())
+        ? activeLightbox.src.trim()
+        : undefined)
+    : undefined
 
   return (
     <section className="pane">
@@ -609,9 +622,11 @@ export function TaskPackBuilder({
               </div>
             ) : null}
           </div>
-          <a href={context.issue.url} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
-            Mở Jira <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+          {safeIssueUrl ? (
+            <a href={safeIssueUrl} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
+              Mở Jira <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </a>
+          ) : null}
         </div>
 
         {context.warnings.length > 0 ? (
@@ -704,7 +719,9 @@ export function TaskPackBuilder({
                     <span className="text-[11px] text-[#71717A]">Bấm vào ảnh để phóng to kiểm tra</span>
                   </div>
                   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {jiraAttachments.map((att) => (
+                    {jiraAttachments.map((att) => {
+                      const safeThumbSrc = toSafeImageSrc(att.thumbnailUrl)
+                      return (
                       <div
                         key={att.id}
                         className="flex items-center gap-2.5 rounded-[10px] border border-[#EBEBEB] bg-white p-2"
@@ -715,14 +732,16 @@ export function TaskPackBuilder({
                           className="group relative h-14 w-20 shrink-0 overflow-hidden rounded-md border border-[#F4F4F5] bg-[#FAFAFA]"
                           title={`Phóng to ${att.filename}`}
                         >
-                          <img
-                            src={att.thumbnailUrl}
-                            alt={att.filename}
-                            className="h-full w-full object-cover"
-                            loading="lazy"
-                          />
+                          {safeThumbSrc ? (
+                            <img
+                              src={safeThumbSrc}
+                              alt={att.filename}
+                              className="h-full w-full object-cover"
+                              loading="lazy"
+                            />
+                          ) : null}
                           <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
-                            <ZoomIn size={15} strokeWidth={1.75} />
+                            <ZoomIn size={15} strokeWidth={1.5} />
                           </span>
                         </button>
                         <div className="min-w-0 flex-1">
@@ -750,7 +769,8 @@ export function TaskPackBuilder({
                           </label>
                         </div>
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               ) : null}
@@ -805,8 +825,9 @@ export function TaskPackBuilder({
                   className="icon-btn icon-btn-sm"
                   onClick={() => setDocs((current) => current.filter((item) => item.url !== doc.url))}
                   title="Xóa"
+                  aria-label={`Xóa tài liệu ${doc.title}`}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </button>
               </li>
             ))}
@@ -834,8 +855,8 @@ export function TaskPackBuilder({
             {figmaUrls.map((url) => (
               <div key={url} className="flex items-center gap-2 text-xs">
                 <span className="min-w-0 flex-1 truncate font-mono" title={url}>{url}</span>
-                <button type="button" className="icon-btn icon-btn-sm" onClick={() => setFigmaUrls((current) => current.filter((item) => item !== url))} title="Xóa">
-                  <Trash2 className="h-3.5 w-3.5" />
+                <button type="button" className="icon-btn icon-btn-sm" onClick={() => setFigmaUrls((current) => current.filter((item) => item !== url))} title="Xóa" aria-label="Xóa link Figma">
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </button>
               </div>
             ))}
@@ -1123,15 +1144,18 @@ export function TaskPackBuilder({
         <button type="button" disabled={busy !== null} onClick={() => void exportPack(true)} className="btn">
           {busy === 'both' ? 'Đang chạy...' : 'Xuất Task Pack + Tạo nhánh Git'}
         </button>
-        <button type="button" onClick={() => onCopy(kickoffDraft)} className="btn btn-ghost">
+        <button type="button" onClick={() => onCopy(kickoffDraft, 'Đã copy kickoff prompt')} className="btn btn-ghost">
           Copy Kickoff Prompt
         </button>
       </footer>
 
       {/* Image Lightbox Modal */}
-      {activeLightbox
+      {activeLightbox && safeLightboxImgSrc
         ? createPortal(
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={activeLightbox.title}
               className="fixed inset-0 z-[140] flex flex-col bg-black/85 text-white"
               onClick={() => {
                 setLightboxIndex(null)
@@ -1159,14 +1183,16 @@ export function TaskPackBuilder({
                   >
                     {lightboxActualSize ? 'Thu vừa khung' : 'Kích thước gốc 100%'}
                   </button>
-                  <a
-                    href={activeLightbox.src}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[12px] font-medium hover:bg-white/20"
-                  >
-                    Mở tab mới
-                  </a>
+                  {safeLightboxLinkHref ? (
+                    <a
+                      href={safeLightboxLinkHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[12px] font-medium hover:bg-white/20"
+                    >
+                      Mở tab mới
+                    </a>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => {
@@ -1176,7 +1202,7 @@ export function TaskPackBuilder({
                     aria-label="Đóng xem ảnh"
                     className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/25"
                   >
-                    <X size={18} strokeWidth={1.75} />
+                    <X size={18} strokeWidth={1.5} />
                   </button>
                 </div>
               </header>
@@ -1192,18 +1218,18 @@ export function TaskPackBuilder({
                     aria-label="Ảnh trước"
                     className="fixed left-4 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/30"
                   >
-                    <ChevronLeft size={20} />
+                    <ChevronLeft size={20} strokeWidth={1.5} />
                   </button>
                 ) : null}
 
                 <img
-                  src={activeLightbox.src}
+                  src={safeLightboxImgSrc}
                   alt={activeLightbox.title}
                   onClick={(event) => event.stopPropagation()}
                   className={
                     lightboxActualSize
-                      ? 'max-w-none rounded-md bg-white shadow-2xl'
-                      : 'max-h-full max-w-full rounded-md bg-white object-contain shadow-2xl'
+                      ? 'max-w-none rounded-md border border-white/15 bg-white'
+                      : 'max-h-full max-w-full rounded-md border border-white/15 bg-white object-contain'
                   }
                 />
 
@@ -1217,7 +1243,7 @@ export function TaskPackBuilder({
                     aria-label="Ảnh tiếp theo"
                     className="fixed right-4 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/30"
                   >
-                    <ChevronRight size={20} />
+                    <ChevronRight size={20} strokeWidth={1.5} />
                   </button>
                 ) : null}
               </div>

@@ -132,7 +132,7 @@ function CalendarPopover({
   onClose,
 }: PopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null)
-  const today = useMemo(() => todayIsoLocal(), [])
+  const today = todayIsoLocal()
   const initialParts = parseIsoDateParts(selectedDate) ?? parseIsoDateParts(today)!
   const [viewYear, setViewYear] = useState(initialParts.year)
   const [viewMonth, setViewMonth] = useState(initialParts.monthIndex0)

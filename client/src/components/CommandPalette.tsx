@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, NotebookPen, Search, Settings } from 'lucide-react'
 import { listNotes } from '../api/client'
 import type { AppView } from './Sidebar'
@@ -15,6 +15,13 @@ type Props = {
   onOpenShutdown?: () => void
 }
 
+type PaletteItem =
+  | { id: string; kind: 'direct'; issueKey: string; run: () => void }
+  | { id: string; kind: 'page'; label: string; icon: typeof House; run: () => void }
+  | { id: string; kind: 'action'; label: string; icon: typeof House; run: () => void }
+  | { id: string; kind: 'task'; issueKey: string; summary: string; run: () => void }
+  | { id: string; kind: 'note'; title: string; run: () => void }
+
 const PAGES: Array<{ id: AppView; label: string; icon: typeof House }> = [
   { id: 'overview', label: 'Tổng quan', icon: House },
   { id: 'workspace', label: 'Task Workspace', icon: Box },
@@ -30,23 +37,17 @@ const KEY_RE = /^[A-Za-z][A-Za-z0-9]+-\d+$/
 export function CommandPalette({ open, issues, onClose, onNavigate, onOpenTask, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
   const [query, setQuery] = useState('')
   const [notes, setNotes] = useState<DevNote[]>([])
+  const [activeIndex, setActiveIndex] = useState(0)
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   useEffect(() => {
     if (!open) return
     setQuery('')
+    setActiveIndex(0)
     void listNotes()
       .then((data) => setNotes(data.notes))
       .catch(() => setNotes([]))
   }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
 
   const needle = query.trim().toLowerCase()
   const key = query.trim().toUpperCase()
@@ -60,24 +61,122 @@ export function CommandPalette({ open, issues, onClose, onNavigate, onOpenTask, 
     const list = needle ? notes.filter((note) => note.title.toLowerCase().includes(needle) || (note.linkedIssueKey ?? '').toLowerCase().includes(needle)) : notes.slice(0, 5)
     return list.slice(0, 6)
   }, [notes, needle])
-  const pages = PAGES.filter((page) => !needle || page.label.toLowerCase().includes(needle))
-  const quickActions = [
-    ...(onOpenConflictCheck
-      ? [{ id: 'conflict-check', label: 'Kiểm tra Conflict trước khi Push', icon: GitCompareArrows, run: onOpenConflictCheck }]
-      : []),
-    ...(onOpenContextSwitch
-      ? [{ id: 'wip', label: 'Tạm cất / Đổi việc gấp (WIP Context Switch)', icon: Archive, run: onOpenContextSwitch }]
-      : []),
-    ...(onOpenShutdown
-      ? [{ id: 'shutdown', label: 'Đóng máy về nhà (Shutdown Check)', icon: Moon, run: onOpenShutdown }]
-      : []),
-  ].filter((action) => !needle || action.label.toLowerCase().includes(needle))
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const list: PaletteItem[] = []
+    if (KEY_RE.test(key)) {
+      list.push({
+        id: `direct-${key}`,
+        kind: 'direct',
+        issueKey: key,
+        run: () => onOpenTask(key),
+      })
+    }
+    for (const page of PAGES) {
+      if (!needle || page.label.toLowerCase().includes(needle)) {
+        list.push({
+          id: `page-${page.id}`,
+          kind: 'page',
+          label: page.label,
+          icon: page.icon,
+          run: () => onNavigate(page.id),
+        })
+      }
+    }
+    const quickActions = [
+      ...(onOpenConflictCheck
+        ? [{ id: 'conflict-check', label: 'Kiểm tra Conflict trước khi Push', icon: GitCompareArrows, run: onOpenConflictCheck }]
+        : []),
+      ...(onOpenContextSwitch
+        ? [{ id: 'wip', label: 'Tạm cất / Đổi việc gấp (WIP Context Switch)', icon: Archive, run: onOpenContextSwitch }]
+        : []),
+      ...(onOpenShutdown
+        ? [{ id: 'shutdown', label: 'Đóng máy về nhà (Shutdown Check)', icon: Moon, run: onOpenShutdown }]
+        : []),
+    ].filter((action) => !needle || action.label.toLowerCase().includes(needle))
+    for (const action of quickActions) {
+      list.push({
+        id: `action-${action.id}`,
+        kind: 'action',
+        label: action.label,
+        icon: action.icon,
+        run: action.run,
+      })
+    }
+    for (const issue of taskHits) {
+      list.push({
+        id: `task-${issue.key}`,
+        kind: 'task',
+        issueKey: issue.key,
+        summary: issue.summary,
+        run: () => onOpenTask(issue.key),
+      })
+    }
+    for (const note of noteHits) {
+      list.push({
+        id: `note-${note.id}`,
+        kind: 'note',
+        title: note.title,
+        run: () => onNavigate('notes'),
+      })
+    }
+    return list
+  }, [key, needle, noteHits, onNavigate, onOpenConflictCheck, onOpenContextSwitch, onOpenShutdown, onOpenTask, taskHits])
+
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [query])
+
+  useEffect(() => {
+    setActiveIndex((prev) => (items.length === 0 ? 0 : Math.min(prev, items.length - 1)))
+  }, [items.length])
+
+  useEffect(() => {
+    if (!open) return
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, open])
+
+  useEffect(() => {
+    if (!open) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+        return
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        if (items.length > 0) setActiveIndex((prev) => (prev + 1) % items.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        if (items.length > 0) setActiveIndex((prev) => (prev - 1 + items.length) % items.length)
+        return
+      }
+      if (event.key === 'Enter') {
+        const active = items[activeIndex]
+        if (!active) return
+        event.preventDefault()
+        active.run()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [activeIndex, items, open, onClose])
 
   if (!open) return null
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-white/70 px-4 pt-[12vh]" onClick={onClose}>
-      <div role="dialog" aria-label="Tìm kiếm" className="w-full max-w-lg rounded-[14px] border border-[#ebebeb] bg-white" onClick={(event) => event.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Tìm kiếm"
+        className="w-full max-w-lg rounded-[14px] border border-[#ebebeb] bg-white"
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="flex items-center gap-2 border-b border-[#ebebeb] px-3">
           <Search size={16} strokeWidth={1.5} className="text-[#52525B]" />
           <input
@@ -85,81 +184,57 @@ export function CommandPalette({ open, issues, onClose, onNavigate, onOpenTask, 
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Trang, ACME-1042, ghi chú"
+            aria-label="Tìm nhanh trang, mã task hoặc ghi chú"
             className="h-11 w-full bg-transparent text-[14px] outline-none"
           />
         </div>
-        <div className="max-h-[360px] overflow-y-auto p-2">
-          {KEY_RE.test(key) ? (
-            <button
-              type="button"
-              className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] hover:bg-[#ececec]"
-              onClick={() => {
-                onOpenTask(key)
-                onClose()
-              }}
-            >
-              <Box size={16} strokeWidth={1.5} className="text-[#52525B]" />
-              Mở {key}
-            </button>
-          ) : null}
-          {pages.map((page) => (
-            <button
-              key={page.id}
-              type="button"
-              className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] hover:bg-[#ececec]"
-              onClick={() => {
-                onNavigate(page.id)
-                onClose()
-              }}
-            >
-              <page.icon size={16} strokeWidth={1.5} className="text-[#52525B]" />
-              {page.label}
-            </button>
-          ))}
-          {quickActions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] hover:bg-[#ececec]"
-              onClick={() => {
-                action.run()
-                onClose()
-              }}
-            >
-              <action.icon size={16} strokeWidth={1.5} className="text-[#52525B]" />
-              {action.label}
-            </button>
-          ))}
-          {taskHits.map((issue) => (
-            <button
-              key={issue.key}
-              type="button"
-              className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] hover:bg-[#ececec]"
-              onClick={() => {
-                onOpenTask(issue.key)
-                onClose()
-              }}
-            >
-              <Box size={16} strokeWidth={1.5} className="text-[#52525B]" />
-              <span className="shrink-0 tabular-nums text-[#71717a]">{issue.key}</span>
-              <span className="min-w-0 truncate">{issue.summary}</span>
-            </button>
-          ))}
-          {noteHits.map((note) => (
-            <button
-              key={note.id}
-              type="button"
-              className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] hover:bg-[#ececec]"
-              onClick={() => {
-                onNavigate('notes')
-                onClose()
-              }}
-            >
-              <NotebookPen size={16} strokeWidth={1.5} className="text-[#52525B]" />
-              <span className="min-w-0 truncate">{note.title}</span>
-            </button>
-          ))}
-          {pages.length === 0 && quickActions.length === 0 && taskHits.length === 0 && noteHits.length === 0 && !KEY_RE.test(key) ? (
+        <div role="listbox" aria-label="Kết quả tìm kiếm" className="max-h-[360px] overflow-y-auto p-2">
+          {items.map((item, idx) => {
+            const selected = idx === activeIndex
+            return (
+              <button
+                key={item.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el
+                }}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onMouseEnter={() => setActiveIndex(idx)}
+                className={`flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] ${
+                  selected ? 'bg-[#ececec] text-[#111111]' : 'hover:bg-[#ececec]'
+                }`}
+                onClick={() => {
+                  item.run()
+                  onClose()
+                }}
+              >
+                {item.kind === 'direct' ? (
+                  <>
+                    <Box size={16} strokeWidth={1.5} className="text-[#52525B]" />
+                    <span>Mở {item.issueKey}</span>
+                  </>
+                ) : item.kind === 'page' || item.kind === 'action' ? (
+                  <>
+                    <item.icon size={16} strokeWidth={1.5} className="text-[#52525B]" />
+                    <span className="min-w-0 truncate">{item.label}</span>
+                  </>
+                ) : item.kind === 'task' ? (
+                  <>
+                    <Box size={16} strokeWidth={1.5} className="text-[#52525B]" />
+                    <span className="shrink-0 tabular-nums text-[#71717a]">{item.issueKey}</span>
+                    <span className="min-w-0 truncate">{item.summary}</span>
+                  </>
+                ) : (
+                  <>
+                    <NotebookPen size={16} strokeWidth={1.5} className="text-[#52525B]" />
+                    <span className="min-w-0 truncate">{item.title}</span>
+                  </>
+                )}
+              </button>
+            )
+          })}
+          {items.length === 0 ? (
             <p className="px-2 py-3 text-[12px] text-[#71717a]">Không thấy kết quả.</p>
           ) : null}
         </div>

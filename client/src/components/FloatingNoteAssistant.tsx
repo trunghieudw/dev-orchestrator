@@ -533,9 +533,10 @@ export function FloatingNoteAssistant({
               type="button"
               onClick={() => void runAction(() => postNoteTimer(hudNote.id, hudNote.running ? 'pause' : 'start'))}
               title={hudNote.running ? 'Tạm dừng' : 'Tiếp tục'}
+              aria-label={hudNote.running ? 'Tạm dừng đồng hồ' : 'Tiếp tục đồng hồ'}
               className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#EFE9DC] text-[#111111] hover:bg-[#E4DEC9]"
             >
-              {hudNote.running ? <Pause size={12} strokeWidth={1.75} /> : <Play size={12} strokeWidth={1.75} />}
+              {hudNote.running ? <Pause size={12} strokeWidth={1.5} /> : <Play size={12} strokeWidth={1.5} />}
             </button>
             <button
               type="button"
@@ -545,9 +546,10 @@ export function FloatingNoteAssistant({
                 setMode('collapsed')
               }}
               title="Hoàn thành ngay"
+              aria-label="Hoàn thành ghi chú ngay"
               className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#F0FDF4] text-[#166534] hover:bg-[#DCFCE7]"
             >
-              <Check size={13} strokeWidth={2} />
+              <Check size={13} strokeWidth={1.5} />
             </button>
           </div>
         ) : null}
@@ -556,9 +558,10 @@ export function FloatingNoteAssistant({
           data-no-drag="true"
           onClick={() => setMode('open')}
           title="Mở Sổ nhớ"
+          aria-label="Mở Sổ nhớ công việc"
           className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[#71717A] hover:bg-[#EFE9DC] hover:text-[#111111]"
         >
-          <Maximize2 size={12} strokeWidth={1.75} />
+          <Maximize2 size={12} strokeWidth={1.5} />
         </button>
       </div>
     )
@@ -1114,6 +1117,12 @@ export function FloatingNoteAssistant({
         onPointerDown={startDragBubble}
         onPointerMove={onDragMoveBubble}
         onPointerUp={(event) => endDragBubble(event, () => setMode('open'))}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            setMode('open')
+          }
+        }}
         style={isRight ? { right: 0, bottom: pos.bottom } : { left: 0, bottom: pos.bottom }}
         aria-label="Mở Sổ nhớ công việc"
         title="Sổ nhớ công việc (Bấm để mở · Kéo vào giữa để tháo ghim cạnh)"
@@ -1122,7 +1131,7 @@ export function FloatingNoteAssistant({
         }`}
       >
         <span className="relative inline-flex items-center justify-center text-[#111111]">
-          <BookOpen size={14} strokeWidth={1.6} />
+          <BookOpen size={14} strokeWidth={1.5} />
           {hasAttention ? <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#D97706] ring-1 ring-[#FFFDF8]" /> : null}
         </span>
         <span>Sổ nhớ</span>
@@ -1139,13 +1148,19 @@ export function FloatingNoteAssistant({
       onPointerDown={startDragBubble}
       onPointerMove={onDragMoveBubble}
       onPointerUp={(event) => endDragBubble(event, () => setMode('open'))}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          setMode('open')
+        }
+      }}
       style={{ right: pos.right, bottom: pos.bottom }}
       aria-label="Mở Sổ nhớ công việc"
       title="Sổ nhớ công việc (Bấm để mở · Kéo sát mép để thành Bookmark)"
       className="fixed z-40 inline-flex h-10 cursor-grab select-none items-center gap-2 rounded-full border border-[#E5DFD3] bg-[#FFFDF8] px-3.5 text-[13px] font-medium text-[#111111] shadow-[0_8px_24px_rgba(17,17,17,0.09),0_1px_3px_rgba(17,17,17,0.05)] transition-colors hover:border-[#D6CEBC] hover:bg-[#FAF6EC] active:cursor-grabbing"
     >
       <span className="relative flex h-6 w-6 items-center justify-center rounded-full bg-[#EFE9DC] text-[#111111]">
-        <BookOpen size={14} strokeWidth={1.6} />
+        <BookOpen size={14} strokeWidth={1.5} />
         {hasAttention ? (
           <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#D97706] ring-2 ring-[#FFFDF8]" />
         ) : null}

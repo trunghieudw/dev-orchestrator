@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { errorText, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../api/client'
 import type { SetupRepoConfig, SetupRepoValidation, SetupStatus } from '../types'
+import { toSafeHttpUrl } from '../utils/safe-url'
 
 type Props = {
   status: SetupStatus
@@ -27,10 +28,20 @@ type Props = {
 }
 
 type RepoDraft = {
+  clientKey: string
   id: string
   name: string
   path: string
   keywordsText: string
+}
+
+let repoDraftSeq = 0
+function nextRepoDraftKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  repoDraftSeq += 1
+  return `repo-draft-${Date.now()}-${repoDraftSeq}`
 }
 
 const STEPS = [
@@ -56,6 +67,7 @@ function PatGuideBox({
   steps: string[]
 }) {
   const [open, setOpen] = useState(false)
+  const safeProfileUrl = toSafeHttpUrl(profileUrl)
   return (
     <div className="rounded-[12px] border border-[#EBEBEB] bg-white px-3.5 py-2.5 text-[12.5px]">
       <button
@@ -73,15 +85,17 @@ function PatGuideBox({
               <li key={line}>{line}</li>
             ))}
           </ol>
-          <a
-            href={profileUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="btn btn-xs btn-soft inline-flex items-center gap-1"
-          >
-            <span>Mở trang tạo Token</span>
-            <ExternalLink size={12} strokeWidth={1.5} />
-          </a>
+          {safeProfileUrl ? (
+            <a
+              href={safeProfileUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-xs btn-soft inline-flex items-center gap-1"
+            >
+              <span>Mở trang tạo Token</span>
+              <ExternalLink size={12} strokeWidth={1.5} />
+            </a>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -110,6 +124,7 @@ function ConnectedUserCard({ name, subtitle }: { name: string; subtitle: string 
 
 function toRepoDrafts(repos: SetupRepoConfig[]): RepoDraft[] {
   return repos.map((repo) => ({
+    clientKey: nextRepoDraftKey(),
     id: repo.id,
     name: repo.name,
     path: repo.path,
@@ -196,18 +211,18 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
     setCheckingIndex(index)
     try {
       const result = await validateSetupRepo(repo.path)
-      setRepoChecks((prev) => ({ ...prev, [repo.id]: result }))
+      setRepoChecks((prev) => ({ ...prev, [repo.clientKey]: result }))
     } catch (error) {
       setRepoChecks((prev) => ({
         ...prev,
-        [repo.id]: { path: repo.path, exists: false, isGitRepo: false, currentBranch: null, message: errorText(error) },
+        [repo.clientKey]: { path: repo.path, exists: false, isGitRepo: false, currentBranch: null, message: errorText(error) },
       }))
     } finally {
       setCheckingIndex(null)
     }
   }
 
-  function updateRepo(index: number, patch: Partial<RepoDraft>) {
+  function updateRepo(index: number, patch: Partial<Omit<RepoDraft, 'clientKey'>>) {
     setRepos((current) => current.map((item, idx) => (idx === index ? { ...item, ...patch } : item)))
   }
 
@@ -215,7 +230,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
     const nextIndex = repos.length + 1
     setRepos((current) => [
       ...current,
-      { id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]' },
+      { clientKey: nextRepoDraftKey(), id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]' },
     ])
   }
 
@@ -585,20 +600,22 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                 </div>
 
                 {repos.map((repo, index) => {
-                  const check = repoChecks[repo.id]
+                  const check = repoChecks[repo.clientKey]
                   return (
-                    <div key={`${repo.id}-${index}`} className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
+                    <div key={repo.clientKey} className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
                       <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
                         <input
                           value={repo.id}
                           onChange={(event) => updateRepo(index, { id: event.target.value })}
                           placeholder="ID (vd: be)"
+                          aria-label="Repo ID"
                           className="field text-[12px]"
                         />
                         <input
                           value={repo.name}
                           onChange={(event) => updateRepo(index, { name: event.target.value })}
                           placeholder="Tên repo"
+                          aria-label="Tên repo"
                           className="field text-[12px]"
                         />
                         <button
@@ -606,6 +623,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                           disabled={repos.length <= 1}
                           onClick={() => removeRepo(index)}
                           title="Xóa repo"
+                          aria-label={`Xóa repo ${repo.name || repo.id || index + 1}`}
                           className="icon-btn icon-btn-sm text-[#71717A] hover:text-[#B91C1C]"
                         >
                           <Trash2 size={14} strokeWidth={1.5} />
