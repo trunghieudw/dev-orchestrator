@@ -404,13 +404,21 @@ export async function buildDailyPlan(dateStr: string, now = new Date(), io: Dail
   }
 }
 
+let activeSubmissionsCount = 0
+
+export function getActiveLogworkSubmissions(): number {
+  return activeSubmissionsCount
+}
+
 export async function executeBatchLogwork(
   dateStr: string,
   entries: BatchEntryInput[],
   options: { allowOverTarget?: boolean; mode?: HistoryRun['mode'] } = {},
   io: BatchLogworkIo = {},
 ): Promise<HistoryRun> {
-  const date = assertIsoDate(dateStr)
+  activeSubmissionsCount += 1
+  try {
+    const date = assertIsoDate(dateStr)
   const config = await readDailyConfig()
   const targetSeconds = targetSecondsFromHours(config.dailyTargetHours)
   if (entries.length === 0) throw new ApiError(400, 'Không có dòng để ghi')
@@ -531,9 +539,12 @@ export async function executeBatchLogwork(
     warning: combinedWarning,
     entries: results,
   }
-  if (io.recordHistory) await io.recordHistory(run)
-  else await appendHistory(run)
-  return run
+    if (io.recordHistory) await io.recordHistory(run)
+    else await appendHistory(run)
+    return run
+  } finally {
+    activeSubmissionsCount = Math.max(0, activeSubmissionsCount - 1)
+  }
 }
 
 export async function undoBatch(runId: string): Promise<HistoryRun> {

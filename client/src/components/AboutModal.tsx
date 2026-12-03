@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Check, Copy, Download, ExternalLink, ShieldCheck, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, Check, Copy, Download, ExternalLink, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { errorText, getDiagnosticsBundle } from '../api/client'
+import type { DesktopUpdateChannel, UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
 import type { AppAboutInfo } from '../types'
 
 type Props = {
   open: boolean
   info: AppAboutInfo | null
+  desktop?: UseDesktopBridgeResult
   onClose: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
 }
@@ -37,13 +39,14 @@ function formatBuiltAt(raw: string): string {
   })
 }
 
-export function AboutModal({ open, info, onClose, onNotify }: Props) {
+export function AboutModal({ open, info, desktop, onClose, onNotify }: Props) {
   const [copiedPath, setCopiedPath] = useState(false)
   const [copiedSupport, setCopiedSupport] = useState(false)
   const [diagOpen, setDiagOpen] = useState(false)
   const [diagLoading, setDiagLoading] = useState(false)
   const [diagMarkdown, setDiagMarkdown] = useState<string | null>(null)
   const [copiedDiag, setCopiedDiag] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
 
   useEffect(() => {
     if (!open) {
@@ -268,6 +271,97 @@ export function AboutModal({ open, info, onClose, onNotify }: Props) {
               </dd>
             </dl>
           </div>
+
+          {desktop?.isDesktop && desktop.settings ? (
+            <div className="rounded-[14px] border border-[#EBEBEB] bg-[#F5F5F5] p-3.5">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[#111111]">Cài đặt Desktop</span>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => {
+                    setCheckingUpdate(true)
+                    void desktop
+                      .checkForUpdates()
+                      .then((next) => {
+                        if (next && (next.status === 'available' || next.status === 'downloaded' || next.status === 'floor-blocked')) {
+                          onClose()
+                          desktop.setUpdateModalOpen(true)
+                        } else if (next?.status === 'not-available') {
+                          onNotify('Bạn đang dùng phiên bản mới nhất', 'ok')
+                        }
+                      })
+                      .catch((error) => onNotify(errorText(error), 'err'))
+                      .finally(() => setCheckingUpdate(false))
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[#E4E4E7] bg-white px-2.5 text-[11px] font-medium text-[#111111] transition-colors hover:bg-[#EAEAEA] disabled:opacity-60"
+                >
+                  {desktop.hasBadge ? (
+                    <ArrowDownToLine size={12} strokeWidth={1.7} className="text-[#1D8BF1]" />
+                  ) : (
+                    <RefreshCw size={12} strokeWidth={1.6} className={checkingUpdate ? 'animate-spin' : ''} />
+                  )}
+                  <span>{checkingUpdate ? 'Đang kiểm tra...' : desktop.hasBadge ? 'Có bản cập nhật' : 'Kiểm tra cập nhật'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-[12px]">
+                <label className="flex cursor-pointer items-center justify-between gap-3">
+                  <span className="text-[#3F3F46]">Khởi động cùng Windows (chạy ngầm)</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={desktop.settings.autoLaunch}
+                    onClick={() => {
+                      const nextVal = !desktop.settings?.autoLaunch
+                      void desktop.updateSettings({ autoLaunch: nextVal }).then(() => {
+                        onNotify(nextVal ? 'Đã bật tự khởi động cùng Windows' : 'Đã tắt tự khởi động cùng Windows', 'ok')
+                      })
+                    }}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      desktop.settings.autoLaunch ? 'bg-[#111111]' : 'bg-[#D4D4D8]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                        desktop.settings.autoLaunch ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </button>
+                </label>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[#3F3F46]">Kênh cập nhật</span>
+                  <div className="inline-flex rounded-full border border-[#E4E4E7] bg-white p-0.5">
+                    {(
+                      [
+                        { id: 'stable', label: 'Ổn định (Stable)' },
+                        { id: 'beta', label: 'Thử nghiệm (Beta)' },
+                      ] as const satisfies Array<{ id: DesktopUpdateChannel; label: string }>
+                    ).map((option) => {
+                      const active = desktop.settings?.updateChannel === option.id
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => {
+                            void desktop.updateSettings({ updateChannel: option.id }).then(() => {
+                              onNotify(`Đã chuyển sang kênh cập nhật ${option.id}`, 'ok')
+                            })
+                          }}
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                            active ? 'bg-[#111111] text-white' : 'text-[#52525B] hover:text-[#111111]'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {diagOpen ? (
             <div className="rounded-[14px] border border-[#EBEBEB] bg-[#FAFAFA] p-3">

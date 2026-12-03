@@ -37,6 +37,7 @@ type Props = {
   healthLoading: boolean
   healthError: string | null
   aboutInfo?: AppAboutInfo | null
+  hasDesktopUpdate?: boolean
   onRefresh: () => void
   onView: (view: AppView) => void
   onOpenSearch: () => void
@@ -91,6 +92,7 @@ export function Sidebar({
   healthLoading,
   healthError,
   aboutInfo = null,
+  hasDesktopUpdate = false,
   onRefresh,
   onView,
   onOpenSearch,
@@ -485,10 +487,13 @@ export function Sidebar({
                   onOpenAbout()
                 }}
                 title="Xem thông tin phiên bản & bản quyền"
-                className="w-full truncate rounded-md px-1 py-0.5 text-[11px] tabular-nums text-[#9CA3AF] transition-colors hover:bg-[#F5F5F5] hover:text-[#52525B]"
+                className="inline-flex w-full items-center justify-center gap-1.5 truncate rounded-md px-1 py-0.5 text-[11px] tabular-nums text-[#9CA3AF] transition-colors hover:bg-[#F5F5F5] hover:text-[#52525B]"
               >
-                {aboutInfo?.app ?? 'Dev Orchestrator'} v{aboutInfo?.version ?? '1.0.0'} · by{' '}
-                {aboutInfo?.author ?? 'Lê Trung Hiếu'}
+                {hasDesktopUpdate ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1D8BF1]" /> : null}
+                <span className="truncate">
+                  {aboutInfo?.app ?? 'Dev Orchestrator'} v{aboutInfo?.version ?? '1.0.0'} · by{' '}
+                  {aboutInfo?.author ?? 'Lê Trung Hiếu'}
+                </span>
               </button>
             </div>
           </div>
@@ -504,8 +509,14 @@ export function Sidebar({
             collapsed ? 'justify-center p-1.5' : 'gap-2 px-2 py-1.5'
           }`}
         >
-          <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#E5E5E5] text-[11px] font-medium text-[#3F3F46]">
+          <span className="relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#E5E5E5] text-[11px] font-medium text-[#3F3F46]">
             {initials(health?.jira.displayName || health?.jira.name)}
+            {hasDesktopUpdate ? (
+              <span
+                title="Có bản cập nhật mới"
+                className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[#1D8BF1] ring-2 ring-[#F5F5F5]"
+              />
+            ) : null}
           </span>
           {collapsed ? null : (
             <>

@@ -17,7 +17,7 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-18181B.svg" alt="License: MIT" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-116%20passing-166534.svg" alt="Tests: 116 passing" />
+  <img src="https://img.shields.io/badge/Tests-133%20passing-166534.svg" alt="Tests: 133 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
@@ -87,13 +87,14 @@ Built around the natural rhythm of a developer's workday:
 
 ## Install & Quick Start
 
-### Option A: Windows Releases (Pre-packaged Artifacts)
-Download published releases, public code-signing certificate (`.cer`), and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/trunghieudw/dev-orchestrator/releases)**:
+### Option A: Windows Installer (`.exe` via GitHub Releases)
+Download the Windows installer (`Dev-Orchestrator-Setup-<version>.exe`), optional code-signing certificate (`LeTrungHieu-CodeSign.cer`), and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/trunghieudw/dev-orchestrator/releases)**:
 
 | Artifact | Purpose | Notes |
 |---|---|---|
-| `GitHub Releases` | Stable release downloads | Check `SHA256SUMS.txt` before running (`npm run verify:release`). |
-| `LeTrungHieu-CodeSign.cer` | Optional publisher root cert | Import into Windows `Trusted Root Certification Authorities` if verifying self-signed Authenticode signatures. |
+| `Dev-Orchestrator-Setup-<version>.exe` | Windows NSIS desktop installer | Includes embedded local server, System Tray, optional Windows auto-launch, and `electron-updater` auto-updates (`stable` / `beta`). |
+| `SHA256SUMS.txt` | Integrity verification checksums | Verify locally via `npm run verify:release` or `Get-FileHash`. |
+| `LeTrungHieu-CodeSign.cer` | Optional publisher root cert | Run `scripts/install-cert.ps1` once to trust self-signed Authenticode signatures in `Cert:\CurrentUser\Root`. |
 
 ### Option B: Run from Source (Node.js >= 20, Git >= 2.38)
 

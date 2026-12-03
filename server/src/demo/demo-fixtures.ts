@@ -115,6 +115,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     repos,
     storageGuard,
     versionFloor,
+    activeSubmissions: 0,
   }
 
   const about = {

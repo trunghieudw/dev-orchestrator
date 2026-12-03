@@ -26,8 +26,10 @@ import { TaskAuditPanel } from './components/TaskAuditPanel'
 import { TaskInbox, type InboxMode } from './components/TaskInbox'
 import { TaskNotesBox } from './components/TaskNotesBox'
 import { TaskPackBuilder } from './components/TaskPackBuilder'
+import { UpdateChangelogModal } from './components/UpdateChangelogModal'
 import { WelcomeOnboardingView } from './components/WelcomeOnboardingView'
 import { WorklogPanel } from './components/WorklogPanel'
+import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { isTypingTarget } from './notes'
 import { jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
@@ -91,6 +93,7 @@ export function App() {
   const [welcomeOpen, setWelcomeOpen] = useState(false)
   const [welcomeInitialPhase, setWelcomeInitialPhase] = useState<'intro' | 'wizard'>('intro')
   const [noteCounts, setNoteCounts] = useState({ open: 0, urgent: 0, running: false })
+  const desktop = useDesktopBridge({ onQuickNote: () => setNotesOpen(true) })
   const consumedExports = useRef(new Set<number>())
   const exportLock = useRef(false)
 
@@ -577,6 +580,7 @@ export function App() {
             healthLoading={healthLoading}
             healthError={healthError}
             aboutInfo={aboutInfo}
+            hasDesktopUpdate={desktop.hasBadge}
             onRefresh={() => {
               setReloadKey((current) => current + 1)
               void refreshHealth()
@@ -619,6 +623,8 @@ export function App() {
             scheduler={scheduler}
             healthRepos={health?.repos ?? []}
             versionFloor={aboutInfo?.versionFloor ?? health?.versionFloor ?? null}
+            desktopUpdate={desktop.updateState}
+            onOpenUpdateModal={() => desktop.setUpdateModalOpen(true)}
             onNotesChanged={bumpNotes}
             onNotify={notify}
             onNavigate={(next) => {
@@ -946,7 +952,18 @@ export function App() {
       <AboutModal
         open={aboutOpen}
         info={aboutInfo}
+        desktop={desktop}
         onClose={() => setAboutOpen(false)}
+        onNotify={notify}
+      />
+      <UpdateChangelogModal
+        open={desktop.updateModalOpen}
+        state={desktop.updateState}
+        onClose={() => desktop.setUpdateModalOpen(false)}
+        onCheck={desktop.checkForUpdates}
+        onDownload={desktop.downloadUpdate}
+        onInstall={desktop.installUpdate}
+        onOpenExternal={desktop.openExternal}
         onNotify={notify}
       />
     </>

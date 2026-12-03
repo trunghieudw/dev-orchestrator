@@ -133,6 +133,8 @@ export function loadBuildInfo(options?: LoadBuildInfoOptions): BuildInfo {
   const candidates = options?.buildInfoPath
     ? [path.resolve(options.buildInfoPath)]
     : [
+        // Khi chạy từ desktop/resources/server/index.cjs
+        path.resolve(__dirname, 'build-info.json'),
         // Khi chạy từ server/dist/utils/build-info.js
         path.resolve(__dirname, '../build-info.json'),
         // Khi chạy từ server/src/utils/build-info.ts (tsx)

@@ -1,0 +1,35 @@
+appId: io.github.trunghieudw.dev-orchestrator
+productName: Dev Orchestrator
+copyright: Copyright © 2026 Lê Trung Hiếu (trunghieudw)
+asar: true
+directories:
+  output: ../release
+  buildResources: assets
+files:
+  - dist/**/*
+  - assets/tray-icon.png
+  - package.json
+extraResources:
+  - from: resources/server
+    to: server
+  - from: resources/client-dist
+    to: client-dist
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: Dev-Orchestrator-Setup-${version}.${ext}
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Dev Orchestrator
+publish:
+  provider: github
+  owner: trunghieudw
+  repo: dev-orchestrator
+  releaseType: release

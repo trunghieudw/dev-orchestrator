@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
+  ArrowDownToLine,
   ArrowUpRight,
   Ban,
   Bell,
@@ -34,6 +35,7 @@ import {
   postNoteTimer,
 } from '../api/client'
 import { shortDayLabel } from '../../../server/src/utils/daily-report-format'
+import type { DesktopUpdateInfo } from '../hooks/useDesktopBridge'
 import { formatHoursMinutes, formatNoteClock, liveNoteSeconds, localDay } from '../notes'
 import { dailyBarSegments } from '../semantic'
 import type { ActivityReport, DevNote, HealthRepo, MorningReportResponse, SchedulerStatus, SprintReport, VersionFloorEvaluation, WipSnapshot } from '../types'
@@ -54,6 +56,8 @@ type Props = {
   scheduler: SchedulerStatus | null
   healthRepos: HealthRepo[]
   versionFloor?: VersionFloorEvaluation | null
+  desktopUpdate?: DesktopUpdateInfo | null
+  onOpenUpdateModal?: () => void
   onNotesChanged: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onNavigate: (view: AppView) => void
@@ -113,6 +117,8 @@ export function OverviewPage({
   scheduler,
   healthRepos,
   versionFloor = null,
+  desktopUpdate = null,
+  onOpenUpdateModal,
   onNotesChanged,
   onNotify,
   onNavigate,
@@ -239,6 +245,43 @@ export function OverviewPage({
     const waitingTriageCount =
       (morningReport?.triage.bugsAndReopen.length ?? 0) + (morningReport?.triage.todoSprint.length ?? 0)
 
+    if (desktopUpdate && onOpenUpdateModal) {
+      if (desktopUpdate.status === 'downloaded') {
+        list.push({
+          id: 'desktop-update-ready',
+          icon: ArrowDownToLine,
+          title: `Đã tải xong Dev Orchestrator v${desktopUpdate.availableVersion ?? 'mới'}`,
+          subtitle: 'Sẵn sàng khởi động lại để cập nhật an toàn (dữ liệu đã được backup tự động).',
+          ctaLabel: 'Cập nhật ngay',
+          onClick: onOpenUpdateModal,
+        })
+      } else if (desktopUpdate.status === 'downloading') {
+        list.push({
+          id: 'desktop-update-downloading',
+          icon: ArrowDownToLine,
+          title: `Đang tải Dev Orchestrator v${desktopUpdate.availableVersion ?? 'mới'} (${desktopUpdate.downloadPercent}%)`,
+          subtitle: 'Quá trình tải diễn ra ngầm từ GitHub Releases — bạn vẫn có thể làm việc bình thường.',
+          ctaLabel: 'Xem tiến trình',
+          onClick: onOpenUpdateModal,
+        })
+      } else if (desktopUpdate.status === 'available' || desktopUpdate.status === 'floor-blocked') {
+        list.push({
+          id: 'desktop-update-available',
+          icon: ArrowDownToLine,
+          title:
+            desktopUpdate.status === 'floor-blocked'
+              ? `Có bản mới v${desktopUpdate.availableVersion ?? ''} (cần tải bộ cài đầy đủ)`
+              : `Đã có Dev Orchestrator v${desktopUpdate.availableVersion ?? 'mới'}`,
+          subtitle:
+            desktopUpdate.status === 'floor-blocked'
+              ? desktopUpdate.floorReason || 'Phiên bản hiện tại nằm dưới sàn cập nhật tự động.'
+              : 'Xem ghi chú phát hành và tải gói cập nhật đã xác thực SHA-512.',
+          ctaLabel: 'Xem chi tiết',
+          onClick: onOpenUpdateModal,
+        })
+      }
+    }
+
     if (!morningCopied && morningReport && (inMorningWindow || yesterdayDoneOrCommit.length > 0)) {
       list.push({
         id: 'morning-daily-report',
@@ -343,7 +386,7 @@ export function OverviewPage({
     }
 
     return list
-  }, [activeRepos, activity, missingSeconds, morningCopied, morningReport, onNavigate, onOpenContextSwitch, onOpenRepos, onOpenShutdown, savedWipSnapshots, scheduler?.message, scheduler?.reminder, shutdownDone, targetHours, today, todayNotes])
+  }, [activeRepos, activity, desktopUpdate, missingSeconds, morningCopied, morningReport, onNavigate, onOpenContextSwitch, onOpenRepos, onOpenShutdown, onOpenUpdateModal, savedWipSnapshots, scheduler?.message, scheduler?.reminder, shutdownDone, targetHours, today, todayNotes])
 
   function toggleChecklistHidden(hidden: boolean) {
     setChecklistHidden(hidden)

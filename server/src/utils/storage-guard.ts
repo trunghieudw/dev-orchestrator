@@ -15,6 +15,7 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'timers.json': SUPPORTED_SCHEMA_VERSION,
   'wip-snapshots.json': SUPPORTED_SCHEMA_VERSION,
   'api-environments.json': SUPPORTED_SCHEMA_VERSION,
+  'desktop-settings.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {
