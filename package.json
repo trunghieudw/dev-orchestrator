@@ -22,6 +22,8 @@
     "build": "npm run build -w server && npm run build -w client && node scripts/generate-build-info.mjs",
     "start": "npm run start -w server",
     "start:prod": "npm run build && npm start",
+    "demo:start": "node scripts/start-demo.mjs",
+    "capture:showcase": "node scripts/capture-showcase.mjs",
     "test": "npm run test -w server",
     "verify:zero-leak": "node scripts/verify-zero-leak.mjs",
     "sign:release": "powershell -ExecutionPolicy Bypass -File scripts/sign-and-hash.ps1",
@@ -29,6 +31,7 @@
     "install:all": "npm install"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "playwright-core": "^1.65.2"
   }
 }

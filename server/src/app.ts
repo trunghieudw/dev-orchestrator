@@ -5,6 +5,7 @@ import cors from 'cors'
 import { ZodError } from 'zod'
 import axios from 'axios'
 import { getConfig } from './config'
+import { createDemoMiddleware } from './demo/demo.middleware'
 import { getBuildInfo, type BuildInfo } from './utils/build-info'
 import { ApiError, axiosFailure, redactSecrets } from './utils/http'
 import { healthRouter } from './routes/health.route'
@@ -65,6 +66,11 @@ export function createApp(options?: CreateAppOptions): {
     res.setHeader('X-Dev-Orchestrator-Version', info.version)
     next()
   })
+
+  // Chỉ bật Demo Showcase Middleware khi DEV_ORCHESTRATOR_DEMO_MODE=true
+  if (process.env.DEV_ORCHESTRATOR_DEMO_MODE === 'true') {
+    app.use('/api', createDemoMiddleware({ runtimeMode, appHomeDir: config.homeDir }))
+  }
 
   app.get('/api/about', (_req, res) => {
     const info = options?.buildInfo ?? getBuildInfo()

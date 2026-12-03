@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1280, initial-scale=1.0" />
+  <title>Dev Orchestrator — Social Preview</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 1280px;
+      height: 640px;
+      overflow: hidden;
+      background: #ffffff;
+      color: #111111;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .canvas {
+      position: relative;
+      display: flex;
+      width: 1280px;
+      height: 640px;
+      overflow: hidden;
+      background: #ffffff;
+    }
+
+    /* Subtle dot-grid fading out near the edges */
+    .dot-grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(#e5e5e5 1.15px, transparent 1.15px);
+      background-size: 20px 20px;
+      -webkit-mask-image: radial-gradient(ellipse 85% 85% at 50% 50%, #000 55%, transparent 100%);
+      mask-image: radial-gradient(ellipse 85% 85% at 50% 50%, #000 55%, transparent 100%);
+      pointer-events: none;
+    }
+
+    .left {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      width: 46%;
+      height: 100%;
+      padding: 56px 36px 48px 64px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-logo {
+      height: 36px;
+      width: auto;
+      display: block;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      width: fit-content;
+      margin-top: 28px;
+      padding: 6px 13px;
+      border-radius: 9999px;
+      border: 1px solid #e5e5e5;
+      background: #f5f5f5;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: #27272a;
+      letter-spacing: -0.01em;
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      background: #1d8bf1;
+      flex-shrink: 0;
+    }
+
+    .headline {
+      margin-top: 20px;
+      font-size: 46px;
+      font-weight: 600;
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      color: #111111;
+    }
+
+    .subtitle {
+      margin-top: 16px;
+      font-size: 18px;
+      font-weight: 400;
+      line-height: 1.5;
+      color: #52525b;
+      max-width: 470px;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 24px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 9999px;
+      border: 1px solid #e4e4e7;
+      background: #f5f5f5;
+      font-size: 12px;
+      font-weight: 500;
+      color: #18181b;
+    }
+
+    .footer {
+      font-size: 13px;
+      font-weight: 500;
+      color: #71717a;
+      letter-spacing: -0.01em;
+    }
+
+    .right {
+      position: relative;
+      z-index: 2;
+      width: 54%;
+      height: 100%;
+      padding: 44px 0 0 16px;
+    }
+
+    .window {
+      width: 760px;
+      height: 540px;
+      border-top-left-radius: 16px;
+      border-top-right-radius: 16px;
+      border: 1px solid #e4e4e7;
+      border-right: 0;
+      border-bottom: 0;
+      background: #ffffff;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .window-bar {
+      height: 34px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 0 14px;
+      border-bottom: 1px solid #ebebeb;
+      background: #f7f7f7;
+    }
+
+    .win-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 9999px;
+      background: #d4d4d8;
+    }
+
+    .win-url {
+      margin-left: 10px;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      color: #71717a;
+    }
+
+    .window-body {
+      flex: 1;
+      overflow: hidden;
+      background: #ffffff;
+    }
+
+    .window-shot {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top left;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="dot-grid"></div>
+
+    <div class="left">
+      <div>
+        <div class="brand-row">
+          <img class="brand-logo" src="../assets/brand/public/brand/logo-full-dark.svg" alt="Dev Orchestrator" />
+        </div>
+
+        <div class="badge">
+          <span class="badge-dot"></span>
+          <span>Local-First Developer Workspace</span>
+        </div>
+
+        <h1 class="headline">Ship code in one monochrome flow.</h1>
+
+        <p class="subtitle">
+          Unify Jira, Confluence, Git, API tests &amp; 9h logwork — zero cloud telemetry.
+        </p>
+
+        <div class="chips">
+          <span class="chip">Jira &amp; Confluence</span>
+          <span class="chip">Git Pre-Push</span>
+          <span class="chip">API Test v2.1</span>
+          <span class="chip">Daily 9h</span>
+        </div>
+      </div>
+
+      <p class="footer">github.com/trunghieudw/dev-orchestrator · MIT License</p>
+    </div>
+
+    <div class="right">
+      <div class="window">
+        <div class="window-bar">
+          <span class="win-dot"></span>
+          <span class="win-dot"></span>
+          <span class="win-dot"></span>
+          <span class="win-url">127.0.0.1:3456</span>
+        </div>
+        <div class="window-body">
+          <img
+            class="window-shot"
+            src="../assets/screenshots/01-overview-dashboard.png"
+            alt="Dev Orchestrator Overview Dashboard"
+          />
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -17,7 +17,7 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-18181B.svg" alt="License: MIT" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-114%20passing-166534.svg" alt="Tests: 114 passing" />
+  <img src="https://img.shields.io/badge/Tests-116%20passing-166534.svg" alt="Tests: 116 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
@@ -29,6 +29,10 @@
   <a href="./docs/architecture.md">Architecture</a> •
   <a href="https://github.com/trunghieudw/dev-orchestrator/releases">Releases</a>
 </p>
+
+<br />
+
+<img src="./assets/screenshots/01-overview-dashboard.png" alt="Dev Orchestrator Overview Dashboard" width="100%" />
 
 </div>
 
@@ -48,9 +52,17 @@ Built around the natural rhythm of a developer's workday:
 - Automatically aggregates yesterday's progress from **Jira Done transitions**, **local Git commits across repos**, **Jira worklogs**, and **completed Dev Notes**.
 - Triages today's open workload (`In Progress`, `Bugs & Re-open`, `Sprint To Do`), supports 1-click **Pick & Start** transition on Jira, and formats clean standup summaries ready to paste into Confluence.
 
+<p align="center">
+  <img src="./assets/screenshots/03-morning-daily-report.png" alt="Morning Daily Report and Confluence Preview" width="100%" />
+</p>
+
 ### 2. Task Workspace + API Test & Postman v2.1
 - **Task Pack & Git:** Pulls Jira issue + parent context, converts Confluence `export_view` HTML to clean Markdown (`turndown` + GFM), embeds Jira attachments and `Ctrl+V` screenshots, exports `spec.md` + `kickoff-prompt.md`, and creates safe `feature|bugfix|hotfix/<KEY>-<slug>` branches.
 - **API Test & Postman (Local-First):** Discovers `swagger.json` endpoints matched automatically against your BE `git diff`, manages `Local / Staging` environments, fetches auth tokens in 1 click, proxies requests without browser CORS issues (`ALLOW_SELF_SIGNED_SSL=true`), warns before mutating requests on Staging, copies cURL, and imports/exports **Postman Collection v2.1** (with saved examples and strict token redaction).
+
+<p align="center">
+  <img src="./assets/screenshots/02-task-workspace-api.png" alt="Task Workspace with Swagger API Test and Postman v2.1" width="100%" />
+</p>
 
 ### 3. Pre-Push Conflict Check & Smart QA Handoff
 - **Read-Only Conflict Check:** Simulates merges against `origin/staging` via `git merge-tree` without modifying your working tree or current branch, flagging conflicts, dirty risks, and diverged pushes before you push.
@@ -65,7 +77,11 @@ Built around the natural rhythm of a developer's workday:
 - **Floating Note Assistant (`Alt+N`):** Always-accessible warm-paper scratchpad with context detection for your active branch/task, Smart Paste, inline checklists, timers, and reminders.
 - **Emergency Context Switch & Shutdown Check:** Save/restore multi-repo WIP snapshots (branch + stash + active timers) for urgent interruptions, and run an end-of-day checklist before shutting down.
 
-> Want to preview screenshots or add clean demo captures (`ACME-1042`)? See [assets/screenshots/README.md](./assets/screenshots/README.md).
+<p align="center">
+  <img src="./assets/screenshots/04-logwork-floating-note.png" alt="Daily Logwork 9h and Floating Note Assistant" width="100%" />
+</p>
+
+> Want to preview or regenerate the clean `ACME-1042` demo screenshots? Run `npm run demo:start` or `npm run capture:showcase` (see [assets/screenshots/README.md](./assets/screenshots/README.md)).
 
 ---
 
