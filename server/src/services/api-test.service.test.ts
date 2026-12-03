@@ -10,6 +10,8 @@ import {
   exportTaskPostmanCollection,
   fetchEnvironmentToken,
   listApiEnvironments,
+  patchEnvironmentVariables,
+  saveApiEnvironments,
   type ApiTestIo,
   type HttpProxyResponse,
 } from './api-test.service.js'
@@ -121,5 +123,291 @@ describe('api-test.service end-to-end flow (isolated temp workspace)', () => {
     assert.ok(evidence)
     assert.equal(evidence.cases.length, 1)
     assert.equal(evidence.exportedCollectionPath, exported.path)
+  })
+})
+
+function makeTestJwt(expOffsetSeconds: number): string {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const enc = (v: unknown) => Buffer.from(JSON.stringify(v), 'utf8').toString('base64url')
+  return `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc({ sub: 'dev', exp: nowSec + expOffsetSeconds })}.sig`
+}
+
+describe('SSO / JWT refresh rotation, proactive/reactive auto-refresh & concurrent lock', () => {
+  let tmpRoot: string
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'dev-orch-sso-'))
+    await fs.mkdir(path.join(tmpRoot, 'data'), { recursive: true })
+  })
+
+  afterEach(async () => {
+    await fs.rm(tmpRoot, { recursive: true, force: true })
+  })
+
+  it('supports backward-compatible legacy api-environments.json and patchEnvironmentVariables', async () => {
+    await fs.writeFile(
+      path.join(tmpRoot, 'data', 'api-environments.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        environments: [
+          {
+            id: 'legacy-env',
+            name: 'Legacy',
+            kind: 'staging',
+            baseUrl: 'https://staging.example.com',
+            swaggerUrl: '',
+            loginUrl: 'https://staging.example.com/connect/token',
+            loginMethod: 'POST',
+            loginContentType: 'application/json',
+            loginBodyTemplate: '{}',
+            tokenPath: 'access_token',
+            accessToken: '',
+            variables: [{ key: 'warehouseId', value: 'WH-01', enabled: true }],
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const io: ApiTestIo = { dataDirOverride: path.join(tmpRoot, 'data') }
+    const listed = await listApiEnvironments(io)
+    assert.equal(listed.environments[0]?.authMode, 'credentials')
+    assert.deepEqual(listed.environments[0]?.variables, { warehouseId: 'WH-01' })
+
+    const patched = await patchEnvironmentVariables('legacy-env', { subWarehouseId: 'SUB-99' }, io)
+    assert.deepEqual(patched.environment.variables, { warehouseId: 'WH-01', subWarehouseId: 'SUB-99' })
+  })
+
+  it('rotates both accessToken & refreshToken on fetchEnvironmentToken in refresh_token mode', async () => {
+    const newAccess = makeTestJwt(900)
+    const io: ApiTestIo = {
+      dataDirOverride: path.join(tmpRoot, 'data'),
+      httpRequest: async (req) => {
+        assert.equal(req.url, 'https://sso.example.com/api/auth/refresh')
+        assert.equal(req.data, JSON.stringify({ refreshToken: 'rt-initial-1' }))
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: { 'content-type': 'application/json' },
+          bodyText: JSON.stringify({ data: { accessToken: newAccess, refreshToken: 'rt-rotated-2' } }),
+          durationMs: 30,
+        }
+      },
+    }
+
+    await saveApiEnvironments(
+      [
+        {
+          id: 'sso',
+          name: 'Staging SSO',
+          kind: 'staging',
+          baseUrl: 'https://api.example.com',
+          swaggerUrl: '',
+          loginUrl: 'https://sso.example.com/api/auth/refresh',
+          loginMethod: 'POST',
+          loginContentType: 'application/json',
+          loginBodyTemplate: '',
+          tokenPath: 'accessToken, data.accessToken',
+          refreshTokenPath: 'refreshToken, data.refreshToken',
+          accessToken: makeTestJwt(-60),
+          refreshToken: 'rt-initial-1',
+          refreshBodyTemplate: '{"refreshToken":"{{refreshToken}}"}',
+          authMode: 'refresh_token',
+          autoRefresh: true,
+          variables: {},
+        },
+      ],
+      io,
+    )
+
+    const result = await fetchEnvironmentToken('sso', io)
+    assert.equal(result.rotated, true)
+    assert.equal(result.environment.accessToken, newAccess)
+    assert.equal(result.environment.refreshToken, 'rt-rotated-2')
+
+    const reloaded = await listApiEnvironments(io)
+    assert.equal(reloaded.environments[0]?.accessToken, newAccess)
+    assert.equal(reloaded.environments[0]?.refreshToken, 'rt-rotated-2')
+  })
+
+  it('proactively refreshes expired JWT before calling endpoint and deduplicates concurrent refreshes', async () => {
+    const freshJwt = makeTestJwt(900)
+    let refreshCalls = 0
+    let targetCalls = 0
+
+    const io: ApiTestIo = {
+      dataDirOverride: path.join(tmpRoot, 'data'),
+      httpRequest: async (req) => {
+        if (req.url.endsWith('/refresh')) {
+          refreshCalls += 1
+          await new Promise((r) => setTimeout(r, 25))
+          return {
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            bodyText: JSON.stringify({ accessToken: freshJwt, refreshToken: 'rt-next' }),
+            durationMs: 20,
+          }
+        }
+        targetCalls += 1
+        assert.equal(req.headers.Authorization, `Bearer ${freshJwt}`)
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          bodyText: JSON.stringify({ ok: true }),
+          durationMs: 12,
+        }
+      },
+    }
+
+    await saveApiEnvironments(
+      [
+        {
+          id: 'sso',
+          name: 'SSO',
+          kind: 'staging',
+          baseUrl: 'https://api.example.com',
+          swaggerUrl: '',
+          loginUrl: 'https://api.example.com/refresh',
+          loginMethod: 'POST',
+          loginContentType: 'application/json',
+          loginBodyTemplate: '',
+          tokenPath: 'accessToken',
+          refreshTokenPath: 'refreshToken',
+          accessToken: makeTestJwt(-120),
+          refreshToken: 'rt-old',
+          refreshBodyTemplate: '{"refreshToken":"{{refreshToken}}"}',
+          authMode: 'refresh_token',
+          autoRefresh: true,
+          variables: { subWarehouseId: 'SUB-1' },
+        },
+      ],
+      io,
+    )
+
+    const [res1, res2] = await Promise.all([
+      executeApiRequest(
+        {
+          environmentId: 'sso',
+          method: 'GET',
+          url: '{{baseUrl}}/api/items/{{subWarehouseId}}',
+          headers: [{ key: 'Authorization', value: 'Bearer {{accessToken}}', enabled: true }],
+          queryParams: [],
+          body: '',
+        },
+        io,
+      ),
+      executeApiRequest(
+        {
+          environmentId: 'sso',
+          method: 'GET',
+          url: '{{baseUrl}}/api/items/{{subWarehouseId}}',
+          headers: [{ key: 'Authorization', value: 'Bearer {{accessToken}}', enabled: true }],
+          queryParams: [],
+          body: '',
+        },
+        io,
+      ),
+    ])
+
+    assert.equal(refreshCalls, 1)
+    assert.equal(targetCalls, 2)
+    assert.equal(res1.run.status, 200)
+    assert.equal(res2.run.status, 200)
+    assert.equal(res1.authMeta.tokenRefreshed, true)
+    assert.equal(res1.authMeta.retriedAfter401, false)
+  })
+
+  it('reactively refreshes once on 401 and stops cleanly without infinite loop if retry still returns 401', async () => {
+    const validOldJwt = makeTestJwt(900)
+    const renewedJwt = makeTestJwt(1200)
+    let targetMode: 'recover' | 'always401' = 'recover'
+    let refreshCount = 0
+    let targetCount = 0
+
+    const io: ApiTestIo = {
+      dataDirOverride: path.join(tmpRoot, 'data'),
+      httpRequest: async (req) => {
+        if (req.url.endsWith('/refresh')) {
+          refreshCount += 1
+          return {
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            bodyText: JSON.stringify({ accessToken: renewedJwt, refreshToken: 'rt-new' }),
+            durationMs: 15,
+          }
+        }
+        targetCount += 1
+        if (targetMode === 'recover' && req.headers.Authorization === `Bearer ${renewedJwt}`) {
+          return { status: 200, statusText: 'OK', headers: {}, bodyText: '{"recovered":true}', durationMs: 10 }
+        }
+        return { status: 401, statusText: 'Unauthorized', headers: {}, bodyText: '{"error":"unauthorized"}', durationMs: 10 }
+      },
+    }
+
+    await saveApiEnvironments(
+      [
+        {
+          id: 'sso',
+          name: 'SSO',
+          kind: 'staging',
+          baseUrl: 'https://api.example.com',
+          swaggerUrl: '',
+          loginUrl: 'https://api.example.com/refresh',
+          loginMethod: 'POST',
+          loginContentType: 'application/json',
+          loginBodyTemplate: '',
+          tokenPath: 'accessToken',
+          refreshTokenPath: 'refreshToken',
+          accessToken: validOldJwt,
+          refreshToken: 'rt-1',
+          refreshBodyTemplate: '{"refreshToken":"{{refreshToken}}"}',
+          authMode: 'refresh_token',
+          autoRefresh: true,
+          variables: {},
+        },
+      ],
+      io,
+    )
+
+    const okRetry = await executeApiRequest(
+      {
+        environmentId: 'sso',
+        method: 'GET',
+        url: '{{baseUrl}}/api/orders',
+        headers: [{ key: 'Authorization', value: 'Bearer {{accessToken}}', enabled: true }],
+        queryParams: [],
+        body: '',
+      },
+      io,
+    )
+    assert.equal(refreshCount, 1)
+    assert.equal(targetCount, 2)
+    assert.equal(okRetry.run.status, 200)
+    assert.equal(okRetry.authMeta.tokenRefreshed, true)
+    assert.equal(okRetry.authMeta.retriedAfter401, true)
+    assert.equal(okRetry.authMeta.refreshRotated, true)
+
+    refreshCount = 0
+    targetCount = 0
+    targetMode = 'always401'
+
+    const failRetry = await executeApiRequest(
+      {
+        environmentId: 'sso',
+        method: 'GET',
+        url: '{{baseUrl}}/api/orders',
+        headers: [{ key: 'Authorization', value: 'Bearer {{accessToken}}', enabled: true }],
+        queryParams: [],
+        body: '',
+      },
+      io,
+    )
+    assert.equal(refreshCount, 1)
+    assert.equal(targetCount, 2)
+    assert.equal(failRetry.run.status, 401)
+    assert.equal(failRetry.authMeta.retriedAfter401, true)
   })
 })

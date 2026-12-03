@@ -2,13 +2,18 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   buildCurlCommand,
+  decodeJwtMeta,
   exportPostmanCollectionV21,
   extractBeRouteHints,
+  extractByPaths,
   extractJsonPath,
+  extractTemplateVariables,
   formatApiTestQaSection,
   importPostmanCollectionV21,
   parseCurlCommand,
+  parseSmartTokenInput,
   parseSwaggerAndMatchDiff,
+  resolveRequestVariables,
   sanitizeJsonPayload,
   type ApiEnvironment,
   type ApiTestCase,
@@ -220,5 +225,121 @@ describe('extractJsonPath, sanitizeJsonPayload & formatApiTestQaSection', () => 
     assert.ok(text.includes('[PASS] POST /api/app/order-supply → 200 OK · 115ms (Local)'))
     assert.ok(!text.includes('secret-tok'))
     assert.ok(!text.includes('pwd'))
+  })
+})
+
+function makeFakeJwt(payload: Record<string, unknown>): string {
+  const encode = (obj: unknown) => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url')
+  return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(payload)}.fake-sig`
+}
+
+describe('JWT decoder, fallback path, Smart Paste & variable guard', () => {
+  it('decodeJwtMeta decodes empty, opaque, valid, expiring_soon, and expired tokens including Bearer prefix', () => {
+    const nowSec = 1_700_000_000
+    const nowMs = nowSec * 1000
+
+    assert.equal(decodeJwtMeta('', nowMs).status, 'empty')
+    assert.equal(decodeJwtMeta('opaque-non-jwt-string', nowMs).status, 'opaque')
+
+    const validJwt = makeFakeJwt({ sub: 'user-1', iat: nowSec - 60, exp: nowSec + 600 })
+    const validMeta = decodeJwtMeta(`Bearer ${validJwt}`, nowMs)
+    assert.equal(validMeta.status, 'valid')
+    assert.equal(validMeta.sub, 'user-1')
+    assert.equal(validMeta.remainingSeconds, 600)
+
+    const soonJwt = makeFakeJwt({ exp: nowSec + 45 })
+    const soonMeta = decodeJwtMeta(soonJwt, nowMs)
+    assert.equal(soonMeta.status, 'expiring_soon')
+    assert.equal(soonMeta.remainingSeconds, 45)
+
+    const expiredJwt = makeFakeJwt({ exp: nowSec - 10 })
+    const expiredMeta = decodeJwtMeta(expiredJwt, nowMs)
+    assert.equal(expiredMeta.status, 'expired')
+    assert.equal(expiredMeta.remainingSeconds, -10)
+  })
+
+  it('extractByPaths resolves flat, nested, and comma-separated fallback paths', () => {
+    assert.equal(extractByPaths({ accessToken: 'flat-tok' }, 'accessToken, data.accessToken'), 'flat-tok')
+    assert.equal(extractByPaths({ data: { accessToken: 'nested-tok' } }, 'accessToken, data.accessToken'), 'nested-tok')
+    assert.equal(
+      extractByPaths({ result: { refresh_token: 'rt-1' } }, 'refreshToken, result.refresh_token'),
+      'rt-1',
+    )
+    assert.equal(extractByPaths({ other: 'x' }, 'accessToken, data.accessToken'), undefined)
+  })
+
+  it('parseSmartTokenInput extracts Bearer, JSON, and double-stringified Redux Persist JSON', () => {
+    const jwt = makeFakeJwt({ exp: 2_000_000_000 })
+    assert.deepEqual(parseSmartTokenInput(`Bearer ${jwt}`), { accessToken: jwt })
+
+    const directJson = JSON.stringify({ accessToken: jwt, refreshToken: 'rt-abc' })
+    assert.deepEqual(parseSmartTokenInput(directJson), { accessToken: jwt, refreshToken: 'rt-abc' })
+
+    const reduxPersist = JSON.stringify({
+      auth: JSON.stringify({ accessToken: jwt, refreshToken: 'rt-redux' }),
+      _persist: '{"version":1,"rehydrated":true}',
+    })
+    assert.deepEqual(parseSmartTokenInput(reduxPersist), { accessToken: jwt, refreshToken: 'rt-redux' })
+    assert.deepEqual(parseSmartTokenInput('plain-opaque-key'), { raw: 'plain-opaque-key' })
+  })
+
+  it('extractTemplateVariables & resolveRequestVariables respect priority and guard missing vars + sensitive Postman export', () => {
+    const varsFound = extractTemplateVariables({
+      url: '{{baseUrl}}/api/warehouses/{{warehouseId}}',
+      headers: { Authorization: 'Bearer {{accessToken}}', 'X-Tenant': '{{tenantId}}' },
+      queryParams: { sub: '{{subWarehouseId}}' },
+      body: JSON.stringify({ warehouseId: '{{warehouseId}}' }),
+    })
+    assert.deepEqual(varsFound, ['baseUrl', 'warehouseId', 'accessToken', 'tenantId', 'subWarehouseId'])
+
+    const resolved = resolveRequestVariables(
+      {
+        url: '{{baseUrl}}/api/warehouses/{{warehouseId}}/{{subWarehouseId}}',
+        headers: { Authorization: 'Bearer {{accessToken}}' },
+        queryParams: { tenant: '{{tenantId}}' },
+        body: '',
+      },
+      {
+        baseUrl: 'https://api.example.com/',
+        accessToken: 'sys-tok',
+        envVariables: { warehouseId: 'wh-env', tenantId: '' },
+        taskVariables: { warehouseId: 'wh-task' },
+      },
+    )
+
+    assert.equal(resolved.resolved.url, 'https://api.example.com/api/warehouses/wh-task/{{subWarehouseId}}')
+    assert.equal(resolved.resolved.headers.Authorization, 'Bearer sys-tok')
+    assert.deepEqual(resolved.unresolvedVariables, ['subWarehouseId', 'tenantId'])
+
+    const exported = exportPostmanCollectionV21({
+      taskKey: 'ACME-10',
+      cases: [
+        {
+          id: 'c-sens',
+          name: 'Auth Call',
+          method: 'GET',
+          url: '{{baseUrl}}/api/me?token={{refreshToken}}',
+          headers: [
+            { key: 'Authorization', value: 'Bearer {{accessToken}}', enabled: true },
+            { key: 'X-Api-Key', value: 'secret-val', enabled: true },
+          ],
+          queryParams: [],
+          body: '',
+          source: 'manual',
+        },
+      ],
+      envVariables: {
+        warehouseId: 'wh-1',
+        refreshToken: 'real-refresh-secret',
+        customSecret: 'super-secret',
+      },
+    })
+    const exportedText = JSON.stringify(exported)
+    assert.equal(exportedText.includes('real-refresh-secret'), false)
+    assert.equal(exportedText.includes('super-secret'), false)
+    const refreshVar = exported.variable.find((v) => v.key === 'refreshToken')
+    assert.equal(refreshVar?.value, '')
+    const whVar = exported.variable.find((v) => v.key === 'warehouseId')
+    assert.equal(whVar?.value, 'wh-1')
   })
 })

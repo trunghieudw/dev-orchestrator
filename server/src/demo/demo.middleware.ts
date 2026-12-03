@@ -116,6 +116,12 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       res.json({ environments: fx.apiEnvironments })
       return
     }
+    const apiEnvVarMatch = p.match(/^\/api-test\/environments\/([^/]+)\/variables$/)
+    if (method === 'PATCH' && apiEnvVarMatch) {
+      const target = fx.apiEnvironments.find((e) => e.id === apiEnvVarMatch[1]) ?? fx.apiEnvironments[0]
+      res.json({ environment: target, environments: fx.apiEnvironments })
+      return
+    }
     const apiSuiteMatch = p.match(/^\/api-test\/tasks\/([^/]+)$/)
     if (apiSuiteMatch) {
       const taskKey = decodeURIComponent(apiSuiteMatch[1]!).toUpperCase()

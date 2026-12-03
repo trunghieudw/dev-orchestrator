@@ -6,25 +6,33 @@ import { ApiError } from '../utils/http'
 import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
 import {
   buildEnvVarMap,
+  decodeJwtMeta,
   exportPostmanCollectionV21,
+  extractByPaths,
   extractJsonPath,
   importPostmanCollectionV21,
   interpolateVariables,
+  normalizeEnvVariablesRecord,
   normalizeHttpMethod,
   parseCurlCommand,
   parseSwaggerAndMatchDiff,
+  resolveRequestVariables,
   sanitizeHeadersMap,
   sanitizeJsonPayload,
   type ApiEnvironment,
   type ApiTestCase,
   type ApiTestLastRun,
+  type AuthMeta,
+  type AuthMode,
   type HttpMethod,
+  type JwtMeta,
   type KeyValueEntry,
   type PostmanCollectionV21,
   type QaApiTestEvidence,
   type SwaggerDiscoveryResult,
   type TaskApiSuite,
 } from '../utils/api-test'
+import { redactSensitiveText } from '../utils/diagnostics'
 import { getTaskChangedFiles } from './git.service'
 
 export type HttpProxyResponse = {
@@ -84,9 +92,15 @@ function defaultEnvironments(): ApiEnvironment[] {
       loginMethod: 'POST',
       loginContentType: 'application/x-www-form-urlencoded',
       loginBodyTemplate: 'grant_type=password&client_id=App_Client&username=admin&password=',
-      tokenPath: 'access_token',
+      tokenPath: 'access_token, accessToken, data.accessToken',
       accessToken: '',
-      variables: [],
+      variables: {},
+      authMode: 'credentials',
+      refreshToken: '',
+      refreshBodyTemplate: '{"refreshToken":"{{refreshToken}}"}',
+      refreshTokenPath: 'refreshToken, data.refreshToken, refresh_token',
+      autoRefresh: false,
+      consoleCopySnippet: '',
     },
     {
       id: 'staging',
@@ -98,12 +112,76 @@ function defaultEnvironments(): ApiEnvironment[] {
       loginMethod: 'POST',
       loginContentType: 'application/x-www-form-urlencoded',
       loginBodyTemplate: 'grant_type=password&client_id=App_Client&username=&password=',
-      tokenPath: 'access_token',
+      tokenPath: 'access_token, accessToken, data.accessToken',
       accessToken: '',
-      variables: [],
+      variables: {},
+      authMode: 'credentials',
+      refreshToken: '',
+      refreshBodyTemplate: '{"refreshToken":"{{refreshToken}}"}',
+      refreshTokenPath: 'refreshToken, data.refreshToken, refresh_token',
+      autoRefresh: false,
+      consoleCopySnippet: '',
     },
   ]
 }
+
+const DEFAULT_REFRESH_BODY = '{"refreshToken":"{{refreshToken}}"}'
+const DEFAULT_TOKEN_PATHS = 'accessToken, data.accessToken, access_token'
+const DEFAULT_REFRESH_PATHS = 'refreshToken, data.refreshToken, refresh_token'
+
+function normalizeAuthMode(rawMode: unknown, loginUrl: string): AuthMode {
+  if (rawMode === 'refresh_token' || rawMode === 'credentials' || rawMode === 'manual') {
+    return rawMode
+  }
+  return loginUrl.trim() ? 'credentials' : 'manual'
+}
+
+export function normalizeApiEnvironment(raw: Partial<ApiEnvironment>): ApiEnvironment {
+  const loginUrl = typeof raw.loginUrl === 'string' ? raw.loginUrl : ''
+  const authMode = normalizeAuthMode(raw.authMode, loginUrl)
+  const loginContentType =
+    raw.loginContentType === 'application/x-www-form-urlencoded' || raw.loginContentType === 'application/json'
+      ? raw.loginContentType
+      : 'application/json'
+
+  return {
+    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : 'custom',
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Custom',
+    kind: raw.kind === 'local' || raw.kind === 'staging' || raw.kind === 'custom' ? raw.kind : 'custom',
+    baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
+    swaggerUrl: typeof raw.swaggerUrl === 'string' ? raw.swaggerUrl : '',
+    loginUrl,
+    loginMethod: raw.loginMethod === 'GET' ? 'GET' : 'POST',
+    loginContentType,
+    loginBodyTemplate: typeof raw.loginBodyTemplate === 'string' ? raw.loginBodyTemplate : '',
+    tokenPath: typeof raw.tokenPath === 'string' && raw.tokenPath.trim() ? raw.tokenPath : DEFAULT_TOKEN_PATHS,
+    accessToken: typeof raw.accessToken === 'string' ? raw.accessToken : '',
+    variables: normalizeEnvVariablesRecord(raw.variables),
+    authMode,
+    refreshToken: typeof raw.refreshToken === 'string' ? raw.refreshToken : '',
+    refreshBodyTemplate:
+      typeof raw.refreshBodyTemplate === 'string' && raw.refreshBodyTemplate.trim()
+        ? raw.refreshBodyTemplate
+        : DEFAULT_REFRESH_BODY,
+    refreshTokenPath:
+      typeof raw.refreshTokenPath === 'string' && raw.refreshTokenPath.trim()
+        ? raw.refreshTokenPath
+        : DEFAULT_REFRESH_PATHS,
+    autoRefresh: typeof raw.autoRefresh === 'boolean' ? raw.autoRefresh : authMode === 'refresh_token',
+    consoleCopySnippet: typeof raw.consoleCopySnippet === 'string' ? raw.consoleCopySnippet : '',
+  }
+}
+
+export type FetchTokenResult = {
+  ok: true
+  environment: ApiEnvironment
+  tokenPreview: string
+  durationMs: number
+  rotated: boolean
+  jwtMeta: JwtMeta
+}
+
+const inFlightRefreshes = new Map<string, Promise<FetchTokenResult>>()
 
 async function defaultHttpRequest(req: {
   method: HttpMethod
@@ -166,7 +244,10 @@ export async function listApiEnvironments(io: ApiTestIo = {}): Promise<{
     : stored && typeof stored === 'object' && Array.isArray((stored as { environments?: unknown }).environments)
       ? (stored as { environments: unknown[] }).environments
       : null
-  const list = rawList && rawList.length > 0 ? (rawList as ApiEnvironment[]) : defaultEnvironments()
+  const list =
+    rawList && rawList.length > 0
+      ? (rawList as Array<Partial<ApiEnvironment>>).map((item) => normalizeApiEnvironment(item))
+      : defaultEnvironments()
   const cfg = getConfig()
   return {
     environments: list,
@@ -175,33 +256,80 @@ export async function listApiEnvironments(io: ApiTestIo = {}): Promise<{
 }
 
 export async function saveApiEnvironments(
-  environments: ApiEnvironment[],
+  environments: Array<Partial<ApiEnvironment>>,
   io: ApiTestIo = {},
 ): Promise<ApiEnvironment[]> {
   if (environments.length === 0) {
     throw new ApiError(400, 'Cần ít nhất một môi trường API')
   }
+  const normalized = environments.map((env) => normalizeApiEnvironment(env))
   const file = environmentsFile(io)
   await withFileLock('api-environments', async () => {
-    await writeJsonAtomic(file, { schemaVersion: CURRENT_SCHEMA_VERSION, environments })
+    await writeJsonAtomic(file, { schemaVersion: CURRENT_SCHEMA_VERSION, environments: normalized })
   })
-  return environments
+  return normalized
 }
 
-export async function fetchEnvironmentToken(
+export async function patchEnvironmentVariables(
   envId: string,
+  variables: Record<string, string | null>,
   io: ApiTestIo = {},
-): Promise<{ ok: true; environment: ApiEnvironment; tokenPreview: string; durationMs: number }> {
+): Promise<{ environment: ApiEnvironment; environments: ApiEnvironment[] }> {
+  const file = environmentsFile(io)
+  let updatedEnv: ApiEnvironment | null = null
+  let nextList: ApiEnvironment[] = []
+
+  await withFileLock('api-environments', async () => {
+    const { environments } = await listApiEnvironments(io)
+    const found = environments.find((env) => env.id === envId)
+    if (!found) {
+      throw new ApiError(404, `Không tìm thấy môi trường "${envId}"`)
+    }
+    const mergedVars = { ...normalizeEnvVariablesRecord(found.variables) }
+    for (const [rawKey, rawVal] of Object.entries(variables)) {
+      const key = rawKey.trim()
+      if (!key) continue
+      if (rawVal === null) {
+        delete mergedVars[key]
+      } else {
+        mergedVars[key] = rawVal
+      }
+    }
+    nextList = environments.map((env) => (env.id === envId ? { ...env, variables: mergedVars } : env))
+    updatedEnv = nextList.find((env) => env.id === envId)!
+    await writeJsonAtomic(file, { schemaVersion: CURRENT_SCHEMA_VERSION, environments: nextList })
+  })
+
+  return { environment: updatedEnv!, environments: nextList }
+}
+
+async function runFetchEnvironmentToken(envId: string, io: ApiTestIo): Promise<FetchTokenResult> {
   const { environments } = await listApiEnvironments(io)
   const target = environments.find((item) => item.id === envId)
   if (!target) throw new ApiError(404, `Không tìm thấy môi trường "${envId}"`)
+
+  if (target.authMode === 'manual') {
+    throw new ApiError(
+      400,
+      'Môi trường đang ở chế độ Thủ công (Manual). Hãy dán Access Token hoặc chuyển sang chế độ Refresh Token / Đăng nhập.',
+    )
+  }
+
   if (!target.loginUrl.trim()) {
-    throw new ApiError(400, 'Chưa cấu hình Login URL cho môi trường này')
+    throw new ApiError(400, 'Chưa cấu hình Login / Refresh URL cho môi trường này')
+  }
+
+  if (target.authMode === 'refresh_token' && !target.refreshToken?.trim()) {
+    throw new ApiError(400, 'Chưa có Refresh Token cho môi trường này. Hãy dán JSON hoặc Refresh Token trước.')
   }
 
   const vars = buildEnvVarMap(target)
   const loginUrl = interpolateVariables(target.loginUrl, vars)
-  const body = interpolateVariables(target.loginBodyTemplate, vars)
+  const bodyTemplate =
+    target.authMode === 'refresh_token'
+      ? target.refreshBodyTemplate || DEFAULT_REFRESH_BODY
+      : target.loginBodyTemplate
+  const body = interpolateVariables(bodyTemplate, vars)
   const headers: Record<string, string> = {
     Accept: 'application/json',
   }
@@ -221,8 +349,8 @@ export async function fetchEnvironmentToken(
   if (resp.status >= 400) {
     throw new ApiError(
       resp.status,
-      `Đăng nhập lấy token thất bại (HTTP ${resp.status})`,
-      sanitizeJsonPayload(resp.bodyText, 1200),
+      `${target.authMode === 'refresh_token' ? 'Gia hạn token' : 'Đăng nhập lấy token'} thất bại (HTTP ${resp.status})`,
+      redactSensitiveText(sanitizeJsonPayload(resp.bodyText, 1200)),
     )
   }
 
@@ -230,23 +358,71 @@ export async function fetchEnvironmentToken(
   try {
     parsed = JSON.parse(resp.bodyText)
   } catch {
-    throw new ApiError(502, 'Endpoint đăng nhập không trả về JSON hợp lệ', resp.bodyText.slice(0, 400))
-  }
-
-  const token = extractJsonPath(parsed, target.tokenPath)
-  if (!token) {
     throw new ApiError(
-      422,
-      `Không tìm thấy token tại trường "${target.tokenPath || 'access_token'}" trong response`,
-      sanitizeJsonPayload(resp.bodyText, 800),
+      502,
+      'Endpoint xác thực không trả về JSON hợp lệ',
+      redactSensitiveText(resp.bodyText.slice(0, 400)),
     )
   }
 
-  const updated = environments.map((env) => (env.id === envId ? { ...env, accessToken: token } : env))
-  await saveApiEnvironments(updated, io)
-  const nextEnv = updated.find((env) => env.id === envId)!
+  const token =
+    extractByPaths(parsed, target.tokenPath || DEFAULT_TOKEN_PATHS) ??
+    extractJsonPath(parsed, target.tokenPath || '')
+  if (!token) {
+    throw new ApiError(
+      422,
+      `Không tìm thấy token tại đường dẫn "${target.tokenPath || DEFAULT_TOKEN_PATHS}" trong response`,
+      redactSensitiveText(sanitizeJsonPayload(resp.bodyText, 800)),
+    )
+  }
+
+  const newRefreshToken =
+    target.authMode === 'refresh_token'
+      ? extractByPaths(parsed, target.refreshTokenPath || DEFAULT_REFRESH_PATHS)
+      : undefined
+  const rotated = Boolean(newRefreshToken && newRefreshToken !== target.refreshToken)
+
+  let nextEnv: ApiEnvironment | null = null
+  const file = environmentsFile(io)
+  await withFileLock('api-environments', async () => {
+    const latest = await listApiEnvironments(io)
+    const updated = latest.environments.map((env) => {
+      if (env.id !== envId) return env
+      return {
+        ...env,
+        accessToken: token,
+        ...(newRefreshToken ? { refreshToken: newRefreshToken } : {}),
+      }
+    })
+    await writeJsonAtomic(file, { schemaVersion: CURRENT_SCHEMA_VERSION, environments: updated })
+    nextEnv = updated.find((env) => env.id === envId)!
+  })
+
+  const resolvedEnv = nextEnv!
   const preview = token.length > 16 ? `${token.slice(0, 8)}…${token.slice(-4)}` : '••••••'
-  return { ok: true, environment: nextEnv, tokenPreview: preview, durationMs: resp.durationMs }
+  return {
+    ok: true,
+    environment: resolvedEnv,
+    tokenPreview: preview,
+    durationMs: resp.durationMs,
+    rotated,
+    jwtMeta: decodeJwtMeta(token),
+  }
+}
+
+export async function fetchEnvironmentToken(envId: string, io: ApiTestIo = {}): Promise<FetchTokenResult> {
+  const lockKey = `${dataDir(io)}::${envId}`
+  const existing = inFlightRefreshes.get(lockKey)
+  if (existing) {
+    return existing
+  }
+  const promise = runFetchEnvironmentToken(envId, io).finally(() => {
+    if (inFlightRefreshes.get(lockKey) === promise) {
+      inFlightRefreshes.delete(lockKey)
+    }
+  })
+  inFlightRefreshes.set(lockKey, promise)
+  return promise
 }
 
 export async function getTaskApiSuite(rawKey: string, io: ApiTestIo = {}): Promise<TaskApiSuite> {
@@ -392,6 +568,77 @@ export async function importPostmanIntoSuite(
   return { importedCount: imported.length, suite }
 }
 
+function canAutoRefreshEnv(env: ApiEnvironment): boolean {
+  return (
+    env.authMode === 'refresh_token' &&
+    env.autoRefresh !== false &&
+    Boolean(env.refreshToken?.trim()) &&
+    Boolean(env.loginUrl.trim())
+  )
+}
+
+function buildResolvedPayloadForEnv(
+  input: {
+    url: string
+    headers: KeyValueEntry[]
+    queryParams: KeyValueEntry[]
+    body: string
+    taskVariables?: Record<string, string>
+  },
+  env: ApiEnvironment,
+): {
+  resolvedUrl: string
+  reqHeaders: Record<string, string>
+  resolvedBody: string
+  unresolvedVariables: string[]
+} {
+  const headerMap: Record<string, string> = {}
+  for (const h of input.headers) {
+    if (!h.enabled || !h.key.trim()) continue
+    headerMap[h.key.trim()] = h.value
+  }
+
+  // Keep queryParams indexed cleanly so duplicate keys preserve order
+  const indexedParamMap: Record<string, string> = {}
+  const activeParams = input.queryParams.filter((item) => item.enabled && item.key.trim())
+  activeParams.forEach((item, idx) => {
+    indexedParamMap[String(idx)] = item.value
+  })
+
+  const { resolved, unresolvedVariables } = resolveRequestVariables(
+    {
+      url: input.url,
+      headers: headerMap,
+      queryParams: indexedParamMap,
+      body: input.body,
+    },
+    {
+      baseUrl: env.baseUrl,
+      accessToken: env.accessToken,
+      envVariables: env.variables,
+      taskVariables: input.taskVariables,
+    },
+  )
+
+  let resolvedUrl = resolved.url.trim()
+  if (!resolvedUrl) throw new ApiError(400, 'URL request đang trống')
+
+  if (activeParams.length > 0) {
+    const qs = new URLSearchParams()
+    activeParams.forEach((item, idx) => {
+      qs.append(item.key.trim(), resolved.queryParams[String(idx)] ?? '')
+    })
+    resolvedUrl += (resolvedUrl.includes('?') ? '&' : '?') + qs.toString()
+  }
+
+  return {
+    resolvedUrl,
+    reqHeaders: resolved.headers,
+    resolvedBody: resolved.body,
+    unresolvedVariables,
+  }
+}
+
 export async function executeApiRequest(
   input: {
     taskKey?: string
@@ -402,45 +649,67 @@ export async function executeApiRequest(
     headers: KeyValueEntry[]
     queryParams: KeyValueEntry[]
     body: string
+    taskVariables?: Record<string, string>
   },
   io: ApiTestIo = {},
-): Promise<{ run: ApiTestLastRun; suite?: TaskApiSuite }> {
+): Promise<{
+  run: ApiTestLastRun
+  suite?: TaskApiSuite
+  environment: ApiEnvironment
+  authMeta: AuthMeta
+  unresolvedVariables: string[]
+}> {
   const { environments } = await listApiEnvironments(io)
-  const env = environments.find((item) => item.id === input.environmentId)
-  if (!env) throw new ApiError(404, `Không tìm thấy môi trường "${input.environmentId}"`)
+  let currentEnv = environments.find((item) => item.id === input.environmentId)
+  if (!currentEnv) throw new ApiError(404, `Không tìm thấy môi trường "${input.environmentId}"`)
 
-  const vars = buildEnvVarMap(env)
   const method = normalizeHttpMethod(input.method)
-  let resolvedUrl = interpolateVariables(input.url, vars).trim()
-  if (!resolvedUrl) throw new ApiError(400, 'URL request đang trống')
-
-  const activeParams = input.queryParams.filter((item) => item.enabled && item.key.trim())
-  if (activeParams.length > 0) {
-    const qs = new URLSearchParams()
-    for (const item of activeParams) {
-      qs.append(item.key.trim(), interpolateVariables(item.value, vars))
-    }
-    resolvedUrl += (resolvedUrl.includes('?') ? '&' : '?') + qs.toString()
-  }
-
-  const reqHeaders: Record<string, string> = {}
-  for (const h of input.headers) {
-    if (!h.enabled || !h.key.trim()) continue
-    reqHeaders[h.key.trim()] = interpolateVariables(h.value, vars)
-  }
-
-  const resolvedBody = input.body ? interpolateVariables(input.body, vars) : ''
   const runHttp = io.httpRequest ?? defaultHttpRequest
+
+  let tokenRefreshed = false
+  let refreshRotated = false
+  let retriedAfter401 = false
+
+  // Proactive Auto-Refresh before hitting the target endpoint
+  if (canAutoRefreshEnv(currentEnv)) {
+    const meta = decodeJwtMeta(currentEnv.accessToken)
+    if (meta.status === 'empty' || meta.status === 'expired' || meta.status === 'expiring_soon') {
+      const refreshed = await fetchEnvironmentToken(currentEnv.id, io)
+      currentEnv = refreshed.environment
+      tokenRefreshed = true
+      refreshRotated = refreshed.rotated
+    }
+  }
+
+  let prepared = buildResolvedPayloadForEnv(input, currentEnv)
 
   let run: ApiTestLastRun
   try {
-    const resp = await runHttp({
+    let resp = await runHttp({
       method,
-      url: resolvedUrl,
-      headers: reqHeaders,
-      data: method === 'GET' ? undefined : resolvedBody,
+      url: prepared.resolvedUrl,
+      headers: prepared.reqHeaders,
+      data: method === 'GET' ? undefined : prepared.resolvedBody,
       timeoutMs: 30000,
     })
+
+    // Reactive Auto-Refresh once upon 401 Unauthorized
+    if (resp.status === 401 && canAutoRefreshEnv(currentEnv)) {
+      const refreshed = await fetchEnvironmentToken(currentEnv.id, io)
+      currentEnv = refreshed.environment
+      tokenRefreshed = true
+      refreshRotated = refreshRotated || refreshed.rotated
+      retriedAfter401 = true
+      prepared = buildResolvedPayloadForEnv(input, currentEnv)
+
+      resp = await runHttp({
+        method,
+        url: prepared.resolvedUrl,
+        headers: prepared.reqHeaders,
+        data: method === 'GET' ? undefined : prepared.resolvedBody,
+        timeoutMs: 30000,
+      })
+    }
 
     let formattedBody = resp.bodyText
     try {
@@ -453,13 +722,19 @@ export async function executeApiRequest(
 
     const truncated = formattedBody.length > MAX_BODY_CHARS
     const safeBody = truncated ? `${formattedBody.slice(0, MAX_BODY_CHARS)}\n... [truncated]` : formattedBody
+    const authMeta: AuthMeta = {
+      tokenRefreshed,
+      refreshRotated,
+      retriedAfter401,
+      jwtMeta: decodeJwtMeta(currentEnv.accessToken),
+    }
 
     run = {
       executedAt: new Date().toISOString(),
-      environmentId: env.id,
-      environmentName: env.name,
+      environmentId: currentEnv.id,
+      environmentName: currentEnv.name,
       method,
-      resolvedUrl,
+      resolvedUrl: prepared.resolvedUrl,
       status: resp.status,
       statusText: resp.statusText,
       ok: resp.status >= 200 && resp.status < 300,
@@ -468,17 +743,25 @@ export async function executeApiRequest(
       responseBody: safeBody,
       truncated,
       error: null,
-      requestBodyPreview: resolvedBody ? sanitizeJsonPayload(resolvedBody, 2000) : undefined,
+      requestBodyPreview: prepared.resolvedBody ? sanitizeJsonPayload(prepared.resolvedBody, 2000) : undefined,
+      authMeta,
+      unresolvedVariables: prepared.unresolvedVariables,
     }
   } catch (error) {
     if (error instanceof ApiError) throw error
-    const msg = error instanceof Error ? error.message : 'Không thể kết nối tới endpoint'
+    const msg = error instanceof Error ? redactSensitiveText(error.message) : 'Không thể kết nối tới endpoint'
+    const authMeta: AuthMeta = {
+      tokenRefreshed,
+      refreshRotated,
+      retriedAfter401,
+      jwtMeta: decodeJwtMeta(currentEnv.accessToken),
+    }
     run = {
       executedAt: new Date().toISOString(),
-      environmentId: env.id,
-      environmentName: env.name,
+      environmentId: currentEnv.id,
+      environmentName: currentEnv.name,
       method,
-      resolvedUrl,
+      resolvedUrl: prepared.resolvedUrl,
       status: 0,
       statusText: 'NETWORK_ERROR',
       ok: false,
@@ -486,7 +769,9 @@ export async function executeApiRequest(
       responseHeaders: {},
       responseBody: '',
       error: msg,
-      requestBodyPreview: resolvedBody ? sanitizeJsonPayload(resolvedBody, 2000) : undefined,
+      requestBodyPreview: prepared.resolvedBody ? sanitizeJsonPayload(prepared.resolvedBody, 2000) : undefined,
+      authMeta,
+      unresolvedVariables: prepared.unresolvedVariables,
     }
   }
 
@@ -513,7 +798,13 @@ export async function executeApiRequest(
     }
   }
 
-  return { run, suite: updatedSuite }
+  return {
+    run,
+    suite: updatedSuite,
+    environment: currentEnv,
+    authMeta: run.authMeta!,
+    unresolvedVariables: prepared.unresolvedVariables,
+  }
 }
 
 export async function exportTaskPostmanCollection(
@@ -525,12 +816,14 @@ export async function exportTaskPostmanCollection(
   const folderKey = options.folderKey ? normalizeIssueKey(options.folderKey) : taskKey
   const [{ environments }, current] = await Promise.all([listApiEnvironments(io), getTaskApiSuite(taskKey, io)])
   const baseUrls = environments.map((env) => env.baseUrl).filter(Boolean)
+  const envVariables = Object.assign({}, ...environments.map((env) => normalizeEnvVariablesRecord(env.variables)))
 
   const collection = exportPostmanCollectionV21({
     taskKey,
     summary: options.summary,
     cases: current.cases,
     baseUrls,
+    envVariables,
   })
 
   const outPath = safeCollectionPath(folderKey, taskKey, io)
@@ -556,11 +849,13 @@ export async function syncTaskToPostmanCloud(
   const taskKey = normalizeIssueKey(rawKey)
   const [{ environments }, current] = await Promise.all([listApiEnvironments(io), getTaskApiSuite(taskKey, io)])
   const baseUrls = environments.map((env) => env.baseUrl).filter(Boolean)
+  const envVariables = Object.assign({}, ...environments.map((env) => normalizeEnvVariablesRecord(env.variables)))
   const collection = exportPostmanCollectionV21({
     taskKey,
     summary: options.summary,
     cases: current.cases,
     baseUrls,
+    envVariables,
   })
 
   const workspaceQuery = cfg.postmanWorkspaceId ? `?workspace=${encodeURIComponent(cfg.postmanWorkspaceId)}` : ''

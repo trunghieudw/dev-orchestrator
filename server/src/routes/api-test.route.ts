@@ -10,6 +10,7 @@ import {
   importCurlIntoSuite,
   importPostmanIntoSuite,
   listApiEnvironments,
+  patchEnvironmentVariables,
   saveApiEnvironments,
   saveTaskApiSuite,
   syncTaskToPostmanCloud,
@@ -68,11 +69,17 @@ const environmentSchema = z.object({
   swaggerUrl: z.string().max(500),
   loginUrl: z.string().max(500),
   loginMethod: z.enum(['POST', 'GET']),
-  loginContentType: z.enum(['application/json', 'application/x-www-form-urlencoded']),
-  loginBodyTemplate: z.string().max(4000),
-  tokenPath: z.string().max(200),
-  accessToken: z.string().max(10000),
-  variables: z.array(keyValueSchema).max(50),
+  loginContentType: z.enum(['application/json', 'application/x-www-form-urlencoded']).default('application/json'),
+  loginBodyTemplate: z.string().max(4000).default(''),
+  tokenPath: z.string().max(300).default('accessToken, data.accessToken, access_token'),
+  accessToken: z.string().max(10000).default(''),
+  variables: z.union([z.record(z.string().max(8000)), z.array(keyValueSchema).max(50)]).optional().default({}),
+  authMode: z.enum(['refresh_token', 'credentials', 'manual']).optional(),
+  refreshToken: z.string().max(10000).optional(),
+  refreshBodyTemplate: z.string().max(4000).optional(),
+  refreshTokenPath: z.string().max(300).optional(),
+  autoRefresh: z.boolean().optional(),
+  consoleCopySnippet: z.string().max(4000).optional(),
 })
 
 function reject(error: unknown, next: (error: unknown) => void) {
@@ -100,6 +107,19 @@ apiTestRouter.put('/environments', async (req, res, next) => {
     const body = z.object({ environments: z.array(environmentSchema).min(1).max(20) }).parse(req.body)
     const saved = await saveApiEnvironments(body.environments)
     res.json({ environments: saved })
+  } catch (error) {
+    reject(error, next)
+  }
+})
+
+apiTestRouter.patch('/environments/:id/variables', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        variables: z.record(z.string().max(8000).nullable()),
+      })
+      .parse(req.body)
+    res.json(await patchEnvironmentVariables(req.params.id, body.variables))
   } catch (error) {
     reject(error, next)
   }
@@ -205,6 +225,7 @@ apiTestRouter.post('/execute', async (req, res, next) => {
         headers: z.array(keyValueSchema).max(60).default([]),
         queryParams: z.array(keyValueSchema).max(60).default([]),
         body: z.string().max(200000).default(''),
+        taskVariables: z.record(z.string().max(8000)).optional(),
       })
       .parse(req.body)
     res.json(await executeApiRequest(body))
