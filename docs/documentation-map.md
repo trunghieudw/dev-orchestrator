@@ -9,6 +9,7 @@ This guide explains the role of every documentation file in **Dev Orchestrator**
 | File | Target Audience | Role |
 |---|---|---|
 | [README.md](../README.md) | End users & evaluators | Product overview, daily workflow, installation, quick start, privacy guarantee |
+| [docs/install-guide.md](./install-guide.md) | End users & colleagues | 1-page quick installation guide (Windows `.exe`, `.cer`, PAT setup, SSO API Test, macOS) |
 | [DESIGN.md](../DESIGN.md) | Frontend devs & UI designers | Visual & CSS contract for Grok Monochrome Tonal Minimalism |
 | [AGENTS.md](../AGENTS.md) | AI coding agents & Cursor | Hard engineering invariants, security boundaries, test isolation, CI gates |
 | [docs/architecture.md](./architecture.md) | Engineers & maintainers | Runtime topology, storage layout, services, build stamp & API surface |

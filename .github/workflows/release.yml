@@ -1,0 +1,234 @@
+name: Release Windows Desktop
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.0.0 or v1.0.1-beta.1)'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-win:
+    name: Build, Sign & Publish Windows Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout release ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Verify tag matches workspace package versions and detect channel
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $tagName = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG.Trim() } else { $env:REF_NAME.Trim() }
+          if ($tagName -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag '$tagName'. Expected SemVer tag such as v1.0.0 or v1.0.1-beta.1."
+          }
+
+          $tagVersion = $tagName.Substring(1)
+          $manifestPaths = @(
+            'package.json',
+            'server/package.json',
+            'client/package.json',
+            'desktop/package.json'
+          )
+          foreach ($manifestPath in $manifestPaths) {
+            $pkg = Get-Content -Raw -Path $manifestPath | ConvertFrom-Json
+            if ($pkg.version -ne $tagVersion) {
+              throw "Version mismatch: tag '$tagName' expects '$tagVersion', but $manifestPath has '$($pkg.version)'."
+            }
+          }
+
+          $isPrerelease = $tagVersion.Contains('-')
+          $channel = if ($isPrerelease) { 'beta' } else { 'stable' }
+
+          "TAG_NAME=$tagName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAG_VERSION=$tagVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "IS_PRERELEASE=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "DEV_ORCHESTRATOR_CHANNEL=$channel" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          Write-Host "[release] Verified tag $tagName (version=$tagVersion, channel=$channel, prerelease=$isPrerelease)"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests (server, client & desktop)
+        run: npm test
+
+      - name: Build server, client & build stamp
+        run: npm run build
+
+      - name: Build Electron desktop shell & embedded server bundle
+        run: npm run desktop:build
+
+      - name: Verify Zero-Leak compliance (source + server/client/desktop dist)
+        run: npm run verify:zero-leak
+
+      - name: Restore code-signing certificate from GitHub Secrets
+        shell: pwsh
+        env:
+          WIN_CSC_LINK_BASE64: ${{ secrets.WIN_CSC_LINK_BASE64 }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_CODE_SIGN_CER_BASE64: ${{ secrets.WIN_CODE_SIGN_CER_BASE64 }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $signDir = Join-Path $env:RUNNER_TEMP 'signing'
+          New-Item -ItemType Directory -Force -Path $signDir | Out-Null
+          "SIGNING_TEMP_DIR=$signDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          if (-not [string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK_BASE64)) {
+            if ([string]::IsNullOrWhiteSpace($env:WIN_CSC_KEY_PASSWORD)) {
+              throw 'WIN_CSC_LINK_BASE64 is configured, but WIN_CSC_KEY_PASSWORD is missing.'
+            }
+            $pfxPath = Join-Path $signDir 'dev-orchestrator-sign.pfx'
+            $pfxBytes = [Convert]::FromBase64String(($env:WIN_CSC_LINK_BASE64 -replace '\s+', ''))
+            [System.IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+
+            "CSC_LINK=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            $delimiter = "CSC_PASS_$([Guid]::NewGuid().ToString('N'))"
+            @(
+              "CSC_KEY_PASSWORD<<$delimiter"
+              $env:WIN_CSC_KEY_PASSWORD
+              $delimiter
+            ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "CODE_SIGN_ENABLED=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "[release] Code signing enabled via temporary PFX in RUNNER_TEMP."
+          } else {
+            "CODE_SIGN_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Warning 'WIN_CSC_LINK_BASE64 is not configured; continuing with an unsigned Windows installer.'
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($env:WIN_CODE_SIGN_CER_BASE64)) {
+            $cerPath = Join-Path $signDir 'LeTrungHieu-CodeSign.cer'
+            $cerBytes = [Convert]::FromBase64String(($env:WIN_CODE_SIGN_CER_BASE64 -replace '\s+', ''))
+            [System.IO.File]::WriteAllBytes($cerPath, $cerBytes)
+            "PUBLIC_CER_PATH=$cerPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "[release] Restored public certificate LeTrungHieu-CodeSign.cer."
+          }
+
+      - name: Package Windows NSIS installer with electron-builder
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $argsList = @('electron-builder', '--win', '--config', 'electron-builder.yml', '--publish', 'never')
+          if ($env:IS_PRERELEASE -eq 'true') {
+            $argsList += '--config.publish.channel=beta'
+          }
+
+          Write-Host "[release] Running: npx $($argsList -join ' ')"
+          & npx @argsList
+          if ($LASTEXITCODE -ne 0) {
+            throw "electron-builder failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Verify Authenticode signature, attach public cert & generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $releaseDir = Join-Path (Get-Location).Path 'release'
+          if (-not (Test-Path $releaseDir)) {
+            throw "Expected release directory not found: $releaseDir"
+          }
+
+          $installers = @(Get-ChildItem -Path $releaseDir -Filter '*.exe' -File)
+          if ($installers.Count -eq 0) {
+            throw "No .exe installer found in $releaseDir"
+          }
+
+          $expectedYml = if ($env:IS_PRERELEASE -eq 'true') { 'beta.yml' } else { 'latest.yml' }
+          if (-not (Test-Path (Join-Path $releaseDir $expectedYml))) {
+            throw "Expected electron-updater manifest '$expectedYml' not found in $releaseDir"
+          }
+
+          # IMPORTANT: Never re-sign the .exe after electron-builder finishes, or SHA-512 in latest.yml/beta.yml and .blockmap will break.
+          if ($env:CODE_SIGN_ENABLED -eq 'true') {
+            foreach ($exe in $installers) {
+              $sig = Get-AuthenticodeSignature -FilePath $exe.FullName
+              if ($null -eq $sig.SignerCertificate -or $sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotSigned') {
+                throw "Authenticode verification failed for $($exe.Name): Status=$($sig.Status) ($($sig.StatusMessage))"
+              }
+              Write-Host "[release] Verified signature on $($exe.Name): Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+            }
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($env:PUBLIC_CER_PATH) -and (Test-Path $env:PUBLIC_CER_PATH)) {
+            Copy-Item -Path $env:PUBLIC_CER_PATH -Destination (Join-Path $releaseDir 'LeTrungHieu-CodeSign.cer') -Force
+            if (Test-Path 'scripts/install-cert.ps1') {
+              Copy-Item -Path 'scripts/install-cert.ps1' -Destination (Join-Path $releaseDir 'install-cert.ps1') -Force
+            }
+            Write-Host '[release] Attached LeTrungHieu-CodeSign.cer and install-cert.ps1 to release/'
+          }
+
+          $hashTargets = Get-ChildItem -Path $releaseDir -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' -and $_.Extension -in @('.exe', '.yml', '.blockmap', '.cer') } |
+            Sort-Object Name
+
+          if ($hashTargets.Count -eq 0) {
+            throw "No hashable release artifacts found in $releaseDir"
+          }
+
+          $lines = @()
+          foreach ($item in $hashTargets) {
+            $hash = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $($item.Name)"
+          }
+
+          $sumsPath = Join-Path $releaseDir 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($sumsPath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host '[release] Generated release/SHA256SUMS.txt:'
+          Get-Content -Path $sumsPath | ForEach-Object { Write-Host "  $_" }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: Dev Orchestrator ${{ env.TAG_NAME }}
+          draft: false
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          generate_release_notes: true
+          files: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
+            release/*.cer
+            release/install-cert.ps1
+            release/SHA256SUMS.txt
+
+      - name: Cleanup temporary signing artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_TEMP_DIR) -and (Test-Path $env:SIGNING_TEMP_DIR)) {
+            Remove-Item -Recurse -Force -Path $env:SIGNING_TEMP_DIR -ErrorAction SilentlyContinue
+          }
