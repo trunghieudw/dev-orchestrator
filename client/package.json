@@ -1,7 +1,14 @@
 {
   "name": "client",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/trunghieudw/dev-orchestrator",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/trunghieudw/dev-orchestrator.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -1,0 +1,28 @@
+name: Feature Request
+description: Propose a new workflow improvement or capability for Dev Orchestrator
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Friction
+      description: What daily developer task is slow, manual, or error-prone today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how Dev Orchestrator should solve this while staying local-first and aligned with DESIGN.md.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional notes on workarounds or alternative designs.
+    validations:
+      required: false

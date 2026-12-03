@@ -1,3 +1,17 @@
+export type AppAboutInfo = {
+  app: string
+  version: string
+  author: string
+  handle: string
+  repositoryUrl: string
+  commitSha: string
+  builtAt: string
+  channel: string
+  runtimeMode: 'single-server' | 'dev'
+  nodeVersion: string
+  appHomeDir: string
+}
+
 export type HealthRepo = {
   id: string
   name: string

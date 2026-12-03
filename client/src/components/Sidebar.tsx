@@ -21,7 +21,7 @@ import {
   User,
   type LucideIcon,
 } from 'lucide-react'
-import type { ConflictCheckResponse, HealthResponse } from '../types'
+import type { AppAboutInfo, ConflictCheckResponse, HealthResponse } from '../types'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 
 export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'settings'
@@ -36,10 +36,12 @@ type Props = {
   health: HealthResponse | null
   healthLoading: boolean
   healthError: string | null
+  aboutInfo?: AppAboutInfo | null
   onRefresh: () => void
   onView: (view: AppView) => void
   onOpenSearch: () => void
   onOpenWelcome: () => void
+  onOpenAbout: () => void
   onOpenContextSwitch: () => void
   onOpenConflictCheck: () => void
   onOpenShutdown: () => void
@@ -88,10 +90,12 @@ export function Sidebar({
   health,
   healthLoading,
   healthError,
+  aboutInfo = null,
   onRefresh,
   onView,
   onOpenSearch,
   onOpenWelcome,
+  onOpenAbout,
   onOpenContextSwitch,
   onOpenConflictCheck,
   onOpenShutdown,
@@ -471,6 +475,20 @@ export function Sidebar({
               >
                 <Sparkles size={13} strokeWidth={1.5} className="text-[#1D8BF1]" />
                 <span>Thiết lập kết nối &amp; Chào đón</span>
+              </button>
+            </div>
+            <div className="mt-2.5 border-t border-[#F4F4F5] pt-2 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setConnectOpen(false)
+                  onOpenAbout()
+                }}
+                title="Xem thông tin phiên bản & bản quyền"
+                className="w-full truncate rounded-md px-1 py-0.5 text-[11px] tabular-nums text-[#9CA3AF] transition-colors hover:bg-[#F5F5F5] hover:text-[#52525B]"
+              >
+                {aboutInfo?.app ?? 'Dev Orchestrator'} v{aboutInfo?.version ?? '1.0.0'} · by{' '}
+                {aboutInfo?.author ?? 'Lê Trung Hiếu'}
               </button>
             </div>
           </div>

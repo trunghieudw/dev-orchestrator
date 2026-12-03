@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, GitCompareArrows } from 'lucide-react'
-import { ackNoteReminder, errorText, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, snoozeNoteReminder } from './api/client'
+import { ackNoteReminder, errorText, getAboutInfo, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, snoozeNoteReminder } from './api/client'
+import { AboutModal } from './components/AboutModal'
 import { ApiTestPanel } from './components/ApiTestPanel'
 import { AppLayout } from './components/AppLayout'
 import { AutoConfigDrawer } from './components/AutoConfigDrawer'
@@ -29,7 +30,7 @@ import { WorklogPanel } from './components/WorklogPanel'
 import { isTypingTarget } from './notes'
 import { jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
-import type { AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
+import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
 type Toast = { message: string; tone: 'ok' | 'err' }
 type GitModal = {
@@ -84,6 +85,8 @@ export function App() {
   const [connectSignal, setConnectSignal] = useState(0)
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
   const [setupChecking, setSetupChecking] = useState(true)
+  const [aboutInfo, setAboutInfo] = useState<AppAboutInfo | null>(null)
+  const [aboutOpen, setAboutOpen] = useState(false)
   const [welcomeOpen, setWelcomeOpen] = useState(false)
   const [welcomeInitialPhase, setWelcomeInitialPhase] = useState<'intro' | 'wizard'>('intro')
   const [noteCounts, setNoteCounts] = useState({ open: 0, urgent: 0, running: false })
@@ -304,6 +307,13 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false
+    void getAboutInfo()
+      .then((info) => {
+        if (!cancelled) setAboutInfo(info)
+      })
+      .catch(() => {
+        // Bỏ qua nếu server chưa sẵn sàng; AboutModal có fallback mặc định.
+      })
     void getSetupStatus()
       .then((status) => {
         if (cancelled) return
@@ -555,6 +565,7 @@ export function App() {
             health={health}
             healthLoading={healthLoading}
             healthError={healthError}
+            aboutInfo={aboutInfo}
             onRefresh={() => {
               setReloadKey((current) => current + 1)
               void refreshHealth()
@@ -573,6 +584,7 @@ export function App() {
             }}
             onOpenSearch={() => setPaletteOpen(true)}
             onOpenWelcome={() => openWelcomeFlow('intro')}
+            onOpenAbout={() => setAboutOpen(true)}
             onOpenContextSwitch={() => {
               setContextSwitchTab(wipSnapshots.length > 0 ? 'restore' : 'save')
               setContextSwitchOpen(true)
@@ -919,6 +931,12 @@ export function App() {
           onNotify={notify}
         />
       ) : null}
+      <AboutModal
+        open={aboutOpen}
+        info={aboutInfo}
+        onClose={() => setAboutOpen(false)}
+        onNotify={notify}
+      />
     </>
   )
 }

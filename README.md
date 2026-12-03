@@ -1,80 +1,139 @@
-# Dev Orchestrator `v1.0.0`
+<div align="center">
 
-**Dev Orchestrator** là công cụ làm việc **Local-First** cho developer, gom trọn quy trình hằng ngày với **Jira Data Center**, **Confluence**, **Git**, **Swagger / Postman**, **Daily Logwork**, và **Quick Task Audit** vào một giao diện thống nhất (Grok Dashboard Monochrome theme).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/public/brand/logo-full-light.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/brand/public/brand/logo-full-dark.svg" />
+  <img alt="Dev Orchestrator" src="./assets/brand/public/brand/logo-full-dark.svg" height="52" />
+</picture>
 
-> **Zero-Leak Architecture:** Toàn bộ token (`JIRA_PAT`, `CONFLUENCE_PAT`, `POSTMAN_API_KEY`), cấu hình workspace (`workspace.config.json`) và dữ liệu runtime (`data/`) được lưu tách biệt hoàn toàn ngoài mã nguồn tại `%USERPROFILE%\.dev-orchestrator\` (`~/.dev-orchestrator/`).
+<h1>Dev Orchestrator</h1>
+
+<p><strong>Stop juggling Jira, Git, API tests, and timesheets. Ship code in one local-first flow.</strong></p>
+
+<p>
+  <a href="https://github.com/trunghieudw/dev-orchestrator/actions/workflows/ci.yml">
+    <img src="https://github.com/trunghieudw/dev-orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-18181B.svg" alt="License: MIT" />
+  </a>
+  <img src="https://img.shields.io/badge/Tests-114%20passing-166534.svg" alt="Tests: 114 passing" />
+  <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
+  <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
+</p>
+
+<p>
+  <a href="#core-workflow">Features</a> •
+  <a href="#install--quick-start">Install</a> •
+  <a href="#documentation">Documentation</a> •
+  <a href="./docs/architecture.md">Architecture</a> •
+  <a href="https://github.com/trunghieudw/dev-orchestrator/releases">Releases</a>
+</p>
+
+</div>
 
 ---
 
-## Tính năng nổi bật (v1.0.0)
+## Why Dev Orchestrator?
 
-1. **Welcome Onboarding & Hot-Reload PAT:**
-   - Khởi chạy lần đầu tự tạo cấu trúc `%USERPROFILE%\.dev-orchestrator\`, mở wizard kết nối Jira / Confluence và nạp lại token ngay mà không cần restart server.
-2. **Task Workspace (4 chế độ trên cùng 1 task):**
-   - **Task Pack & Git:** Đọc Jira Description + ảnh đính kèm + dán ảnh `Ctrl+V` + Confluence + Figma, xuất `spec.md` & `kickoff-prompt.md` và tạo nhánh Git an toàn.
-   - **API Test & Postman (Local-First):** Quét `swagger.json` khớp theo `git diff` BE, quản lý môi trường `Local / Staging`, nút **Lấy Token nhanh**, proxy test không dính CORS (hỗ trợ `ALLOW_SELF_SIGNED_SSL=true`), cảnh báo ghi/xóa trên Staging, Copy cURL, Import/Export **Postman Collection v2.1** (kèm Saved Examples, không bao giờ lọt token thật).
-   - **Logwork & Handoff:** Tự sinh phiếu bàn giao QA từ `git diff` + kết quả API Test, Pre-Push Conflict Check chỉ đọc (`git merge-tree`), tự động đặt Original Estimate khi còn trống, và tự chuyển trạng thái (`Sub-task → Done`, `Bug/US/Task → Chờ kiểm + assign người tạo`).
-   - **Soát nhanh Task đã làm (Quick Task Audit):** Toggle `Đang làm / Đã làm` ngay trong `Task Inbox` với 4 chấm điểm chốt (`Staging · Logwork · QA · API`), kiểm tra vào `origin/staging` (có `git fetch`), chạy lại API Test trên Staging, mở lại làm tiếp gợi ý `bugfix`, và dọn nhánh local an toàn (`git branch -d`).
-3. **Morning Daily Report & Triage:** Tổng hợp việc hôm qua từ Jira + Git + Notes và chọn task hôm nay, hỗ trợ copy dán mượt sang Confluence.
-4. **Daily Logwork (9h), Sprint Report & Activity Heatmap:** Cân giờ theo block làm việc, lịch tuần/sprint, heatmap 52 tuần, batch submit + undo an toàn.
-5. **Trợ lý Ghi chú ngữ cảnh (`Floating Note Assistant` & `Dev Notes`):** Tự nhận diện task đang mở, Smart Paste tách tiêu đề/code, slash commands, nhắc việc & chuyển nhanh sang worklog.
-6. **Emergency Context Switch & End-of-Day Shutdown Check:** Cất/khôi phục WIP snapshot (branch + stash + timer) và rà soát 1 chạm trước khi tắt máy.
+Every workday, developers lose focus bouncing between Jira Data Center tabs, Confluence specs, terminal `git` branches, Swagger/Postman requests, and end-of-day worklog spreadsheets. One urgent bug interrupts half-written code, leaving uncommitted stashes scattered and evening timesheets empty. **Dev Orchestrator** unifies your entire daily engineering loop into a single monochrome local workspace running strictly on `127.0.0.1`—faster, distraction-free, and with zero cloud lock-in.
 
 ---
 
-## Kiến trúc lưu trữ & Single-Server Mode
+## Core Workflow
 
-### 1. Tách dữ liệu người dùng ra khỏi mã nguồn (`schemaVersion: 1`)
-Mọi dữ liệu riêng tư được lưu mặc định tại `%USERPROFILE%\.dev-orchestrator\` (có thể đổi qua biến môi trường `DEV_ORCHESTRATOR_HOME`):
+Built around the natural rhythm of a developer's workday:
 
-```text
-%USERPROFILE%\.dev-orchestrator\
-├── .env                     # PATs, PORT, ALLOW_SELF_SIGNED_SSL
-├── workspace.config.json    # Jira/Confluence URLs, repo paths, schemaVersion: 1
-└── data/                    # Notes, timers, worklog history, WIP snapshots, API tests (schemaVersion: 1)
-```
+### 1. Morning Daily Report & Triage
+- Automatically aggregates yesterday's progress from **Jira Done transitions**, **local Git commits across repos**, **Jira worklogs**, and **completed Dev Notes**.
+- Triages today's open workload (`In Progress`, `Bugs & Re-open`, `Sprint To Do`), supports 1-click **Pick & Start** transition on Jira, and formats clean standup summaries ready to paste into Confluence.
 
-- Khi nâng cấp từ bản cũ (còn `.env`, `workspace.config.json`, `data/` trong thư mục repo), ứng dụng tự động di dời sang `%USERPROFILE%\.dev-orchestrator\` mà không ghi đè dữ liệu đã có.
-- Các file nhạy cảm (`.env`, `workspace.config.json`, `data/`, `.ai/`, `*.postman_collection.json`) được khóa chặt trong `.gitignore`.
+### 2. Task Workspace + API Test & Postman v2.1
+- **Task Pack & Git:** Pulls Jira issue + parent context, converts Confluence `export_view` HTML to clean Markdown (`turndown` + GFM), embeds Jira attachments and `Ctrl+V` screenshots, exports `spec.md` + `kickoff-prompt.md`, and creates safe `feature|bugfix|hotfix/<KEY>-<slug>` branches.
+- **API Test & Postman (Local-First):** Discovers `swagger.json` endpoints matched automatically against your BE `git diff`, manages `Local / Staging` environments, fetches auth tokens in 1 click, proxies requests without browser CORS issues (`ALLOW_SELF_SIGNED_SSL=true`), warns before mutating requests on Staging, copies cURL, and imports/exports **Postman Collection v2.1** (with saved examples and strict token redaction).
 
-### 2. Chạy Single-Server Mode (1 cổng duy nhất)
+### 3. Pre-Push Conflict Check & Smart QA Handoff
+- **Read-Only Conflict Check:** Simulates merges against `origin/staging` via `git merge-tree` without modifying your working tree or current branch, flagging conflicts, dirty risks, and diverged pushes before you push.
+- **Smart QA Handoff:** Compiles changed files, commit bullets, migration/config risk flags, and API test evidence into a structured QA comment, sets missing Original Estimate automatically, and transitions the issue (`Sub-task → Done`, `Story/Bug → QA Review + assign reporter`).
+
+### 4. Quick Task Audit (4-Point Sign-Off)
+- Switch **Task Inbox** between **Active** and **Done** tasks to audit completed tickets against 4 checks: **Staging merge**, **Worklog coverage**, **QA Handoff comment**, and **API Test pass status**.
+- Run staging re-verification (`git fetch` + branch ancestry), re-test endpoints against Staging, spawn a safe `bugfix` follow-up branch, or safely delete merged local branches (`git branch -d`).
+
+### 5. Daily Logwork 9h + Floating Note + Shutdown Check
+- **Daily Logwork 9h:** Balances your target workday across work blocks from fixed tasks, task timers, Git commits, `In Progress` issues, and queued notes, with batch submit + 1-click undo.
+- **Floating Note Assistant (`Alt+N`):** Always-accessible warm-paper scratchpad with context detection for your active branch/task, Smart Paste, inline checklists, timers, and reminders.
+- **Emergency Context Switch & Shutdown Check:** Save/restore multi-repo WIP snapshots (branch + stash + active timers) for urgent interruptions, and run an end-of-day checklist before shutting down.
+
+> Want to preview screenshots or add clean demo captures (`ACME-1042`)? See [assets/screenshots/README.md](./assets/screenshots/README.md).
+
+---
+
+## Install & Quick Start
+
+### Option A: Windows Releases (Pre-packaged Artifacts)
+Download published releases, public code-signing certificate (`.cer`), and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/trunghieudw/dev-orchestrator/releases)**:
+
+| Artifact | Purpose | Notes |
+|---|---|---|
+| `GitHub Releases` | Stable release downloads | Check `SHA256SUMS.txt` before running (`npm run verify:release`). |
+| `LeTrungHieu-CodeSign.cer` | Optional publisher root cert | Import into Windows `Trusted Root Certification Authorities` if verifying self-signed Authenticode signatures. |
+
+### Option B: Run from Source (Node.js >= 20, Git >= 2.38)
 
 ```bash
-# Cài đặt dependencies
+# 1. Clone & install workspace dependencies
+git clone https://github.com/trunghieudw/dev-orchestrator.git
+cd dev-orchestrator
 npm install
 
-# Build cả server (server/dist) và client (client/dist)
+# 2. Build server (server/dist) + client (client/dist) + build-info.json
 npm run build
 
-# Chạy Single-Server Mode (phục vụ cả API + Web UI tại http://127.0.0.1:3456)
+# 3. Start Single-Server Mode (API + Web UI on http://127.0.0.1:3456)
 npm start
 ```
 
-Hoặc chạy gộp build + start:
+Or run build + start in one command:
 
 ```bash
 npm run start:prod
 ```
 
-### 3. Chế độ Development (Hot Reload)
+For local development with Vite hot-reload (`http://127.0.0.1:5173` + API `http://127.0.0.1:3456`):
 
 ```bash
 npm run dev
 ```
 
-- API Server: `http://127.0.0.1:3456`
-- Vite Client Dev Server: `http://127.0.0.1:5173`
-
-### 4. Chạy Unit Tests
-
-```bash
-npm test
-```
+On first launch, **Welcome Onboarding** walks you through connecting Jira Data Center, Confluence, and your local Git repositories—saving credentials locally and hot-reloading without a server restart.
 
 ---
 
-## Cấu hình mẫu
+## Documentation
 
-Xem file tham khảo trong repo:
-- [.env.example](./.env.example)
-- [workspace.config.example.json](./workspace.config.example.json)
+| Document | Audience | Purpose |
+|---|---|---|
+| [docs/documentation-map.md](./docs/documentation-map.md) | Everyone | Documentation map & source-of-truth hierarchy |
+| [docs/architecture.md](./docs/architecture.md) | Developers & Maintainers | Single-Server Mode, `%USERPROFILE%\.dev-orchestrator\`, services & build stamp |
+| [docs/development.md](./docs/development.md) | Contributors | Prerequisites, dev/prod modes, Clean Machine Testing, signing scripts |
+| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `v1.0.0` feature matrix & roadmap (Electron Phase 3–4) |
+| [DESIGN.md](./DESIGN.md) | UI Designers & Frontend Devs | Grok Monochrome Tonal Minimalism design contract |
+| [AGENTS.md](./AGENTS.md) | AI Coding Agents & Cursor | Engineering invariants, Zero-Leak rules, and required CI gates |
+| [CONTRIBUTING.md](./CONTRIBUTING.md) | Contributors | Branching, Conventional Commits, and PR checklist |
+| [SECURITY.md](./SECURITY.md) | Security & Users | Local-first threat model and vulnerability reporting |
+| [CHANGELOG.md](./CHANGELOG.md) | Everyone | Version history following Keep a Changelog & SemVer |
+
+---
+
+## Privacy & Zero-Leak Guarantee
+
+- **100% Local-First & Zero Telemetry:** Dev Orchestrator makes zero analytics calls and communicates only with the Jira, Confluence, Swagger/target APIs, and optional Postman endpoints you explicitly configure.
+- **Loopback-Only Binding:** The HTTP server binds strictly to `127.0.0.1` (`server/src/index.ts`)—never `0.0.0.0`—protecting local PATs, notes, and Git repos from LAN exposure.
+- **Isolated User Storage:** All secrets (`.env`), workspace paths (`workspace.config.json`), and runtime JSON state (`data/`) live outside the Git repository at `%USERPROFILE%\.dev-orchestrator\` (`~/.dev-orchestrator/`), guarded by `schemaVersion: 1`, atomic writes, and automated `npm run verify:zero-leak` checks.
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE) — Copyright © 2026 **Lê Trung Hiếu** (`@trunghieudw`).

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "jiraBaseUrl": "https://jira.example.com",
   "confluenceBaseUrl": "https://confluence.example.com",
-  "aiTasksRoot": "C:/Users/your-name/.dev-orchestrator/tasks",
+  "aiTasksRoot": "C:/Workspace/.ai/tasks",
   "defaultBaseBranch": "origin/staging",
   "repos": [
     {
       "id": "be",
       "name": "backend-repo",
-      "path": "C:/workspace/backend-repo",
+      "path": "C:/Workspace/backend-repo",
       "matchKeywords": [
         "[BE]",
         "[DEV][BE]",
@@ -18,7 +18,7 @@
     {
       "id": "fe",
       "name": "frontend-repo",
-      "path": "C:/workspace/frontend-repo",
+      "path": "C:/Workspace/frontend-repo",
       "matchKeywords": [
         "[FE]",
         "[DEV][FE]",

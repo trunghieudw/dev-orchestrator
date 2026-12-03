@@ -15,3 +15,10 @@ data/
 .ai/
 docs/screenshots/
 *.postman_collection.json
+
+# Code signing & release artifacts
+*.pfx
+*.p12
+*.cer
+release/
+SHA256SUMS.txt

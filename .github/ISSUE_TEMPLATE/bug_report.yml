@@ -1,0 +1,54 @@
+name: Bug Report
+description: Report a reproducible bug in Dev Orchestrator
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. Please ensure **all Personal Access Tokens (PATs), internal URLs, and sensitive logs are redacted** before submitting.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce this behavior?
+      placeholder: |
+        1. Open Task Workspace for ACME-1042
+        2. Click '...'
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App Version & Commit (from AboutModal)
+      description: Click the version footer in the Sidebar popover and paste "Copy thông tin hỗ trợ" (redact any paths if needed).
+      placeholder: "Dev Orchestrator v1.0.0 (#42ae577)"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating System & Node.js Version
+      placeholder: "Windows 11 / Node v20.x"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Zero-Leak Confirmation
+      options:
+        - label: I confirm I have removed/masked all JIRA_PAT, CONFLUENCE_PAT, POSTMAN_API_KEY, and internal company credentials from any pasted logs or screenshots.
+          required: true

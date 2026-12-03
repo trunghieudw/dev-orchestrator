@@ -3,6 +3,7 @@ import type {
   ApiEnvironment,
   ApiTestCase,
   ApiTestLastRun,
+  AppAboutInfo,
   AuditRange,
   ConflictCheckResponse,
   DailyConfig,
@@ -78,6 +79,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function getHealth(): Promise<HealthResponse> {
   return request('/api/health')
+}
+
+export function getAboutInfo(): Promise<AppAboutInfo> {
+  return request('/api/about')
 }
 
 export function getMyTasks(query?: { key?: string; q?: string }): Promise<{ issues: TaskSummary[]; total: number; jql: string }> {
