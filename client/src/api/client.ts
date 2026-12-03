@@ -1,0 +1,565 @@
+import type {
+  ActivityReport,
+  ApiEnvironment,
+  ApiTestCase,
+  ApiTestLastRun,
+  AuditRange,
+  ConflictCheckResponse,
+  DailyConfig,
+  DailyHistoryRun,
+  DailyPlan,
+  DailyReportConfig,
+  DailyReportDraft,
+  DevNote,
+  DirectHandoffResult,
+  GitResponse,
+  HealthResponse,
+  HttpMethod,
+  KeyValueEntry,
+  LogWorkBody,
+  LogWorkResult,
+  MorningReportResponse,
+  NoteCategory,
+  NotePatch,
+  PackResult,
+  PickAndStartResult,
+  QaHandoffReport,
+  SchedulerStatus,
+  SetupRepoConfig,
+  SetupRepoValidation,
+  SetupStatus,
+  SetupTestConfluenceResult,
+  SetupTestJiraResult,
+  ShutdownCompleteResult,
+  ShutdownStatus,
+  SprintReport,
+  StandupSummary,
+  SwaggerDiscoveryResponse,
+  TaskApiSuite,
+  TaskAuditDetail,
+  TaskAuditSummary,
+  TaskCommitsResponse,
+  TaskContext,
+  TaskSummary,
+  TimerView,
+  WipRestoreResult,
+  WipSnapshot,
+  WipSnapshotListResponse,
+  WorklogReport,
+  WorklogView,
+} from '../types'
+
+export class ApiClientError extends Error {
+  status: number
+  detail: unknown
+
+  constructor(message: string, status: number, detail: unknown) {
+    super(message)
+    this.name = 'ApiClientError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  })
+  const data = (await response.json().catch(() => ({}))) as { error?: string; detail?: unknown; status?: number }
+  if (!response.ok) {
+    throw new ApiClientError(data.error || response.statusText || 'Lỗi API', data.status || response.status, data.detail ?? null)
+  }
+  return data as T
+}
+
+export function getHealth(): Promise<HealthResponse> {
+  return request('/api/health')
+}
+
+export function getMyTasks(query?: { key?: string; q?: string }): Promise<{ issues: TaskSummary[]; total: number; jql: string }> {
+  const params = new URLSearchParams()
+  if (query?.key) params.set('key', query.key)
+  if (query?.q) params.set('q', query.q)
+  const qs = params.toString()
+  const suffix = qs ? `?${qs}` : ''
+  return request(`/api/jira/my-tasks${suffix}`)
+}
+
+export function getTaskContext(key: string): Promise<TaskContext> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/context`)
+}
+
+export function previewConfluence(url: string): Promise<{ pageId: string; title: string; markdown: string; url: string }> {
+  return request('/api/confluence/preview', { method: 'POST', body: JSON.stringify({ url }) })
+}
+
+export type GenerateBody = {
+  issue: {
+    key: string
+    summary: string
+    url?: string
+    issueType?: string
+    status?: string
+    estimate?: string | null
+    descriptionMarkdown?: string
+  }
+  parent?: GenerateBody['issue'] | null
+  folderKey: string
+  confluenceDocs: Array<{ url: string; title?: string; markdown?: string; selected?: boolean }>
+  figmaUrls: string[]
+  selectedRepos: Array<{ repoId: string; branchName: string; commitPrefix: string }>
+  extraNotes?: string
+  pastedImages?: Array<{ filename: string; caption?: string; dataBase64?: string }>
+  jiraAttachments?: Array<{ id: string; filename: string; selected?: boolean }>
+  specMarkdown?: string
+  dryRun?: boolean
+}
+
+export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
+  return request('/api/task-pack/generate', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function createBranches(items: Array<{ repoId: string; branchName: string; allowDirty?: boolean }>): Promise<GitResponse> {
+  return request('/api/git/create-branches', { method: 'POST', body: JSON.stringify({ items }) })
+}
+
+export function getWorklogView(key: string): Promise<WorklogView> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/worklogs`)
+}
+
+export function createWorklog(key: string, body: LogWorkBody): Promise<LogWorkResult> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/worklogs`, { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function deleteWorklog(key: string, worklogId: string): Promise<{ ok: boolean }> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/worklogs/${encodeURIComponent(worklogId)}`, { method: 'DELETE' })
+}
+
+export function getTaskCommits(key: string): Promise<TaskCommitsResponse> {
+  return request(`/api/git/tasks/${encodeURIComponent(key)}/commits`)
+}
+
+export function getTimers(): Promise<{ timers: TimerView[] }> {
+  return request('/api/timers')
+}
+
+export function postTimer(key: string, action: 'start' | 'pause' | 'reset'): Promise<TimerView> {
+  return request(`/api/timers/${encodeURIComponent(key)}/${action}`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export function getDailyPlan(date: string): Promise<DailyPlan> {
+  return request(`/api/daily-logwork/plan?date=${encodeURIComponent(date)}`)
+}
+
+export function submitDailyLogwork(body: {
+  date: string
+  allowOverTarget: boolean
+  entries: Array<{
+    issueKey: string
+    timeSpent: string
+    started: string
+    comment: string
+    adjustEstimate: 'auto' | 'leave' | 'new'
+    newEstimate?: string
+    enabled: boolean
+    sourceNoteId?: string
+    autoEstimateIfMissing?: boolean
+    autoHandoff?: boolean
+  }>
+}): Promise<DailyHistoryRun> {
+  return request('/api/daily-logwork/submit', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function undoDailyBatch(runId: string): Promise<DailyHistoryRun> {
+  return request(`/api/daily-logwork/undo/${encodeURIComponent(runId)}`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export function getDailyConfig(): Promise<DailyConfig> {
+  return request('/api/daily-logwork/config')
+}
+
+export function putDailyConfig(body: DailyConfig): Promise<DailyConfig> {
+  return request('/api/daily-logwork/config', { method: 'PUT', body: JSON.stringify(body) })
+}
+
+export function getDailyHistory(): Promise<{ runs: DailyHistoryRun[] }> {
+  return request('/api/daily-logwork/history')
+}
+
+export function getSchedulerStatus(): Promise<SchedulerStatus> {
+  return request('/api/daily-logwork/scheduler-status')
+}
+
+export function listNotes(query: {
+  category?: NoteCategory
+  status?: 'todo' | 'in_progress' | 'done' | 'skipped'
+  pinned?: boolean
+  linkedIssueKey?: string
+  q?: string
+  includeClosed?: boolean
+} = {}): Promise<{ notes: DevNote[]; today: string }> {
+  const params = new URLSearchParams()
+  if (query.category) params.set('category', query.category)
+  if (query.status) params.set('status', query.status)
+  if (query.pinned != null) params.set('pinned', query.pinned ? 'true' : 'false')
+  if (query.linkedIssueKey) params.set('linkedIssueKey', query.linkedIssueKey)
+  if (query.q) params.set('q', query.q)
+  if (query.includeClosed) params.set('includeClosed', 'true')
+  const qs = params.toString()
+  return request(`/api/notes${qs ? `?${qs}` : ''}`)
+}
+
+export function createNote(body: {
+  rawInput?: string
+  raw?: string
+  title?: string
+  body?: string
+  category?: NoteCategory
+  linkedIssueKey?: string | null
+  pinned?: boolean
+  remindAt?: string | null
+  targetDate?: string | null
+  checklist?: Array<{ id?: string; text: string; done?: boolean }>
+}): Promise<DevNote> {
+  return request('/api/notes', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function patchNote(id: string, body: NotePatch): Promise<DevNote> {
+  return request(`/api/notes/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) })
+}
+
+export function deleteNote(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function postNoteTimer(id: string, action: 'start' | 'pause' | 'reset'): Promise<DevNote> {
+  return request(`/api/notes/${encodeURIComponent(id)}/timer/${action}`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export function getStandup(date: string): Promise<StandupSummary> {
+  return request(`/api/notes/standup-summary?date=${encodeURIComponent(date)}`)
+}
+
+export function ackNoteReminder(id: string): Promise<DevNote> {
+  return request(`/api/notes/${encodeURIComponent(id)}/ack-reminder`, { method: 'POST', body: JSON.stringify({}) })
+}
+
+export function snoozeNoteReminder(id: string, minutes: number): Promise<DevNote> {
+  return request(`/api/notes/${encodeURIComponent(id)}/snooze`, { method: 'POST', body: JSON.stringify({ minutes }) })
+}
+
+export function reorderNotes(orderedIds: string[]): Promise<{ notes: DevNote[]; today: string }> {
+  return request('/api/notes/reorder', { method: 'POST', body: JSON.stringify({ orderedIds }) })
+}
+
+export function clearDoneNotes(): Promise<{ clearedCount: number }> {
+  return request('/api/notes/clear-done', { method: 'POST', body: JSON.stringify({}) })
+}
+
+export function queueNoteWorklog(id: string, issueKey?: string | null): Promise<{ note: DevNote; issueKey: string }> {
+  return request(`/api/notes/${encodeURIComponent(id)}/queue-worklog`, {
+    method: 'POST',
+    body: JSON.stringify(issueKey ? { issueKey } : {}),
+  })
+}
+
+export function createCheckpointNote(body: {
+  title: string
+  body?: string
+  linkedIssueKey?: string | null
+}): Promise<DevNote> {
+  return request('/api/notes/checkpoint', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function getWorklogReport(query: { date?: string; from?: string; to?: string } = {}): Promise<WorklogReport> {
+  const params = new URLSearchParams()
+  if (query.date) params.set('date', query.date)
+  if (query.from) params.set('from', query.from)
+  if (query.to) params.set('to', query.to)
+  const qs = params.toString()
+  return request(`/api/reports/worklogs${qs ? `?${qs}` : ''}`)
+}
+
+export function getSprintReport(): Promise<SprintReport> {
+  return request('/api/reports/sprint')
+}
+
+export function getActivityReport(refresh = false): Promise<ActivityReport> {
+  return request(`/api/reports/activity${refresh ? '?refresh=1' : ''}`)
+}
+
+export function getDailyReport(query: { date?: string; previousDate?: string } = {}): Promise<MorningReportResponse> {
+  const params = new URLSearchParams()
+  if (query.date) params.set('date', query.date)
+  if (query.previousDate) params.set('previousDate', query.previousDate)
+  const qs = params.toString()
+  return request(`/api/daily-report${qs ? `?${qs}` : ''}`)
+}
+
+export function saveDailyReportConfig(body: DailyReportConfig): Promise<DailyReportConfig> {
+  return request('/api/daily-report/config', { method: 'PUT', body: JSON.stringify(body) })
+}
+
+export function saveDailyReportDraft(body: DailyReportDraft): Promise<DailyReportDraft> {
+  return request('/api/daily-report/draft', { method: 'PUT', body: JSON.stringify(body) })
+}
+
+export function pickAndStartDailyReportIssue(
+  key: string,
+  transitionId?: string,
+): Promise<PickAndStartResult> {
+  return request(`/api/daily-report/pick-and-start/${encodeURIComponent(key)}`, {
+    method: 'POST',
+    body: JSON.stringify(transitionId ? { transitionId } : {}),
+  })
+}
+
+export function getTaskQaHandoff(
+  key: string,
+  summary = '',
+  options: { includeApiSnippets?: boolean } = {},
+): Promise<QaHandoffReport> {
+  const params = new URLSearchParams()
+  if (summary.trim()) params.set('summary', summary.trim())
+  if (options.includeApiSnippets) params.set('includeApiSnippets', 'true')
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  return request(`/api/git/tasks/${encodeURIComponent(key)}/qa-handoff${qs}`)
+}
+
+export function postTaskDirectHandoff(
+  key: string,
+  body: { commentBody?: string; transitionId?: string },
+): Promise<DirectHandoffResult> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/handoff`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getShutdownStatus(): Promise<ShutdownStatus> {
+  return request('/api/shutdown/status')
+}
+
+export function completeShutdown(body: {
+  nextMorningTitle?: string
+  nextMorningBody?: string
+  linkedIssueKey?: string | null
+  stopRunningTimers?: boolean
+}): Promise<ShutdownCompleteResult> {
+  return request('/api/shutdown/complete', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function listWipSnapshots(): Promise<WipSnapshotListResponse> {
+  return request('/api/wip-snapshots')
+}
+
+export function saveWipSnapshot(body: {
+  taskKey?: string | null
+  label?: string
+  checkpoint: string
+  repoIds?: string[]
+  includeUntracked?: boolean
+}): Promise<WipSnapshot> {
+  return request('/api/wip-snapshots', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function restoreWipSnapshot(id: string): Promise<WipRestoreResult> {
+  return request(`/api/wip-snapshots/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function deleteWipSnapshot(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/wip-snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function checkGitConflicts(
+  body: { repoIds?: string[]; fetch?: boolean; targetBranch?: string } = {},
+): Promise<ConflictCheckResponse> {
+  return request('/api/git/check-conflicts', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function getLastGitConflicts(): Promise<ConflictCheckResponse> {
+  return request('/api/git/conflicts/last')
+}
+
+export function getApiEnvironments(): Promise<{ environments: ApiEnvironment[]; postmanSyncConfigured: boolean }> {
+  return request('/api/api-test/environments')
+}
+
+export function saveApiEnvironments(environments: ApiEnvironment[]): Promise<{ environments: ApiEnvironment[] }> {
+  return request('/api/api-test/environments', {
+    method: 'PUT',
+    body: JSON.stringify({ environments }),
+  })
+}
+
+export function fetchApiEnvironmentToken(envId: string): Promise<{
+  ok: true
+  environment: ApiEnvironment
+  tokenPreview: string
+  durationMs: number
+}> {
+  return request(`/api/api-test/environments/${encodeURIComponent(envId)}/fetch-token`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function getTaskApiSuite(key: string): Promise<TaskApiSuite> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}`)
+}
+
+export function saveTaskApiSuite(
+  key: string,
+  body: { postmanUrl?: string; cases?: ApiTestCase[] },
+): Promise<TaskApiSuite> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+}
+
+export function discoverTaskSwagger(
+  key: string,
+  body: { envId?: string; swaggerUrl?: string; includeAll?: boolean; search?: string; mergeIntoSuite?: boolean } = {},
+): Promise<SwaggerDiscoveryResponse> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}/discover`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function importCurlToTask(key: string, curl: string): Promise<{ added: ApiTestCase; suite: TaskApiSuite }> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}/import-curl`, {
+    method: 'POST',
+    body: JSON.stringify({ curl }),
+  })
+}
+
+export function importPostmanToTask(
+  key: string,
+  collection: unknown,
+): Promise<{ importedCount: number; suite: TaskApiSuite }> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}/import-postman`, {
+    method: 'POST',
+    body: JSON.stringify({ collection }),
+  })
+}
+
+export function exportTaskPostman(
+  key: string,
+  body: { folderKey?: string; summary?: string } = {},
+): Promise<{ path: string; filename: string; collection: unknown; suite: TaskApiSuite }> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}/export-postman`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function syncTaskPostmanCloud(
+  key: string,
+  body: { summary?: string } = {},
+): Promise<{ postmanUrl: string; collectionUid: string; suite: TaskApiSuite }> {
+  return request(`/api/api-test/tasks/${encodeURIComponent(key)}/sync-postman`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function executeApiTest(body: {
+  taskKey?: string
+  caseId?: string
+  environmentId: string
+  method: HttpMethod
+  url: string
+  headers: KeyValueEntry[]
+  queryParams: KeyValueEntry[]
+  body: string
+}): Promise<{ run: ApiTestLastRun; suite?: TaskApiSuite }> {
+  return request('/api/api-test/execute', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getDoneTasksAudit(
+  range: AuditRange = '7d',
+  q = '',
+): Promise<{ range: AuditRange; total: number; items: TaskAuditSummary[] }> {
+  const params = new URLSearchParams({ range })
+  if (q.trim()) params.set('q', q.trim())
+  return request(`/api/task-audit/done?${params.toString()}`)
+}
+
+export function getTaskAuditDetail(key: string): Promise<TaskAuditDetail> {
+  return request(`/api/task-audit/${encodeURIComponent(key)}`)
+}
+
+export function verifyTaskStaging(key: string): Promise<TaskAuditDetail> {
+  return request(`/api/task-audit/${encodeURIComponent(key)}/verify-staging`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function cleanupTaskLocalBranch(
+  key: string,
+  body: { repoId: string; branchName: string },
+): Promise<{ ok: true; message: string; audit: TaskAuditDetail }> {
+  return request(`/api/task-audit/${encodeURIComponent(key)}/cleanup-branch`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getSetupStatus(): Promise<SetupStatus> {
+  return request('/api/setup/status')
+}
+
+export function testJiraSetup(body: {
+  baseUrl?: string
+  pat?: string
+  allowSelfSignedSsl?: boolean
+}): Promise<SetupTestJiraResult> {
+  return request('/api/setup/test-jira', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function testConfluenceSetup(body: {
+  baseUrl?: string
+  pat?: string
+  allowSelfSignedSsl?: boolean
+}): Promise<SetupTestConfluenceResult> {
+  return request('/api/setup/test-confluence', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function validateSetupRepo(path: string): Promise<SetupRepoValidation> {
+  return request('/api/setup/validate-repo', { method: 'POST', body: JSON.stringify({ path }) })
+}
+
+export function saveSetup(body: {
+  jiraBaseUrl: string
+  jiraPat?: string
+  confluenceBaseUrl: string
+  confluencePat?: string
+  allowSelfSignedSsl: boolean
+  aiTasksRoot?: string
+  defaultBaseBranch?: string
+  repos?: SetupRepoConfig[]
+}): Promise<SetupStatus> {
+  return request('/api/setup/save', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function errorText(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    const detail = typeof error.detail === 'string' && error.detail ? ` — ${error.detail}` : ''
+    return `${error.message}${detail}`
+  }
+  if (error instanceof Error) return error.message
+  return 'Lỗi không xác định'
+}

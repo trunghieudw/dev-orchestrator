@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { formatJiraDcTimestamp, formatSecondsToDuration, parseDurationToSeconds, roundUpToQuarterSeconds } from './jira-time'
+
+describe('parseDurationToSeconds', () => {
+  it('parses Jira durations and plain minutes', () => {
+    assert.equal(parseDurationToSeconds('30m'), 1800)
+    assert.equal(parseDurationToSeconds('1h 30m'), 5400)
+    assert.equal(parseDurationToSeconds('2.5h'), 9000)
+    assert.equal(parseDurationToSeconds('1d 2h'), 8 * 3600 + 2 * 3600)
+    assert.equal(parseDurationToSeconds('45'), 45 * 60)
+  })
+
+  it('rejects invalid or non-positive input', () => {
+    assert.throws(() => parseDurationToSeconds(''), /không hợp lệ/)
+    assert.throws(() => parseDurationToSeconds('abc'), /không hợp lệ/)
+    assert.throws(() => parseDurationToSeconds('1x'), /không hợp lệ/)
+    assert.throws(() => parseDurationToSeconds('-5'), /không hợp lệ/)
+    assert.throws(() => parseDurationToSeconds('0'), /lớn hơn 0/)
+    assert.throws(() => parseDurationToSeconds('0m'), /lớn hơn 0/)
+  })
+})
+
+describe('formatSecondsToDuration', () => {
+  it('formats 5400 seconds as 1h 30m', () => {
+    assert.equal(formatSecondsToDuration(5400), '1h 30m')
+  })
+
+  it('formats a working day plus hours', () => {
+    assert.equal(formatSecondsToDuration(8 * 3600 + 2 * 3600), '1d 2h')
+  })
+})
+
+describe('roundUpToQuarterSeconds', () => {
+  it('rounds up to the next 15 minutes with a 15 minute minimum', () => {
+    assert.equal(roundUpToQuarterSeconds(0), 15 * 60)
+    assert.equal(roundUpToQuarterSeconds(1), 15 * 60)
+    assert.equal(roundUpToQuarterSeconds(15 * 60), 15 * 60)
+    assert.equal(roundUpToQuarterSeconds(15 * 60 + 1), 30 * 60)
+  })
+})
+
+describe('formatJiraDcTimestamp', () => {
+  it('uses a local offset without a colon and never Z', () => {
+    const date = new Date(2026, 11, 2, 8, 30, 0, 0)
+    const formatted = formatJiraDcTimestamp(date)
+    assert.match(formatted, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{4}$/)
+    assert.equal(formatted.includes('Z'), false)
+    assert.doesNotMatch(formatted, /[+-]\d{2}:\d{2}/)
+    const offset = formatted.slice(-5)
+    assert.match(offset, /^[+-]\d{4}$/)
+    assert.equal(offset.includes(':'), false)
+    assert.equal((formatted.match(/:/g) ?? []).length, 2)
+    assert.equal(formatted.slice(0, 23), '2026-12-02T08:30:00.000')
+
+    const offsetMinutes = -date.getTimezoneOffset()
+    const sign = offsetMinutes >= 0 ? '+' : '-'
+    const abs = Math.abs(offsetMinutes)
+    const expected = `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}${String(abs % 60).padStart(2, '0')}`
+    assert.equal(formatted.endsWith(expected), true)
+  })
+})

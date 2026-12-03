@@ -1,0 +1,924 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Archive, GitCompareArrows } from 'lucide-react'
+import { ackNoteReminder, errorText, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, snoozeNoteReminder } from './api/client'
+import { ApiTestPanel } from './components/ApiTestPanel'
+import { AppLayout } from './components/AppLayout'
+import { AutoConfigDrawer } from './components/AutoConfigDrawer'
+import { AutoConfigSettingsPage } from './components/AutoConfigSettingsPage'
+import { CommandPalette } from './components/CommandPalette'
+import { ConflictCheckModal } from './components/ConflictCheckModal'
+import { ContextSwitchModal } from './components/ContextSwitchModal'
+import { DailyLogworkPage, todayIso } from './components/DailyLogworkPage'
+import { DailyReportPage } from './components/DailyReportPage'
+import { DevNotesPage } from './components/DevNotesPage'
+import { FloatingNoteAssistant } from './components/FloatingNoteAssistant'
+import { GitResultModal } from './components/GitResultModal'
+import { OverviewPage } from './components/OverviewPage'
+import { PinnedNotesStrip } from './components/PinnedNotesStrip'
+import { QuickNoteDrawer } from './components/QuickNoteDrawer'
+import { ReportSprintPage } from './components/ReportSprintPage'
+import { ShutdownCheckModal } from './components/ShutdownCheckModal'
+import { Sidebar, type AppView } from './components/Sidebar'
+import { StatusBadge } from './components/StatusBadge'
+import { TaskAuditPanel } from './components/TaskAuditPanel'
+import { TaskInbox, type InboxMode } from './components/TaskInbox'
+import { TaskNotesBox } from './components/TaskNotesBox'
+import { TaskPackBuilder } from './components/TaskPackBuilder'
+import { WelcomeOnboardingView } from './components/WelcomeOnboardingView'
+import { WorklogPanel } from './components/WorklogPanel'
+import { isTypingTarget } from './notes'
+import { jiraStatusTone } from './semantic'
+import { primaryAction } from './task-priority'
+import type { AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
+
+type Toast = { message: string; tone: 'ok' | 'err' }
+type GitModal = {
+  specPath: string | null
+  kickoffPath: string | null
+  kickoff: string
+  results: BranchResult[]
+}
+
+export function App() {
+  const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [healthLoading, setHealthLoading] = useState(false)
+  const [healthError, setHealthError] = useState<string | null>(null)
+  const [issues, setIssues] = useState<TaskSummary[]>([])
+  const [inboxLoading, setInboxLoading] = useState(false)
+  const [inboxError, setInboxError] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [context, setContext] = useState<TaskContext | null>(null)
+  const [contextLoading, setContextLoading] = useState(false)
+  const [toast, setToast] = useState<Toast | null>(null)
+  const [gitModal, setGitModal] = useState<GitModal | null>(null)
+  const [pane, setPane] = useState<'audit' | 'pack' | 'api' | 'log'>('pack')
+  const [inboxMode, setInboxMode] = useState<InboxMode>('active')
+  const [doneRange, setDoneRange] = useState<AuditRange>('7d')
+  const [doneItems, setDoneItems] = useState<TaskAuditSummary[]>([])
+  const [doneLoading, setDoneLoading] = useState(false)
+  const [doneError, setDoneError] = useState<string | null>(null)
+  const [apiPreferredEnv, setApiPreferredEnv] = useState<'local' | 'staging' | null>(null)
+  const [reopenBranchType, setReopenBranchType] = useState<BranchType | null>(null)
+  const [timers, setTimers] = useState<TimerView[]>([])
+  const [view, setView] = useState<AppView>('overview')
+  const [dailySeed, setDailySeed] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [sprintRemaining, setSprintRemaining] = useState<number | null>(null)
+  const [dailyProgress, setDailyProgress] = useState<{ loggedSeconds: number; targetSeconds: number } | null>(null)
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null)
+  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | 'unsupported'>('default')
+  const [exportToken, setExportToken] = useState(0)
+  const [packBusy, setPackBusy] = useState(false)
+  const [notesOpen, setNotesOpen] = useState(false)
+  const [notesTick, setNotesTick] = useState(0)
+  const [reportCopyTick, setReportCopyTick] = useState(0)
+  const [shutdownTick, setShutdownTick] = useState(0)
+  const [shutdownOpen, setShutdownOpen] = useState(false)
+  const [contextSwitchOpen, setContextSwitchOpen] = useState(false)
+  const [contextSwitchTab, setContextSwitchTab] = useState<'save' | 'restore'>('save')
+  const [wipSnapshots, setWipSnapshots] = useState<WipSnapshot[]>([])
+  const [conflictOpen, setConflictOpen] = useState(false)
+  const [lastConflicts, setLastConflicts] = useState<ConflictCheckResponse | null>(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [autoConfigOpen, setAutoConfigOpen] = useState(false)
+  const [connectSignal, setConnectSignal] = useState(0)
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
+  const [setupChecking, setSetupChecking] = useState(true)
+  const [welcomeOpen, setWelcomeOpen] = useState(false)
+  const [welcomeInitialPhase, setWelcomeInitialPhase] = useState<'intro' | 'wizard'>('intro')
+  const [noteCounts, setNoteCounts] = useState({ open: 0, urgent: 0, running: false })
+  const consumedExports = useRef(new Set<number>())
+  const exportLock = useRef(false)
+
+  const consumeExport = useCallback((token: number) => {
+    if (token <= 0 || consumedExports.current.has(token)) return false
+    consumedExports.current.add(token)
+    return true
+  }, [])
+
+  const onExportSettled = useCallback(() => {
+    exportLock.current = false
+    setPackBusy(false)
+  }, [])
+
+  const requestPackExport = useCallback(() => {
+    if (exportLock.current) return
+    exportLock.current = true
+    setPackBusy(true)
+    setPane('pack')
+    setExportToken((current) => current + 1)
+  }, [])
+
+  const bumpNotes = useCallback(() => setNotesTick((current) => current + 1), [])
+
+  const notify = useCallback((message: string, tone: 'ok' | 'err') => {
+    setToast({ message, tone })
+    window.setTimeout(() => setToast(null), 4000)
+  }, [])
+
+  const copyText = useCallback(
+    async (text: string) => {
+      if (!text.trim()) {
+        notify('Kickoff prompt còn trống', 'err')
+        return
+      }
+      try {
+        await navigator.clipboard.writeText(text)
+        notify('Đã copy kickoff prompt', 'ok')
+      } catch {
+        notify('Không copy được clipboard', 'err')
+      }
+    },
+    [notify],
+  )
+
+  const refreshHealth = useCallback(async () => {
+    setHealthLoading(true)
+    setHealthError(null)
+    try {
+      setHealth(await getHealth())
+    } catch (error) {
+      setHealthError(errorText(error))
+    } finally {
+      setHealthLoading(false)
+    }
+  }, [])
+
+  const refreshInbox = useCallback(async () => {
+    setInboxLoading(true)
+    setInboxError(null)
+    try {
+      setIssues((await getMyTasks()).issues)
+    } catch (error) {
+      setInboxError(errorText(error))
+    } finally {
+      setInboxLoading(false)
+    }
+  }, [])
+
+  const refreshDoneAudit = useCallback(async (range: AuditRange) => {
+    setDoneLoading(true)
+    setDoneError(null)
+    try {
+      const res = await getDoneTasksAudit(range)
+      setDoneItems(res.items)
+    } catch (error) {
+      setDoneError(errorText(error))
+    } finally {
+      setDoneLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (inboxMode !== 'done' || !health?.jira.ok) return
+    void refreshDoneAudit(doneRange)
+  }, [inboxMode, doneRange, health?.jira.ok, refreshDoneAudit])
+
+  const handleAuditUpdated = useCallback((detail: TaskAuditDetail) => {
+    setDoneItems((current) =>
+      current.map((item) =>
+        item.key === detail.key
+          ? {
+              ...item,
+              statusName: detail.statusName,
+              statusCategory: detail.statusCategory,
+              timeSpentSeconds: detail.timeSpentSeconds,
+              originalEstimateSeconds: detail.originalEstimateSeconds,
+              checks: detail.checks,
+            }
+          : item,
+      ),
+    )
+  }, [])
+
+  const openTask = useCallback(
+    async (key: string, options?: { forAudit?: boolean }) => {
+      setView('workspace')
+      setSelectedKey(key)
+      setApiPreferredEnv(null)
+      setReopenBranchType(null)
+      if (options?.forAudit) {
+        setPane('audit')
+      } else {
+        setPane((current) => (current === 'audit' ? 'pack' : current))
+      }
+      setContextLoading(true)
+      try {
+        const data = await getTaskContext(key)
+        setContext(data)
+        if (!options?.forAudit) {
+          setIssues((current) => (current.some((issue) => issue.key === data.issue.key) ? current : [data.issue, ...current]))
+        }
+      } catch (error) {
+        notify(errorText(error), 'err')
+      } finally {
+        setContextLoading(false)
+      }
+    },
+    [notify],
+  )
+
+  const refreshTimers = useCallback(async () => {
+    try {
+      setTimers((await getTimers()).timers)
+    } catch {
+      // Giữ snapshot timer gần nhất nếu file local chưa đọc được.
+    }
+  }, [])
+
+  const timersByKey = useMemo(() => {
+    const map: Record<string, TimerView> = {}
+    for (const timer of timers) map[timer.key] = timer
+    return map
+  }, [timers])
+
+  const currentUser = useMemo<CurrentJiraUser | null>(() => {
+    if (!health?.jira.ok) return null
+    return { name: health.jira.name, displayName: health.jira.displayName, emailAddress: health.jira.emailAddress }
+  }, [health])
+
+  const refreshScheduler = useCallback(async () => {
+    try {
+      setScheduler(await getSchedulerStatus())
+    } catch {
+      // Giữ trạng thái scheduler gần nhất nếu API chưa sẵn sàng.
+    }
+  }, [])
+
+  const refreshDailyBadge = useCallback(async () => {
+    try {
+      const plan = await getDailyPlan(todayIso())
+      setDailyProgress({ loggedSeconds: plan.alreadyLoggedSeconds, targetSeconds: plan.targetSeconds })
+    } catch {
+      // Badge hôm nay chỉ hiện khi Jira đọc được.
+    }
+  }, [])
+
+  const refreshSprintBadge = useCallback(async () => {
+    try {
+      setSprintRemaining((await getSprintReport()).remainingTasks)
+    } catch {
+      // Badge sprint chỉ hiện khi Jira đọc được.
+    }
+  }, [])
+
+  const refreshNoteStats = useCallback(async () => {
+    try {
+      const data = await listNotes()
+      const open = data.notes.filter((note) => note.status === 'todo' || note.status === 'in_progress')
+      setNoteCounts({
+        open: open.length,
+        urgent: open.filter((note) => note.category === 'urgent').length,
+        running: open.some((note) => note.running),
+      })
+    } catch {
+      // Giữ số ghi chú gần nhất.
+    }
+  }, [])
+
+  const refreshWipSnapshots = useCallback(async () => {
+    try {
+      const data = await listWipSnapshots()
+      setWipSnapshots(data.snapshots.filter((item) => item.status === 'saved'))
+    } catch {
+      // Giữ danh sách WIP gần nhất.
+    }
+  }, [])
+
+  const refreshLastConflicts = useCallback(async () => {
+    try {
+      const data = await getLastGitConflicts()
+      if (data.repos.length > 0) setLastConflicts(data)
+    } catch {
+      // Bỏ qua nếu server chưa có cache conflict.
+    }
+  }, [])
+
+  const onConfigSaved = useCallback(() => {
+    setAutoConfigOpen(false)
+    setReloadKey((current) => current + 1)
+    void refreshDailyBadge()
+    void refreshSprintBadge()
+    void refreshScheduler()
+  }, [refreshDailyBadge, refreshScheduler, refreshSprintBadge])
+
+  useEffect(() => {
+    let cancelled = false
+    void getSetupStatus()
+      .then((status) => {
+        if (cancelled) return
+        setSetupStatus(status)
+        if (status.needsOnboarding) {
+          setWelcomeInitialPhase('intro')
+          setWelcomeOpen(true)
+        }
+      })
+      .catch(() => {
+        // Bỏ qua nếu server chưa kịp trả setup status; fallback vào app chính.
+      })
+      .finally(() => {
+        if (!cancelled) setSetupChecking(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshHealth()
+    void refreshInbox()
+    void refreshTimers()
+    void refreshScheduler()
+    void refreshDailyBadge()
+    void refreshSprintBadge()
+    void refreshWipSnapshots()
+    void refreshLastConflicts()
+    const timersId = window.setInterval(() => void refreshTimers(), 15000)
+    const schedulerId = window.setInterval(() => void refreshScheduler(), 30000)
+    return () => {
+      window.clearInterval(timersId)
+      window.clearInterval(schedulerId)
+    }
+  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts])
+
+  useEffect(() => {
+    void refreshNoteStats()
+  }, [refreshNoteStats, notesTick])
+
+  useEffect(() => {
+    if (typeof Notification === 'undefined') {
+      setNotifyPermission('unsupported')
+      return
+    }
+    setNotifyPermission(Notification.permission)
+  }, [])
+
+  useEffect(() => {
+    if (!scheduler?.reminder || !scheduler.today) return
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    const key = `daily-logwork-notified:${scheduler.today}`
+    if (sessionStorage.getItem(key)) return
+    sessionStorage.setItem(key, '1')
+    try {
+      new Notification('Daily Logwork', { body: scheduler.message || 'Đã đến giờ kiểm tra logwork.' })
+    } catch {
+      sessionStorage.removeItem(key)
+    }
+  }, [scheduler])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.repeat || welcomeOpen || setupChecking) return
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen(true)
+        return
+      }
+      if (event.code !== 'KeyN' || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
+      if (isTypingTarget(event.target)) return
+      event.preventDefault()
+      setNotesOpen((open) => !open)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setupChecking, welcomeOpen])
+
+  useEffect(() => {
+    const due = scheduler?.dueNotes ?? []
+    if (due.length === 0) return
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    const storageKey = 'dev-notes-notified'
+    let seen: string[] = []
+    try {
+      const parsed: unknown = JSON.parse(sessionStorage.getItem(storageKey) || '[]')
+      if (Array.isArray(parsed)) seen = parsed.filter((item): item is string => typeof item === 'string')
+    } catch {
+      seen = []
+    }
+    const seenSet = new Set(seen)
+    let changed = false
+    for (const note of due) {
+      const token = `${note.id}@${note.remindAt}`
+      if (seenSet.has(token)) continue
+      try {
+        new Notification('Ghi chú', { body: note.title })
+        seenSet.add(token)
+        changed = true
+      } catch {
+        // Trình duyệt từ chối thông báo này.
+      }
+    }
+    if (changed) sessionStorage.setItem(storageKey, JSON.stringify([...seenSet]))
+  }, [scheduler])
+
+  const openWelcomeFlow = useCallback((phase: 'intro' | 'wizard' = 'intro') => {
+    setWelcomeInitialPhase(phase)
+    setWelcomeOpen(true)
+    void getSetupStatus()
+      .then((status) => setSetupStatus(status))
+      .catch(() => undefined)
+  }, [])
+
+  const handleOnboardingCompleted = useCallback(
+    async (nextStatus: SetupStatus, message: string) => {
+      setSetupStatus(nextStatus)
+      setWelcomeOpen(false)
+      setView('overview')
+      setReloadKey((current) => current + 1)
+      void refreshHealth()
+      void refreshInbox()
+      void refreshTimers()
+      void refreshScheduler()
+      void refreshDailyBadge()
+      void refreshSprintBadge()
+      notify(message, 'ok')
+    },
+    [notify, refreshDailyBadge, refreshHealth, refreshInbox, refreshScheduler, refreshSprintBadge, refreshTimers],
+  )
+
+  const contextKeys = useMemo(() => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    const push = (value: string | null | undefined) => {
+      if (!value) return
+      const clean = value.trim().toUpperCase()
+      if (!clean || seen.has(clean)) return
+      seen.add(clean)
+      out.push(clean)
+    }
+    if (view === 'workspace' && selectedKey) push(selectedKey)
+    for (const repo of health?.repos ?? []) {
+      const matches = repo.branch?.match(/[A-Z][A-Z0-9]+-\d+/gi) ?? []
+      for (const match of matches) push(match)
+    }
+    push(selectedKey)
+    return out
+  }, [health?.repos, selectedKey, view])
+
+  const activeIssueKey = contextKeys[0] ?? null
+
+  const dueNotes = scheduler?.dueNotes ?? []
+
+  async function ackDue() {
+    await Promise.all(dueNotes.map((note) => ackNoteReminder(note.id).catch(() => null)))
+    await refreshScheduler()
+  }
+
+  async function snoozeDue(minutes: number) {
+    await Promise.all(dueNotes.map((note) => snoozeNoteReminder(note.id, minutes).catch(() => null)))
+    await refreshScheduler()
+    bumpNotes()
+    notify(`Đã hoãn nhắc ${minutes >= 60 ? `${Math.round(minutes / 60)} giờ` : `${minutes} phút`}`, 'ok')
+  }
+
+  if (setupChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-white text-[#71717A]">
+        <div className="flex items-center gap-2.5 text-[13px]">
+          <img src="/brand/logo-icon-dark.svg" alt="Dev Orchestrator" className="h-6 w-6 opacity-80" />
+          <span>Đang chuẩn bị workspace...</span>
+        </div>
+      </div>
+    )
+  }
+
+  const fallbackSetup: SetupStatus = {
+    needsOnboarding: true,
+    onboardingCompleted: false,
+    hasJiraPat: Boolean(health?.jira.ok),
+    maskedJiraPat: null,
+    hasConfluencePat: Boolean(health?.confluence.ok),
+    maskedConfluencePat: null,
+    allowSelfSignedSsl: true,
+    jiraBaseUrl: 'https://jira.example.com',
+    confluenceBaseUrl: 'https://confluence.example.com',
+    aiTasksRoot: health?.aiTasksRoot.path ?? '~/.dev-orchestrator/tasks',
+    defaultBaseBranch: 'origin/staging',
+    repos: [],
+  }
+
+  if (welcomeOpen) {
+    const activeSetup = setupStatus ?? fallbackSetup
+    return (
+      <WelcomeOnboardingView
+        status={activeSetup}
+        initialPhase={welcomeInitialPhase}
+        onCompleted={handleOnboardingCompleted}
+        onExitToApp={activeSetup.hasJiraPat ? () => setWelcomeOpen(false) : undefined}
+      />
+    )
+  }
+
+  const banners = (
+    <>
+      {scheduler?.reminder ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2 text-[12px] text-[#52525B]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--badge-warning-dot)]" />
+          <span className="min-w-0 flex-1">{scheduler.message || 'Đã đến giờ logwork.'}</span>
+          {view !== 'daily' ? (
+            <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDailySeed(null); setView('daily') }}>Mở Daily Logwork</button>
+          ) : null}
+          {notifyPermission === 'default' ? (
+            <button type="button" className="btn btn-xs" onClick={() => { void Notification.requestPermission().then((permission) => setNotifyPermission(permission)) }}>
+              Bật thông báo
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {dueNotes.length > 0 ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2 text-[12px] text-[#52525B]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--badge-warning-dot)]" />
+          <span className="min-w-0 flex-1">
+            Nhắc: {dueNotes.slice(0, 3).map((note) => note.title).join(' · ')}
+            {dueNotes.length > 3 ? ` · +${dueNotes.length - 3}` : ''}
+          </span>
+          <button type="button" className="btn btn-xs btn-soft" onClick={() => setNotesOpen(true)}>Mở ghi chú</button>
+          <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(15)}>+15p</button>
+          <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(60)}>+1h</button>
+          <button type="button" className="btn btn-xs" onClick={() => void ackDue()}>Đã xem</button>
+        </div>
+      ) : null}
+    </>
+  )
+
+  return (
+    <>
+      <AppLayout
+        sidebar={
+          <Sidebar
+            view={view}
+            dailyProgress={dailyProgress}
+            sprintRemaining={sprintRemaining}
+            noteCounts={noteCounts}
+            savedWipCount={wipSnapshots.length}
+            lastConflicts={lastConflicts}
+            health={health}
+            healthLoading={healthLoading}
+            healthError={healthError}
+            onRefresh={() => {
+              setReloadKey((current) => current + 1)
+              void refreshHealth()
+              void refreshInbox()
+              void refreshTimers()
+              void refreshScheduler()
+              void refreshDailyBadge()
+              void refreshSprintBadge()
+              void refreshWipSnapshots()
+              void refreshLastConflicts()
+              bumpNotes()
+            }}
+            onView={(next) => {
+              if (next === 'daily') setDailySeed(null)
+              setView(next)
+            }}
+            onOpenSearch={() => setPaletteOpen(true)}
+            onOpenWelcome={() => openWelcomeFlow('intro')}
+            onOpenContextSwitch={() => {
+              setContextSwitchTab(wipSnapshots.length > 0 ? 'restore' : 'save')
+              setContextSwitchOpen(true)
+            }}
+            onOpenConflictCheck={() => setConflictOpen(true)}
+            onOpenShutdown={() => setShutdownOpen(true)}
+            connectSignal={connectSignal}
+          />
+        }
+        pinned={<PinnedNotesStrip notesTick={notesTick} onNotesChanged={bumpNotes} onNotify={notify} onOpen={() => setNotesOpen(true)} />}
+        banner={banners}
+      >
+        {view === 'overview' ? (
+          <OverviewPage
+            displayName={health?.jira.displayName ?? null}
+            notesTick={notesTick}
+            reloadKey={reloadKey}
+            reportCopyTick={reportCopyTick}
+            shutdownTick={shutdownTick}
+            savedWipSnapshots={wipSnapshots}
+            scheduler={scheduler}
+            healthRepos={health?.repos ?? []}
+            onNotesChanged={bumpNotes}
+            onNotify={notify}
+            onNavigate={(next) => {
+              if (next === 'daily') setDailySeed(null)
+              setView(next)
+            }}
+            onOpenDailyDate={(date) => {
+              setDailySeed(date)
+              setView('daily')
+            }}
+            onOpenNotes={() => setNotesOpen(true)}
+            onOpenAutoConfig={() => setAutoConfigOpen(true)}
+            onOpenRepos={() => setConnectSignal((current) => current + 1)}
+            onOpenContextSwitch={(tab) => {
+              setContextSwitchTab(tab)
+              setContextSwitchOpen(true)
+            }}
+            onOpenShutdown={() => setShutdownOpen(true)}
+          />
+        ) : view === 'notes' ? (
+          <DevNotesPage notesTick={notesTick} onNotesChanged={bumpNotes} onOpenDaily={() => { setDailySeed(null); setView('daily') }} onNotify={notify} />
+        ) : view === 'daily-report' ? (
+          <DailyReportPage
+            reloadKey={reloadKey}
+            onNotify={notify}
+            onOpenTask={(key) => {
+              setPane('pack')
+              setContext((current) => (current?.issue.key === key ? current : null))
+              void openTask(key)
+            }}
+            onCopiedReport={() => setReportCopyTick((current) => current + 1)}
+          />
+        ) : view === 'daily' ? (
+          <DailyLogworkPage seedDate={dailySeed} reloadKey={reloadKey} currentUser={currentUser} onNotify={notify} onTodayProgress={setDailyProgress} />
+        ) : view === 'report' ? (
+          <ReportSprintPage
+            reloadKey={reloadKey}
+            onNotify={notify}
+            onFillGap={(date) => {
+              setDailySeed(date)
+              setView('daily')
+            }}
+            activeKey={selectedKey}
+            onOpenTask={(key, nextPane) => {
+              setPane(nextPane)
+              setContext((current) => (current?.issue.key === key ? current : null))
+              void openTask(key)
+            }}
+            onRemainingTasks={setSprintRemaining}
+            onWorklogsChanged={() => void refreshDailyBadge()}
+          />
+        ) : view === 'settings' ? (
+          <AutoConfigSettingsPage
+            reloadKey={reloadKey}
+            onOpenEditor={() => setAutoConfigOpen(true)}
+            onSaved={onConfigSaved}
+            onNotify={notify}
+          />
+        ) : (
+          <div className="workspace">
+            <div className="panel workspace-split">
+              <TaskInbox
+                mode={inboxMode}
+                onModeChange={(nextMode) => {
+                  setInboxMode(nextMode)
+                  if (nextMode === 'active' && pane === 'audit') setPane('pack')
+                }}
+                issues={issues}
+                loading={inboxLoading}
+                error={inboxError}
+                doneRange={doneRange}
+                onDoneRangeChange={setDoneRange}
+                doneItems={doneItems}
+                doneLoading={doneLoading}
+                doneError={doneError}
+                selectedKey={selectedKey}
+                timersByKey={timersByKey}
+                onSelect={(key) => void openTask(key)}
+                onSelectDone={(key) => void openTask(key, { forAudit: true })}
+                onOpenKey={(key) => void openTask(key, { forAudit: inboxMode === 'done' })}
+              />
+              {pane === 'audit' && selectedKey ? (
+                <main className="detail-pane">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
+                    <span className="key" title={selectedKey}>{selectedKey}</span>
+                    {(() => {
+                      const matchedDone = doneItems.find((item) => item.key === selectedKey)
+                      const statusText =
+                        context?.issue.key === selectedKey ? context.issue.status : matchedDone?.statusName ?? ''
+                      const statusCat =
+                        context?.issue.key === selectedKey
+                          ? context.issue.statusCategory
+                          : matchedDone?.statusCategory ?? 'unknown'
+                      return statusText ? (
+                        <StatusBadge tone={jiraStatusTone(statusText, statusCat)} surface="white">
+                          {statusText}
+                        </StatusBadge>
+                      ) : null
+                    })()}
+                    <div className="ml-auto flex flex-wrap items-center gap-2">
+                      <div className="seg">
+                        <button type="button" aria-pressed={true} onClick={() => setPane('audit')}>Soát nhanh</button>
+                        <button type="button" aria-pressed={false} onClick={() => setPane('pack')}>Task Pack & Git</button>
+                        <button type="button" aria-pressed={false} onClick={() => setPane('api')}>API Test & Postman</button>
+                        <button type="button" aria-pressed={false} onClick={() => setPane('log')}>Logwork & Handoff</button>
+                      </div>
+                    </div>
+                  </div>
+                  <TaskAuditPanel
+                    key={selectedKey}
+                    taskKey={selectedKey}
+                    onNotify={notify}
+                    onCopy={(text) => void copyText(text)}
+                    onAuditUpdated={handleAuditUpdated}
+                    onOpenApiStaging={() => {
+                      setApiPreferredEnv('staging')
+                      setPane('api')
+                    }}
+                    onReopenWork={(suggestBugfix) => {
+                      setReopenBranchType(suggestBugfix ? 'bugfix' : null)
+                      setPane('pack')
+                      if (suggestBugfix) {
+                        notify('Nhánh cũ đã vào Staging — đã gợi ý sẵn nhánh bugfix để sửa bổ sung an toàn', 'ok')
+                      }
+                    }}
+                  />
+                </main>
+              ) : context ? (
+                <main className="detail-pane">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
+                    <span className="key" title={context.issue.key}>{context.issue.key}</span>
+                    <StatusBadge
+                      tone={jiraStatusTone(context.issue.status, context.issue.statusCategory)}
+                      surface="white"
+                      title={context.issue.status || undefined}
+                    >
+                      {context.issue.status || '—'}
+                    </StatusBadge>
+                    <div className="ml-auto flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConflictOpen(true)}
+                        className="btn"
+                        title="Giả lập merge-tree chỉ đọc kiểm tra conflict trước khi push"
+                      >
+                        <GitCompareArrows size={14} strokeWidth={1.5} />
+                        <span>Kiểm tra Conflict</span>
+                        {(lastConflicts?.summary.conflict ?? 0) > 0 ? (
+                          <span className="h-2 w-2 rounded-full bg-[var(--badge-danger-dot)]" aria-hidden="true" />
+                        ) : (lastConflicts?.summary.dirtyRisk ?? 0) > 0 || (lastConflicts?.summary.pushDiverged ?? 0) > 0 ? (
+                          <span className="h-2 w-2 rounded-full bg-[var(--badge-warning-dot)]" aria-hidden="true" />
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextSwitchTab('save')
+                          setContextSwitchOpen(true)
+                        }}
+                        className="btn"
+                        title="Tạm cất nhánh, stash & dừng timer để đổi sang việc gấp"
+                      >
+                        <Archive size={14} strokeWidth={1.5} />
+                        <span>Tạm cất WIP</span>
+                      </button>
+                      {primaryAction(context.issue.status, context.issue.statusCategory) === 'log' ? (
+                        <button type="button" onClick={() => setPane('log')} className={pane === 'log' ? 'btn' : 'btn btn-primary'}>Logwork</button>
+                      ) : (
+                        <button type="button" onClick={requestPackExport} disabled={packBusy} className="btn btn-primary">
+                          {packBusy ? 'Đang ghi...' : 'Xuất Task Pack'}
+                        </button>
+                      )}
+                      <div className="seg">
+                        {inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key) ? (
+                          <button type="button" aria-pressed={false} onClick={() => setPane('audit')}>Soát nhanh</button>
+                        ) : null}
+                        <button type="button" aria-pressed={pane === 'pack'} onClick={() => setPane('pack')}>Task Pack & Git</button>
+                        <button type="button" aria-pressed={pane === 'api'} onClick={() => setPane('api')}>API Test & Postman</button>
+                        <button type="button" aria-pressed={pane === 'log'} onClick={() => setPane('log')}>Logwork & Handoff</button>
+                      </div>
+                    </div>
+                  </div>
+                  <TaskNotesBox issueKey={context.issue.key} notesTick={notesTick} onNotesChanged={bumpNotes} onNotify={notify} />
+                  {pane === 'pack' ? (
+                    <TaskPackBuilder
+                      key={context.issue.key}
+                      context={context}
+                      loading={contextLoading}
+                      suggestedBranchType={reopenBranchType}
+                      exportToken={exportToken}
+                      consumeExport={consumeExport}
+                      onExportSettled={onExportSettled}
+                      healthRepos={health?.repos ?? []}
+                      tasksRoot={health?.aiTasksRoot.path ?? '~/.dev-orchestrator/tasks'}
+                      onNotify={notify}
+                      onCopy={(text) => void copyText(text)}
+                      onGitResult={setGitModal}
+                    />
+                  ) : pane === 'api' ? (
+                    <ApiTestPanel
+                      key={context.issue.key}
+                      taskKey={context.issue.key}
+                      folderKey={context.folderKey}
+                      summary={context.issue.summary}
+                      preferredEnvKind={apiPreferredEnv}
+                      onNotify={notify}
+                      onCopy={(text) => void copyText(text)}
+                    />
+                  ) : (
+                    <WorklogPanel
+                      key={context.issue.key}
+                      taskKey={context.issue.key}
+                      summary={context.issue.summary}
+                      issueUrl={context.issue.url}
+                      currentUser={currentUser}
+                      timer={timersByKey[context.issue.key] ?? null}
+                      onNotify={notify}
+                      onTimersChange={() => void refreshTimers()}
+                      onLogged={() => void refreshInbox()}
+                      onConflictChecked={(res) => setLastConflicts(res)}
+                      onOpenConflictModal={() => setConflictOpen(true)}
+                      submitPrimary={primaryAction(context.issue.status, context.issue.statusCategory) !== 'pack'}
+                    />
+                  )}
+                </main>
+              ) : (
+                <main className="detail-pane items-center justify-center bg-white p-8">
+                  <p className="max-w-sm text-center text-[13px] text-[#71717a]">
+                    {contextLoading ? 'Đang crawl task...' : 'Chọn một task ở cột trái, hoặc nhập ERP-xxxx rồi Enter.'}
+                  </p>
+                </main>
+              )}
+            </div>
+          </div>
+        )}
+      </AppLayout>
+      <GitResultModal
+        open={gitModal !== null}
+        specPath={gitModal?.specPath ?? null}
+        kickoffPath={gitModal?.kickoffPath ?? null}
+        kickoff={gitModal?.kickoff ?? ''}
+        results={gitModal?.results ?? []}
+        onClose={() => setGitModal(null)}
+        onCopy={(text) => void copyText(text)}
+      />
+      {toast ? <div className={toast.tone === 'ok' ? 'toast toast-ok' : 'toast toast-err'}>{toast.message}</div> : null}
+      <QuickNoteDrawer open={notesOpen} notesTick={notesTick} onClose={() => setNotesOpen(false)} onNotesChanged={bumpNotes} onNotify={notify} />
+      <FloatingNoteAssistant
+        notesTick={notesTick}
+        dueNotes={dueNotes}
+        activeIssueKey={activeIssueKey}
+        contextKeys={contextKeys}
+        onNotesChanged={bumpNotes}
+        onRemindersAcked={() => void refreshScheduler()}
+        onWorklogQueued={() => setReloadKey((current) => current + 1)}
+        onOpenFullNotes={() => setView('notes')}
+        onOpenTask={(key) => void openTask(key)}
+        onNotify={notify}
+      />
+      <CommandPalette
+        open={paletteOpen}
+        issues={issues}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(next) => {
+          if (next === 'daily') setDailySeed(null)
+          setView(next)
+        }}
+        onOpenTask={(key) => void openTask(key)}
+        onOpenContextSwitch={() => {
+          setContextSwitchTab(wipSnapshots.length > 0 ? 'restore' : 'save')
+          setContextSwitchOpen(true)
+        }}
+        onOpenConflictCheck={() => setConflictOpen(true)}
+        onOpenShutdown={() => setShutdownOpen(true)}
+      />
+      <ConflictCheckModal
+        open={conflictOpen}
+        initialData={lastConflicts}
+        onClose={() => setConflictOpen(false)}
+        onChecked={(res) => {
+          setLastConflicts(res)
+          void refreshHealth()
+        }}
+        onNotify={notify}
+      />
+      <ContextSwitchModal
+        open={contextSwitchOpen}
+        initialTab={contextSwitchTab}
+        activeIssueKey={activeIssueKey}
+        onClose={() => setContextSwitchOpen(false)}
+        onChanged={() => {
+          void refreshHealth()
+          void refreshTimers()
+          void refreshWipSnapshots()
+          bumpNotes()
+        }}
+        onRestoredTask={(key) => void openTask(key)}
+        onNotify={notify}
+      />
+      <ShutdownCheckModal
+        open={shutdownOpen}
+        activeIssueKey={activeIssueKey}
+        onClose={() => setShutdownOpen(false)}
+        onOpenDaily={() => {
+          setDailySeed(null)
+          setView('daily')
+        }}
+        onOpenConflictModal={() => setConflictOpen(true)}
+        onConflictChecked={(res) => setLastConflicts(res)}
+        onCompleted={() => {
+          setShutdownTick((current) => current + 1)
+          void refreshTimers()
+          void refreshHealth()
+          bumpNotes()
+        }}
+        onNotify={notify}
+      />
+      {autoConfigOpen ? (
+        <AutoConfigDrawer
+          onClose={() => setAutoConfigOpen(false)}
+          onSaved={onConfigSaved}
+          onNotify={notify}
+        />
+      ) : null}
+    </>
+  )
+}

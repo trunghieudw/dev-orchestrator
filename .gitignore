@@ -1,0 +1,17 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+client/dist/
+server/dist/
+*.tsbuildinfo
+*.log
+
+# Zero-Leak: User secrets, local workspace config, runtime data & generated artifacts
+.env
+.env.*
+!.env.example
+workspace.config.json
+data/
+.ai/
+docs/screenshots/
+*.postman_collection.json

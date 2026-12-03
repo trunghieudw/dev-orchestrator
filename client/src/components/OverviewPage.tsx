@@ -1,0 +1,790 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Archive,
+  ArrowUpRight,
+  Ban,
+  Bell,
+  Box,
+  ChartNoAxesColumn,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  CircleDashed,
+  ClipboardList,
+  Clock,
+  GitBranch,
+  Moon,
+  NotebookPen,
+  Pause,
+  Play,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
+import {
+  createNote,
+  errorText,
+  getActivityReport,
+  getDailyPlan,
+  getDailyReport,
+  getSprintReport,
+  getStandup,
+  listNotes,
+  patchNote,
+  postNoteTimer,
+} from '../api/client'
+import { shortDayLabel } from '../../../server/src/utils/daily-report-format'
+import { formatHoursMinutes, formatNoteClock, liveNoteSeconds, localDay } from '../notes'
+import { dailyBarSegments } from '../semantic'
+import type { ActivityReport, DevNote, HealthRepo, MorningReportResponse, SchedulerStatus, SprintReport, WipSnapshot } from '../types'
+import { ActivityHeatmapCard } from './ActivityHeatmapCard'
+import { dailyReportCopiedStorageKey } from './DailyReportPage'
+import { todayIso } from './DailyLogworkPage'
+import { shutdownDoneStorageKey } from './ShutdownCheckModal'
+import type { AppView } from './Sidebar'
+import { StatusBadge } from './StatusBadge'
+
+type Props = {
+  displayName: string | null
+  notesTick: number
+  reloadKey: number
+  reportCopyTick?: number
+  shutdownTick?: number
+  savedWipSnapshots?: WipSnapshot[]
+  scheduler: SchedulerStatus | null
+  healthRepos: HealthRepo[]
+  onNotesChanged: () => void
+  onNotify: (message: string, tone: 'ok' | 'err') => void
+  onNavigate: (view: AppView) => void
+  onOpenDailyDate: (date: string) => void
+  onOpenNotes: () => void
+  onOpenAutoConfig: () => void
+  onOpenRepos: () => void
+  onOpenContextSwitch?: (tab: 'save' | 'restore') => void
+  onOpenShutdown?: () => void
+}
+
+type OverviewBanner = {
+  id: string
+  icon: LucideIcon
+  title: string
+  subtitle: string
+  ctaLabel: string
+  onClick: () => void
+}
+
+const CHECKLIST_HIDDEN_KEY = 'overview-checklist-hidden'
+
+function shortName(name: string | null): string {
+  const text = (name ?? '').trim()
+  if (!text) return 'bạn'
+  return text.split(/\s+/)[0] || 'bạn'
+}
+
+function hoursLabel(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.round((total % 3600) / 60)
+  return `${hours}h ${minutes === 60 ? 0 : minutes}m`
+}
+
+function repoShortLabel(id: string, repos: HealthRepo[]): string {
+  if (id === 'be') return 'BE'
+  if (id === 'admin') return 'Admin FE'
+  return repos.find((repo) => repo.id === id)?.name ?? id
+}
+
+function notePrimaryBadge(note: DevNote, closed: boolean): { tone: 'danger' | 'warning'; label: string } | null {
+  if (closed) return null
+  if (note.category === 'urgent') return { tone: 'danger', label: 'Gấp' }
+  if (note.category === 'waiting') return { tone: 'warning', label: 'Chờ phản hồi' }
+  if (note.overdueDays > 0) return { tone: 'warning', label: `Tồn ${note.overdueDays} ngày` }
+  return null
+}
+
+export function OverviewPage({
+  displayName,
+  notesTick,
+  reloadKey,
+  reportCopyTick = 0,
+  shutdownTick = 0,
+  savedWipSnapshots = [],
+  scheduler,
+  healthRepos,
+  onNotesChanged,
+  onNotify,
+  onNavigate,
+  onOpenDailyDate,
+  onOpenNotes,
+  onOpenAutoConfig,
+  onOpenRepos,
+  onOpenContextSwitch,
+  onOpenShutdown,
+}: Props) {
+  const [logged, setLogged] = useState(0)
+  const [target, setTarget] = useState(9 * 3600)
+  const [targetHours, setTargetHours] = useState(9)
+  const [sprint, setSprint] = useState<SprintReport | null>(null)
+  const [notes, setNotes] = useState<DevNote[]>([])
+  const [activity, setActivity] = useState<ActivityReport | null>(null)
+  const [activityLoading, setActivityLoading] = useState(true)
+  const [morningReport, setMorningReport] = useState<MorningReportResponse | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const [checklistHidden, setChecklistHidden] = useState(() => sessionStorage.getItem(CHECKLIST_HIDDEN_KEY) === '1')
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
+  const today = todayIso()
+  const morningCopied = useMemo(() => {
+    void reportCopyTick
+    return localStorage.getItem(dailyReportCopiedStorageKey(today)) === '1'
+  }, [reportCopyTick, today])
+  const shutdownDone = useMemo(() => {
+    void shutdownTick
+    return localStorage.getItem(shutdownDoneStorageKey(today)) === '1'
+  }, [shutdownTick, today])
+
+  const load = useCallback(
+    async (refresh = false) => {
+      setActivityLoading(true)
+      const [planRes, sprintRes, notesRes, activityRes, reportRes] = await Promise.allSettled([
+        getDailyPlan(today),
+        getSprintReport(),
+        listNotes({ includeClosed: true }),
+        getActivityReport(refresh),
+        morningCopied ? Promise.resolve(null) : getDailyReport({ date: today }),
+      ])
+
+      if (reportRes.status === 'fulfilled') {
+        setMorningReport(reportRes.value)
+      } else {
+        setMorningReport(null)
+      }
+
+      let nextActivity: ActivityReport | null = null
+      if (activityRes.status === 'fulfilled') {
+        nextActivity = activityRes.value
+        setActivity(nextActivity)
+      }
+      setActivityLoading(false)
+
+      if (planRes.status === 'fulfilled') {
+        const plan = planRes.value
+        setLogged(plan.alreadyLoggedSeconds)
+        setTarget(plan.targetSeconds)
+        setTargetHours(plan.config.dailyTargetHours)
+      } else if (nextActivity) {
+        setTargetHours(nextActivity.dailyTargetHours)
+        setTarget(nextActivity.targetSeconds)
+        setLogged(nextActivity.todayBreakdown.totalLoggedSeconds)
+      }
+
+      if (sprintRes.status === 'fulfilled') {
+        setSprint(sprintRes.value)
+      } else {
+        setSprint(null)
+      }
+
+      if (notesRes.status === 'fulfilled') {
+        setNotes(notesRes.value.notes)
+      } else {
+        setNotes([])
+      }
+    },
+    [today],
+  )
+
+  useEffect(() => {
+    void load(false)
+  }, [load, notesTick, reloadKey])
+
+  const running = notes.some((note) => note.runningSince != null)
+  useEffect(() => {
+    if (!running) return
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [running])
+
+  const todayNotes = useMemo(
+    () => notes.filter((note) => note.targetDate === today || note.overdueDays > 0 || localDay(note.completedAt) === today),
+    [notes, today],
+  )
+
+  const autoExpandedIds = useMemo(() => {
+    const open = todayNotes.filter((note) => note.status !== 'done' && note.status !== 'skipped')
+    const focused = open.filter((note) => note.pinned || note.category === 'urgent').slice(0, 2)
+    if (focused.length > 0) return new Set(focused.map((note) => note.id))
+    return open.length > 0 ? new Set([open[0]!.id]) : new Set<string>()
+  }, [todayNotes])
+
+  const doneCount = todayNotes.filter((note) => note.status === 'done').length
+  const percent = target > 0 ? Math.min(100, Math.round((logged / target) * 100)) : 0
+  const barSegs = dailyBarSegments(logged, 0, target)
+  const otSeconds = target > 0 ? Math.max(0, logged - target) : 0
+  const missingSeconds = target > 0 ? Math.max(0, target - logged) : 0
+  const dateLabel = new Date().toLocaleDateString('vi-VN', { weekday: 'long', day: 'numeric', month: 'long' })
+
+  const activeRepos = activity?.repos ?? healthRepos
+  const breakdownSegments = activity?.todayBreakdown.segments ?? []
+  const unloggedNoteSeconds = activity?.todayBreakdown.unloggedNoteSeconds ?? 0
+
+  const banners = useMemo<OverviewBanner[]>(() => {
+    const list: OverviewBanner[] = []
+    const nowClock = new Date()
+    const minuteOfDay = nowClock.getHours() * 60 + nowClock.getMinutes()
+    const inMorningWindow = minuteOfDay >= 7 * 60 && minuteOfDay <= 11 * 60 + 30
+    const yesterdayDoneOrCommit = morningReport?.yesterdayItems.filter((item) => item.defaultIncluded) ?? []
+    const yesterdayWithCommit = morningReport?.yesterdayItems.filter((item) => item.commitCount > 0).length ?? 0
+    const waitingTriageCount =
+      (morningReport?.triage.bugsAndReopen.length ?? 0) + (morningReport?.triage.todoSprint.length ?? 0)
+
+    if (!morningCopied && morningReport && (inMorningWindow || yesterdayDoneOrCommit.length > 0)) {
+      list.push({
+        id: 'morning-daily-report',
+        icon: ClipboardList,
+        title: `Báo cáo sáng ${shortDayLabel(today)}: ${yesterdayDoneOrCommit.length} việc đã làm hôm qua (${yesterdayWithCommit} có commit) · ${waitingTriageCount} bug/task chờ pick`,
+        subtitle: `Tổng hợp từ Jira + Git (${shortDayLabel(morningReport.previousDate)}) — copy dán Confluence trong 1 click.`,
+        ctaLabel: 'Mở Daily Report',
+        onClick: () => onNavigate('daily-report'),
+      })
+    }
+
+    if (savedWipSnapshots.length > 0 && onOpenContextSwitch) {
+      const lead = savedWipSnapshots[0]!
+      list.push({
+        id: 'wip-snapshot-resume',
+        icon: Archive,
+        title: `Đang tạm cất WIP${lead.taskKey ? ` (${lead.taskKey})` : ''}: “${lead.checkpoint}”`,
+        subtitle:
+          savedWipSnapshots.length > 1
+            ? `Còn ${savedWipSnapshots.length - 1} snapshot khác đang chờ quay lại trên ${lead.repos.map((r) => r.repoName).join(' / ')}.`
+            : `Nhánh & stash đang được giữ an toàn trên ${lead.repos.map((r) => r.repoName).join(' / ')}.`,
+        ctaLabel: 'Quay lại làm tiếp',
+        onClick: () => onOpenContextSwitch('restore'),
+      })
+    }
+
+    if (!shutdownDone && onOpenShutdown && (minuteOfDay >= 17 * 60 + 30 || Boolean(scheduler?.reminder))) {
+      list.push({
+        id: 'end-of-day-shutdown',
+        icon: Moon,
+        title: 'Nghi thức đóng máy về nhà (5 giây)',
+        subtitle: 'Kiểm tra code chưa commit/push, xác nhận Logwork 9h và chốt việc đầu tiên sáng mai.',
+        ctaLabel: 'Kiểm tra đóng máy',
+        onClick: onOpenShutdown,
+      })
+    }
+
+    const commitTotal = activity?.todayCommits.total ?? 0
+    const commitRepos = Object.entries(activity?.todayCommits.byRepo ?? {})
+      .filter(([, count]) => count > 0)
+      .map(([id]) => repoShortLabel(id, activeRepos))
+
+    if (missingSeconds > 0 && (Boolean(scheduler?.reminder) || new Date().getHours() >= 17 || commitTotal > 0)) {
+      list.push({
+        id: 'missing-hours',
+        icon: Clock,
+        title: `Còn thiếu ${formatHoursMinutes(missingSeconds)} để tròn ${targetHours}h hôm nay`,
+        subtitle:
+          commitTotal > 0
+            ? `Đã phát hiện ${commitTotal} commit mới${commitRepos.length > 0 ? ` trên ${commitRepos.join(' / ')}` : ''} sẵn sàng quy đổi.`
+            : scheduler?.message || 'Mở Daily Logwork để điền nốt draft trong ngày.',
+        ctaLabel: 'Bù phần thiếu',
+        onClick: () => onNavigate('daily'),
+      })
+    }
+
+    const driftRepos = activeRepos.filter((repo) => repo.exists && ((repo.behindBaseCount ?? 0) > 0 || repo.dirty))
+    if (driftRepos.length > 0) {
+      const hasBehind = driftRepos.some((repo) => (repo.behindBaseCount ?? 0) > 0)
+      const details = driftRepos
+        .map((repo) => {
+          const parts: string[] = []
+          if ((repo.behindBaseCount ?? 0) > 0) parts.push(`chậm ${repo.behindBaseCount} commit so với origin/staging`)
+          if (repo.dirty) parts.push(`${repo.dirtyFiles.length} file chưa commit`)
+          return `${repo.name} (${parts.join(', ')})`
+        })
+        .join(' · ')
+      list.push({
+        id: 'repo-drift',
+        icon: GitBranch,
+        title: hasBehind ? 'Repo local đang chậm so với origin/staging' : 'Có thay đổi Git chưa commit trên workspace',
+        subtitle: details,
+        ctaLabel: 'Kiểm tra Repo',
+        onClick: onOpenRepos,
+      })
+    }
+
+    const attentionNotes = todayNotes.filter(
+      (note) => note.status !== 'done' && note.status !== 'skipped' && (note.overdueDays > 0 || note.category === 'urgent'),
+    )
+    if (attentionNotes.length > 0) {
+      const urgentCount = attentionNotes.filter((note) => note.category === 'urgent').length
+      const overdueCount = attentionNotes.filter((note) => note.overdueDays > 0).length
+      const tagSummary = [
+        urgentCount > 0 ? `${urgentCount} gấp` : null,
+        overdueCount > 0 ? `${overdueCount} tồn ngày` : null,
+      ]
+        .filter(Boolean)
+        .join(', ')
+      const lead = attentionNotes[0]!
+      list.push({
+        id: 'attention-notes',
+        icon: Bell,
+        title: `Có ${attentionNotes.length} Dev Notes cần xử lý${tagSummary ? ` (${tagSummary})` : ''}`,
+        subtitle:
+          attentionNotes.length > 1
+            ? `“${lead.title}” và ${attentionNotes.length - 1} ghi chú khác đang chờ hoàn tất.`
+            : `“${lead.title}” đang ở trạng thái ưu tiên.`,
+        ctaLabel: 'Mở Dev Notes',
+        onClick: () => onNavigate('notes'),
+      })
+    }
+
+    return list
+  }, [activeRepos, activity, missingSeconds, morningCopied, morningReport, onNavigate, onOpenContextSwitch, onOpenRepos, onOpenShutdown, savedWipSnapshots, scheduler?.message, scheduler?.reminder, shutdownDone, targetHours, today, todayNotes])
+
+  function toggleChecklistHidden(hidden: boolean) {
+    setChecklistHidden(hidden)
+    if (hidden) sessionStorage.setItem(CHECKLIST_HIDDEN_KEY, '1')
+    else sessionStorage.removeItem(CHECKLIST_HIDDEN_KEY)
+  }
+
+  function isNoteExpanded(note: DevNote, closed: boolean): boolean {
+    if (closed) return expandedIds.has(note.id)
+    if (expandedIds.has(note.id)) return true
+    return autoExpandedIds.has(note.id) && !collapsedIds.has(note.id)
+  }
+
+  function toggleNoteExpand(note: DevNote, expanded: boolean) {
+    if (expanded) {
+      setExpandedIds((prev) => {
+        const next = new Set(prev)
+        next.delete(note.id)
+        return next
+      })
+      if (autoExpandedIds.has(note.id)) {
+        setCollapsedIds((prev) => new Set(prev).add(note.id))
+      }
+      return
+    }
+    setCollapsedIds((prev) => {
+      const next = new Set(prev)
+      next.delete(note.id)
+      return next
+    })
+    setExpandedIds((prev) => new Set(prev).add(note.id))
+  }
+
+  async function toggleChecklistItem(note: DevNote, itemId: string) {
+    const nextChecklist = note.checklist.map((item) => (item.id === itemId ? { ...item, done: !item.done } : item))
+    await run(() => patchNote(note.id, { checklist: nextChecklist }))
+  }
+
+  async function setNoteStatus(noteId: string, status: DevNote['status']) {
+    if (status === 'done' || status === 'skipped') {
+      setExpandedIds((prev) => {
+        if (!prev.has(noteId)) return prev
+        const next = new Set(prev)
+        next.delete(noteId)
+        return next
+      })
+    }
+    await run(() => patchNote(noteId, { status }))
+  }
+
+  async function run(action: () => Promise<unknown>) {
+    try {
+      await action()
+      onNotesChanged()
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    }
+  }
+
+  async function copyStandup() {
+    try {
+      const data = await getStandup(today)
+      if (!data.summary.trim()) {
+        onNotify('Hôm nay chưa có mục standup', 'err')
+        return
+      }
+      await navigator.clipboard.writeText(data.summary)
+      onNotify('Đã copy standup', 'ok')
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    }
+  }
+
+  const sprintRatio = sprint && sprint.totalTasks > 0 ? Math.min(100, Math.round((sprint.doneTasks / sprint.totalTasks) * 100)) : 0
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[1040px] space-y-6 px-8 py-8">
+        <h1 className="text-[24px] font-medium tracking-tight text-[#111]">
+          Xin chào, {shortName(displayName)}. <span className="text-[#71717a]">{dateLabel}</span>
+        </h1>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <section className="rounded-[14px] bg-[#f5f5f5] p-5">
+            <h2 className="flex items-center gap-2 text-[14px] font-medium text-[#111]">
+              <ChartNoAxesColumn size={18} strokeWidth={1.5} className="text-[#52525B]" />
+              <span>Logwork hôm nay</span>
+              {barSegs.isComplete ? (
+                <StatusBadge tone="success" className="ml-auto">
+                  Đủ {targetHours}h
+                </StatusBadge>
+              ) : null}
+            </h2>
+            <p className="mt-3 text-[28px] font-medium tabular-nums tracking-tight text-[#111]">
+              {hoursLabel(logged)} <span className="text-[16px] text-[#71717a]">/ {targetHours}h ({percent}%)</span>
+            </p>
+            <div className="meter mt-3">
+              {barSegs.loggedPct > 0 ? (
+                <span className={barSegs.loggedTone === 'ok' ? 'fill-ok' : 'fill-progress'} style={{ width: `${barSegs.loggedPct}%` }} />
+              ) : null}
+              {barSegs.otPct > 0 ? <span className="fill-warn" style={{ width: `${barSegs.otPct}%` }} /> : null}
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#71717a]">
+              {breakdownSegments.length > 0 ? (
+                <>
+                  {breakdownSegments.map((seg) => (
+                    <span key={seg.id} className="inline-flex items-center gap-1.5 tabular-nums text-[#52525b]">
+                      <span className="dot" style={{ backgroundColor: seg.color }} />
+                      {seg.label} {formatHoursMinutes(seg.seconds)} ({seg.percent}%)
+                    </span>
+                  ))}
+                  {unloggedNoteSeconds > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 tabular-nums">
+                      <span className="dot" style={{ backgroundColor: '#a1a1aa' }} />
+                      Dev Notes {formatHoursMinutes(unloggedNoteSeconds)} chưa log
+                    </span>
+                  ) : null}
+                  {otSeconds > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 font-medium text-warn nums">
+                      <span className="dot dot-warn" /> OT +{formatHoursMinutes(otSeconds)}
+                    </span>
+                  ) : missingSeconds > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 tabular-nums">
+                      <span className="dot" style={{ background: 'var(--progress-track)' }} /> Thiếu {formatHoursMinutes(missingSeconds)}
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className={`dot ${barSegs.isComplete ? 'dot-ok' : 'dot-progress'}`} /> Đã log {formatHoursMinutes(logged)}
+                  </span>
+                  {unloggedNoteSeconds > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 tabular-nums">
+                      <span className="dot" style={{ backgroundColor: '#a1a1aa' }} />
+                      Dev Notes {formatHoursMinutes(unloggedNoteSeconds)} chưa log
+                    </span>
+                  ) : null}
+                  {otSeconds > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 font-medium text-warn nums">
+                      <span className="dot dot-warn" /> OT +{formatHoursMinutes(otSeconds)}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="dot" style={{ background: 'var(--progress-track)' }} /> Thiếu {formatHoursMinutes(missingSeconds)}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn" onClick={() => onNavigate('daily')}>
+                Xem lịch
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => onNavigate('daily')}>
+                Log phần thiếu
+              </button>
+              <button type="button" className="btn btn-xs btn-ghost ml-auto" onClick={onOpenAutoConfig}>
+                Chỉnh mục tiêu {targetHours}h
+              </button>
+            </div>
+          </section>
+
+          <section className="rounded-[14px] bg-[#f5f5f5] p-5">
+            <h2 className="flex items-center gap-2 text-[14px] font-medium text-[#111]">
+              <ChartNoAxesColumn size={18} strokeWidth={1.5} className="text-[#52525B]" />
+              Active Sprint
+            </h2>
+            <p className="mt-3 text-[28px] font-medium tabular-nums tracking-tight text-[#111]">
+              Còn {hoursLabel(sprint?.totalRemainingSeconds ?? 0)}
+            </p>
+            <p className="mt-1 flex flex-wrap items-center text-[13px] text-[#71717a]">
+              <span>{sprint ? `${sprint.doneTasks}/${sprint.totalTasks} tasks` : 'Chưa đọc được sprint'}</span>
+              {sprint?.isOverloaded ? (
+                <StatusBadge tone="warning" className="ml-2">
+                  Quá tải
+                </StatusBadge>
+              ) : null}
+            </p>
+            <div className="meter mt-3">
+              <span
+                className={sprint && sprint.totalTasks > 0 && sprintRatio === 100 ? 'fill-ok' : 'fill-progress'}
+                style={{ width: `${sprintRatio}%` }}
+              />
+            </div>
+            <p className="mt-2 text-[12px] text-[#71717a]">
+              Sức chứa {formatHoursMinutes(sprint?.availableCapacitySeconds ?? 0)} · còn {sprint?.remainingWorkDays ?? 0} ngày làm
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button type="button" className="btn" disabled={activityLoading} onClick={() => void load(true)}>
+                {activityLoading ? 'Đang quét...' : 'Quét lại'}
+              </button>
+              <button type="button" className="btn btn-soft" onClick={() => onNavigate('report')}>
+                Mở Sprint
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {(
+            [
+              { title: 'Task Pack & Git', body: 'Xuất spec, kickoff và tạo nhánh.', icon: Box, onClick: () => onNavigate('workspace') },
+              { title: 'Bù Logwork 9h', body: 'Điền phần giờ còn thiếu trong ngày.', icon: ChartNoAxesColumn, onClick: () => onNavigate('daily') },
+              { title: 'Ghi chú nhanh Alt+N', body: 'Ghim việc, nhắc giờ, đếm thời gian.', icon: NotebookPen, onClick: onOpenNotes },
+              { title: 'Copy Standup', body: 'Việc đã xong và commit trong ngày.', icon: NotebookPen, onClick: () => void copyStandup() },
+            ] as const
+          ).map((card) => (
+            <button key={card.title} type="button" onClick={card.onClick} className="rounded-[14px] bg-[#f5f5f5] p-4 text-left hover:bg-[#ececec]">
+              <span className="flex items-center justify-between gap-2">
+                <card.icon size={18} strokeWidth={1.5} className="text-[#52525B]" />
+                <ArrowUpRight size={18} strokeWidth={1.5} className="text-[#52525B]" />
+              </span>
+              <span className="mt-3 block text-[14px] font-medium text-[#111]">{card.title}</span>
+              <span className="mt-1 block text-[12.5px] leading-5 text-[#71717a]">{card.body}</span>
+            </button>
+          ))}
+        </div>
+
+        {checklistHidden ? (
+          <section className="flex items-center justify-between gap-3 rounded-[14px] bg-[#f5f5f5] px-4 py-2.5">
+            <div className="flex items-center gap-2 text-[13px] text-[#52525b]">
+              <span>Việc hôm nay & Dev Notes đang ẩn tạm</span>
+              <span className="rounded-full bg-[#eaeaea] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#52525b]">
+                {doneCount}/{todayNotes.length}
+              </span>
+            </div>
+            <button type="button" className="btn btn-xs btn-soft" onClick={() => toggleChecklistHidden(false)}>
+              Hiện lại
+            </button>
+          </section>
+        ) : (
+          <section className="rounded-[14px] bg-[#f5f5f5] p-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-[14px] font-medium text-[#111]">Việc hôm nay & Dev Notes</h2>
+              <span className="rounded-full bg-[#eaeaea] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#52525b]">
+                {doneCount}/{todayNotes.length}
+              </span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <button type="button" className="btn btn-xs btn-soft" onClick={onOpenNotes}>
+                  + Ghi nhanh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleChecklistHidden(true)}
+                  aria-label="Ẩn tạm việc hôm nay"
+                  title="Ẩn tạm"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[#71717a] hover:bg-[#e5e5e5] hover:text-[#111]"
+                >
+                  <X size={15} strokeWidth={1.75} />
+                </button>
+              </div>
+            </div>
+            <ul className="mt-3 space-y-2">
+              {todayNotes.length === 0 ? <li className="text-[12.5px] text-[#71717a]">Chưa có việc cho hôm nay.</li> : null}
+              {todayNotes.map((note) => {
+                const seconds = liveNoteSeconds(note, now)
+                const closed = note.status === 'done' || note.status === 'skipped'
+                const expanded = isNoteExpanded(note, closed)
+                const primaryBadge = notePrimaryBadge(note, closed)
+                const showSecondaryOverdue =
+                  !closed && note.overdueDays > 0 && (note.category === 'urgent' || note.category === 'waiting')
+                const checkDoneCount = note.checklist.filter((item) => item.done).length
+                const hasDetails = Boolean(note.body.trim()) || note.checklist.length > 0 || !closed
+
+                return (
+                  <li key={note.id} className="rounded-[10px] bg-white px-3 py-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void setNoteStatus(note.id, note.status === 'done' ? 'todo' : 'done')}
+                        title={note.status === 'done' ? 'Mở lại việc' : 'Đánh dấu hoàn thành'}
+                        className="inline-flex shrink-0 items-center justify-center rounded-full text-[#71717a] hover:text-[#111]"
+                      >
+                        {note.status === 'done' ? (
+                          <CircleCheck size={16} strokeWidth={1.75} className="text-[#22C55E]" />
+                        ) : note.status === 'skipped' ? (
+                          <Ban size={16} strokeWidth={1.5} className="text-[#A1A1AA]" />
+                        ) : (
+                          <CircleDashed size={16} strokeWidth={1.5} className="text-[#71717A]" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleNoteExpand(note, expanded)}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        <span
+                          className={`truncate text-[13px] font-medium ${
+                            note.status === 'done'
+                              ? 'text-[#71717a] line-through'
+                              : note.status === 'skipped'
+                                ? 'text-[#71717a]'
+                                : 'text-[#111]'
+                          }`}
+                        >
+                          {note.title}
+                        </span>
+                        {!expanded && note.checklist.length > 0 ? (
+                          <span className="shrink-0 text-[11px] tabular-nums text-[#71717a]">
+                            ({checkDoneCount}/{note.checklist.length})
+                          </span>
+                        ) : null}
+                      </button>
+
+                      {primaryBadge ? <StatusBadge tone={primaryBadge.tone}>{primaryBadge.label}</StatusBadge> : null}
+                      {showSecondaryOverdue ? (
+                        <StatusBadge tier="neutral" tone="warning">
+                          Tồn {note.overdueDays} ngày
+                        </StatusBadge>
+                      ) : null}
+                      {note.linkedIssueKey ? (
+                        <StatusBadge tier="neutral" tone="neutral" dot={false}>
+                          #{note.linkedIssueKey}
+                        </StatusBadge>
+                      ) : null}
+
+                      <span className="shrink-0 text-[12px] tabular-nums text-[#71717a]">{formatNoteClock(seconds)}</span>
+
+                      {hasDetails ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleNoteExpand(note, expanded)}
+                          aria-label={expanded ? 'Thu gọn chi tiết' : 'Mở rộng chi tiết'}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111]"
+                        >
+                          {expanded ? <ChevronDown size={14} strokeWidth={1.75} /> : <ChevronRight size={14} strokeWidth={1.75} />}
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {expanded ? (
+                      <div className="mt-2 space-y-2 border-t border-[#f4f4f5] pl-6 pt-2">
+                        {note.body.trim() ? (
+                          <p className="line-clamp-2 text-[12.5px] leading-5 text-[#52525b]">{note.body.trim()}</p>
+                        ) : null}
+
+                        {note.checklist.length > 0 ? (
+                          <ul className="space-y-1">
+                            {note.checklist.map((item) => (
+                              <li key={item.id}>
+                                <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[#3f3f46]">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.done}
+                                    onChange={() => void toggleChecklistItem(note, item.id)}
+                                    className="h-3.5 w-3.5 rounded border-[#d4d4d8]"
+                                  />
+                                  <span className={item.done ? 'text-[#71717a] line-through' : ''}>{item.text}</span>
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!closed ? (
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-ghost"
+                              onClick={() => void run(() => postNoteTimer(note.id, note.running ? 'pause' : 'start'))}
+                            >
+                              {note.running ? <Pause size={13} strokeWidth={1.75} /> : <Play size={13} strokeWidth={1.75} />}
+                              <span>{note.running ? 'Tạm dừng' : 'Bấm giờ'}</span>
+                            </button>
+                          ) : null}
+                          <div className="ml-auto flex items-center gap-1.5">
+                            {!closed ? (
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-ghost"
+                                onClick={() => void setNoteStatus(note.id, 'skipped')}
+                              >
+                                Bỏ qua
+                              </button>
+                            ) : null}
+                            {note.status !== 'done' ? (
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-soft"
+                                onClick={() => void setNoteStatus(note.id, 'done')}
+                              >
+                                Xong
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-ghost"
+                                onClick={() => void setNoteStatus(note.id, 'todo')}
+                              >
+                                Mở lại
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </li>
+                )
+              })}
+            </ul>
+            <form
+              className="mt-3"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const input = event.currentTarget.elements.namedItem('quick') as HTMLInputElement
+                const text = input.value.trim()
+                if (!text) return
+                void run(async () => {
+                  await createNote({ rawInput: text })
+                  input.value = ''
+                })
+              }}
+            >
+              <input name="quick" placeholder="Ghi nhanh rồi Enter" className="field" autoComplete="off" />
+            </form>
+          </section>
+        )}
+
+        {banners.length > 0 ? (
+          <div className="space-y-2.5">
+            {banners.map((banner) => (
+              <div
+                key={banner.id}
+                className="flex flex-wrap items-center gap-3 rounded-[14px] bg-[#f5f5f5] px-4 py-3 sm:flex-nowrap"
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#eaeaea] text-[#111]">
+                  <banner.icon size={18} strokeWidth={1.5} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium text-[#111]">{banner.title}</p>
+                  <p className="truncate text-[12px] text-[#71717a]">{banner.subtitle}</p>
+                </div>
+                <button type="button" className="btn btn-soft shrink-0" onClick={banner.onClick}>
+                  {banner.ctaLabel}
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <ActivityHeatmapCard report={activity} loading={activityLoading} onOpenDate={onOpenDailyDate} />
+      </div>
+    </div>
+  )
+}

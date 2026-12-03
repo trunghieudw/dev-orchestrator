@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, it } from 'node:test'
+import { reloadConfig } from '../config'
+import {
+  getSetupStatus,
+  maskSecret,
+  saveSetup,
+  setSetupRootForTests,
+  upsertEnvText,
+} from './setup.service'
+
+const WORKSPACE_SAMPLE = {
+  jiraBaseUrl: 'https://jira.example.local',
+  confluenceBaseUrl: 'https://confluence.example.local',
+  aiTasksRoot: 'E:/Temp/.ai/tasks',
+  defaultBaseBranch: 'origin/staging',
+  repos: [
+    {
+      id: 'be',
+      name: 'sample-be',
+      path: 'E:/Temp/sample-be',
+      matchKeywords: ['[BE]'],
+    },
+  ],
+}
+
+describe('setup.service', () => {
+  const savedEnv = {
+    JIRA_PAT: process.env.JIRA_PAT,
+    CONFLUENCE_PAT: process.env.CONFLUENCE_PAT,
+    ALLOW_SELF_SIGNED_SSL: process.env.ALLOW_SELF_SIGNED_SSL,
+  }
+  const tempDirs: string[] = []
+
+  afterEach(async () => {
+    setSetupRootForTests(null)
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    reloadConfig()
+    await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
+  })
+
+  it('upsertEnvText preserves comments, unrelated keys, and updates or appends target keys', () => {
+    const original = ['# Local configuration', 'PORT=3456', 'JIRA_PAT=', 'CUSTOM_FLAG=keep_me', ''].join('\r\n')
+    const updated = upsertEnvText(original, {
+      JIRA_PAT: 'pat-secret-9999',
+      CONFLUENCE_PAT: 'conf secret #1',
+      ALLOW_SELF_SIGNED_SSL: 'true',
+    })
+
+    assert.equal(updated.includes('\r\n'), true)
+    assert.equal(updated.includes('# Local configuration'), true)
+    assert.equal(updated.includes('PORT=3456'), true)
+    assert.equal(updated.includes('CUSTOM_FLAG=keep_me'), true)
+    assert.equal(updated.includes('JIRA_PAT=pat-secret-9999'), true)
+    assert.equal(updated.includes('CONFLUENCE_PAT="conf secret #1"'), true)
+    assert.equal(updated.includes('ALLOW_SELF_SIGNED_SSL=true'), true)
+  })
+
+  it('maskSecret masks tokens safely without leaking raw secret', () => {
+    assert.equal(maskSecret(''), null)
+    assert.equal(maskSecret('abc'), '••••')
+    assert.equal(maskSecret('abcd1234xyz9'), '••••xyz9')
+  })
+
+  it('reports needsOnboarding based on JIRA_PAT and hot-reloads config cleanly on saveSetup', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-service-'))
+    tempDirs.push(dir)
+    setSetupRootForTests(dir)
+
+    await fs.writeFile(path.join(dir, '.env'), 'PORT=3456\nJIRA_PAT=\nCONFLUENCE_PAT=\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
+    await fs.writeFile(path.join(dir, 'workspace.config.json'), JSON.stringify(WORKSPACE_SAMPLE, null, 2), 'utf8')
+
+    process.env.JIRA_PAT = ''
+    process.env.CONFLUENCE_PAT = ''
+    process.env.ALLOW_SELF_SIGNED_SSL = 'true'
+
+    const initial = await getSetupStatus()
+    assert.equal(initial.needsOnboarding, true)
+    assert.equal(initial.onboardingCompleted, false)
+    assert.equal(initial.hasJiraPat, false)
+    assert.equal(initial.maskedJiraPat, null)
+
+    const saved = await saveSetup({
+      jiraBaseUrl: 'https://jira.updated.local/',
+      jiraPat: 'test_jira_token_5678',
+      confluenceBaseUrl: 'https://confluence.updated.local/',
+      confluencePat: 'test_conf_token_4321',
+      allowSelfSignedSsl: false,
+    })
+
+    assert.equal(saved.needsOnboarding, false)
+    assert.equal(saved.onboardingCompleted, true)
+    assert.equal(saved.hasJiraPat, true)
+    assert.equal(saved.maskedJiraPat, '••••5678')
+    assert.equal(saved.hasConfluencePat, true)
+    assert.equal(saved.maskedConfluencePat, '••••4321')
+    assert.equal(saved.allowSelfSignedSsl, false)
+    assert.equal(saved.jiraBaseUrl, 'https://jira.updated.local')
+
+    const persistedEnv = await fs.readFile(path.join(dir, '.env'), 'utf8')
+    assert.equal(persistedEnv.includes('PORT=3456'), true)
+    assert.equal(persistedEnv.includes('JIRA_PAT=test_jira_token_5678'), true)
+    assert.equal(persistedEnv.includes('ALLOW_SELF_SIGNED_SSL=false'), true)
+
+    // Saving again without supplying jiraPat keeps the previously saved PAT
+    const secondSave = await saveSetup({
+      jiraBaseUrl: 'https://jira.updated.local',
+      jiraPat: '',
+      confluenceBaseUrl: 'https://confluence.updated.local',
+      allowSelfSignedSsl: true,
+    })
+    assert.equal(secondSave.hasJiraPat, true)
+    assert.equal(secondSave.maskedJiraPat, '••••5678')
+    assert.equal(secondSave.allowSelfSignedSsl, true)
+  })
+})

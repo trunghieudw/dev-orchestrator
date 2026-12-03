@@ -1,0 +1,1034 @@
+export type HealthRepo = {
+  id: string
+  name: string
+  path: string
+  exists: boolean
+  branch: string | null
+  dirty: boolean
+  dirtyFiles: string[]
+  behindBaseCount?: number
+  aheadCount?: number
+  hasUpstream?: boolean
+  message: string | null
+}
+
+export type HealthResponse = {
+  jira: {
+    ok: boolean
+    displayName: string | null
+    name: string | null
+    emailAddress: string | null
+    message: string | null
+  }
+  confluence: {
+    ok: boolean
+    displayName: string | null
+    username: string | null
+    message: string | null
+  }
+  aiTasksRoot: { ok: boolean; path: string; message: string | null }
+  repos: HealthRepo[]
+}
+
+export type SetupRepoConfig = {
+  id: string
+  name: string
+  path: string
+  matchKeywords: string[]
+}
+
+export type SetupStatus = {
+  needsOnboarding: boolean
+  onboardingCompleted: boolean
+  hasJiraPat: boolean
+  maskedJiraPat: string | null
+  hasConfluencePat: boolean
+  maskedConfluencePat: string | null
+  allowSelfSignedSsl: boolean
+  jiraBaseUrl: string
+  confluenceBaseUrl: string
+  aiTasksRoot: string
+  defaultBaseBranch: string
+  repos: SetupRepoConfig[]
+}
+
+export type SetupTestJiraResult =
+  | { ok: true; user: { displayName: string; name: string | null; emailAddress: string | null } }
+  | { ok: false; error: string }
+
+export type SetupTestConfluenceResult =
+  | { ok: true; user: { displayName: string; username: string | null } }
+  | { ok: false; error: string }
+
+export type SetupRepoValidation = {
+  path: string
+  exists: boolean
+  isGitRepo: boolean
+  currentBranch: string | null
+  message: string | null
+}
+
+export type TaskSummary = {
+  key: string
+  summary: string
+  status: string
+  statusCategory: string | null
+  issueType: string
+  subtask: boolean
+  priority: string | null
+  parentKey: string | null
+  parentSummary: string | null
+  estimate: string | null
+  updated: string | null
+  components: string[]
+  url: string
+}
+
+export type ConfluencePagePreview = {
+  url: string
+  pageId: string | null
+  title: string | null
+  markdown: string | null
+  spaceKey: string | null
+  error: string | null
+}
+
+export type SuggestedRepo = {
+  id: string
+  name: string
+  path: string
+  selected: boolean
+  branchName: string
+  commitPrefix: string
+  dirty: boolean
+  dirtyFiles: string[]
+  currentBranch: string | null
+  exists: boolean
+}
+
+export type TaskAttachment = {
+  id: string
+  filename: string
+  mimeType: string
+  size: number
+  contentUrl: string
+  thumbnailUrl: string
+}
+
+export type TaskContext = {
+  issue: TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }
+  parent: (TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }) | null
+  folderKey: string
+  branchType: 'feature' | 'bugfix'
+  suggestedBranch: string
+  suggestedRepos: SuggestedRepo[]
+  confluencePages: ConfluencePagePreview[]
+  figmaUrls: string[]
+  warnings: string[]
+}
+
+export type PackResult = {
+  folderKey: string
+  specPath: string | null
+  kickoffPath: string | null
+  assetsPath: string | null
+  specMarkdown: string
+  kickoffMarkdown: string
+  wrote: boolean
+  savedAssets?: string[]
+  warnings?: string[]
+}
+
+export type BranchResult = {
+  repoId: string
+  repoName: string
+  path: string
+  branchName: string
+  status: 'created' | 'switched_existing' | 'blocked_dirty' | 'invalid_branch' | 'error'
+  message: string
+  dirtyFiles: string[]
+  log: Array<{ cmd: string; stdout: string; stderr: string; code: number }>
+}
+
+export type GitResponse = { results: BranchResult[] }
+
+export type BranchType = 'feature' | 'bugfix' | 'hotfix'
+
+export type TimeTracking = {
+  originalEstimate: string | null
+  remainingEstimate: string | null
+  timeSpent: string | null
+  originalEstimateSeconds: number | null
+  remainingEstimateSeconds: number | null
+  timeSpentSeconds: number | null
+}
+
+export type WorklogAuthor = {
+  name: string | null
+  key: string | null
+  displayName: string | null
+  emailAddress: string | null
+  accountId: string | null
+}
+
+export type WorklogEntry = {
+  id: string
+  author: WorklogAuthor
+  started: string | null
+  created: string | null
+  updated: string | null
+  timeSpent: string | null
+  timeSpentSeconds: number
+  comment: string
+}
+
+export type JiraTransition = {
+  id: string
+  name: string
+  toName: string | null
+  toCategory?: 'todo' | 'inprogress' | 'done' | 'unknown'
+}
+
+export type IssueHandoffMeta = {
+  issueType: string | null
+  subtask: boolean
+  statusName: string | null
+  originalEstimateSeconds: number | null
+  reporter: WorklogAuthor | null
+}
+
+export type WorklogView = {
+  timetracking: TimeTracking
+  worklogs: WorklogEntry[]
+  transitions: JiraTransition[]
+  transitionError: string | null
+  issueMeta?: IssueHandoffMeta
+}
+
+export type LogWorkResult = {
+  worklog: WorklogEntry
+  transition: { ok: true; targetName?: string } | { ok: false; error: string } | null
+  assigned?: { ok: true; assignee: string } | { ok: false; error: string } | null
+  autoEstimated?: { applied: boolean; estimate?: string }
+  comment: { ok: true } | { ok: false; error: string } | null
+  warnings: string[]
+}
+
+export type TaskCommit = {
+  hash: string
+  date: string
+  subject: string
+}
+
+export type RepoTaskCommits = {
+  repoId: string
+  repoName: string
+  branch: string | null
+  via: 'branch' | 'grep' | 'none'
+  commits: TaskCommit[]
+  error: string | null
+}
+
+export type TaskCommitsResponse = {
+  taskKey: string
+  repos: RepoTaskCommits[]
+  suggestedComment: string
+}
+
+export type TimerView = {
+  key: string
+  elapsedSeconds: number
+  runningSince?: number
+  updatedAt: string
+  running: boolean
+  displaySeconds: number
+}
+
+export type CurrentJiraUser = {
+  name: string | null
+  displayName: string | null
+  emailAddress: string | null
+}
+
+export type DailySource = 'fixed' | 'timer' | 'git' | 'in_progress' | 'fallback' | 'manual'
+
+export type DailyWorkBlock = { start: string; end: string }
+
+export type DailyFixedTask = { issueKey: string; minutes: number; comment: string }
+
+export type DailyConfig = {
+  dailyTargetHours: number
+  workBlocks: DailyWorkBlock[]
+  autoEnabled: boolean
+  autoMode: 'remind_only' | 'auto_submit'
+  triggerTime: string
+  workDays: number[]
+  requireActivityForAutoSubmit: boolean
+  respectRemainingEstimate: boolean
+  defaultAdjustEstimate: 'auto' | 'leave' | 'new'
+  fixedTasks: DailyFixedTask[]
+  fallbackTaskKey: string
+  skipDates: string[]
+  gitAuthor: string
+}
+
+export type DailyExistingWorklog = {
+  issueKey: string
+  id?: string
+  summary?: string
+  started: string | null
+  timeSpentSeconds: number
+  timeSpent?: string | null
+  comment?: string
+  authorDisplayName?: string | null
+  remainingEstimateSeconds?: number | null
+  url?: string
+  author?: WorklogAuthor
+}
+
+export type DailyDraft = {
+  issueKey: string
+  summary: string
+  source: DailySource
+  remainingEstimateSeconds: number | null
+  timeSpentSeconds: number
+  started: string
+  comment: string
+  adjustEstimate: 'auto' | 'leave' | 'new'
+  warnings: string[]
+  url?: string
+  sourceNoteId?: string
+  issueType?: string | null
+  subtask?: boolean
+  originalEstimateSeconds?: number | null
+  reporterName?: string | null
+  recommendedHandoff?: {
+    kind: 'done' | 'review'
+    targetLabel: string
+    assignToReporter: boolean
+  } | null
+}
+
+export type DailyPlan = {
+  date: string
+  targetSeconds: number
+  alreadyLoggedSeconds: number
+  missingSeconds: number
+  existingWorklogs: DailyExistingWorklog[]
+  draftEntries: DailyDraft[]
+  adhocNotes: AdhocPlanNote[]
+  hasActivityToday: boolean
+  warnings: string[]
+  config: Pick<DailyConfig, 'dailyTargetHours' | 'respectRemainingEstimate' | 'defaultAdjustEstimate' | 'autoEnabled' | 'autoMode' | 'fallbackTaskKey'>
+}
+
+export type DailyHistoryEntry = {
+  issueKey: string
+  worklogId: string | null
+  timeSpentSeconds: number
+  started: string
+  comment: string
+  ok: boolean
+  error: string | null
+  reverted?: boolean
+}
+
+export type DailyHistoryRun = {
+  runId: string
+  date: string
+  mode: 'manual' | 'auto_submit' | 'remind_only'
+  executedAt: string
+  status: 'submitted' | 'partial' | 'failed' | 'reverted' | 'pending_no_activity'
+  warning: string | null
+  entries: DailyHistoryEntry[]
+}
+
+export type SchedulerStatus = {
+  lastRunDate: string | null
+  status: 'idle' | 'skipped_already_full' | 'pending_no_activity' | 'reminder_ready' | 'submitted' | 'error'
+  message: string | null
+  alreadyLoggedSeconds: number | null
+  targetSeconds: number | null
+  missingSeconds: number | null
+  updatedAt: string | null
+  runId: string | null
+  autoEnabled: boolean
+  autoMode: 'remind_only' | 'auto_submit'
+  triggerTime: string
+  reminder: boolean
+  today: string
+  dueNotes: Array<{ id: string; title: string; remindAt: string }>
+}
+
+export type WorklogReportEntry = {
+  worklogId: string
+  issueKey: string
+  summary: string
+  status: string
+  timeSpentSeconds: number
+  started: string
+  ended: string
+  comment: string
+  jiraUrl: string
+}
+
+export type WorklogReportDay = {
+  date: string
+  totalSeconds: number
+  targetSeconds: number
+  missingSeconds: number
+  isWorkDay: boolean
+  isSkipDate: boolean
+  entries: WorklogReportEntry[]
+}
+
+export type WorklogReport = {
+  from: string
+  to: string
+  dailyTargetHours: number
+  targetSeconds: number
+  days: WorklogReportDay[]
+}
+
+export type SprintTask = {
+  key: string
+  summary: string
+  statusName: string
+  statusCategory: string
+  issueType: string
+  priority: string | null
+  parentKey: string | null
+  parentSummary: string | null
+  parentType: string | null
+  originalEstimateSeconds: number
+  timeSpentSeconds: number
+  remainingEstimateSeconds: number
+  dueDate: string | null
+  isOverEstimate: boolean
+  jiraUrl: string
+}
+
+export type SprintReport = {
+  sprint: {
+    id: number | null
+    name: string
+    state: string | null
+    startDate: string | null
+    endDate: string | null
+    goal: string | null
+  } | null
+  totalTasks: number
+  doneTasks: number
+  remainingTasks: number
+  totalOriginalSeconds: number
+  totalLoggedSeconds: number
+  totalRemainingSeconds: number
+  remainingWorkDays: number
+  dailyTargetHours: number
+  availableCapacitySeconds: number
+  isOverloaded: boolean
+  tasks: SprintTask[]
+}
+
+export type NoteCategory = 'urgent' | 'todo' | 'waiting' | 'tech'
+export type NoteStatus = 'todo' | 'in_progress' | 'done' | 'skipped'
+
+export type NoteChecklistItem = {
+  id: string
+  text: string
+  done: boolean
+}
+
+export type DevNote = {
+  id: string
+  title: string
+  body: string
+  category: NoteCategory
+  status: NoteStatus
+  pinned: boolean
+  linkedIssueKey: string | null
+  checklist: NoteChecklistItem[]
+  trackedSeconds: number
+  runningSince: number | null
+  remindAt: string | null
+  reminderFired: boolean
+  targetDate: string
+  createdAt: string
+  completedAt: string | null
+  loggedToWorklog: boolean
+  queuedForWorklog?: boolean
+  sortOrder?: number | null
+  archived?: boolean
+  overdueDays: number
+  displaySeconds: number
+  running: boolean
+}
+
+export type AdhocPlanNote = {
+  id: string
+  title: string
+  suggestedIssueKey: string
+  suggestedSeconds: number
+  suggestedComment: string
+  queuedForWorklog?: boolean
+}
+
+export type NotePatch = {
+  title?: string
+  body?: string
+  category?: NoteCategory
+  status?: NoteStatus
+  pinned?: boolean
+  linkedIssueKey?: string | null
+  checklist?: Array<{ id?: string; text: string; done?: boolean }>
+  remindAt?: string | null
+  targetDate?: string | null
+  loggedToWorklog?: boolean
+  queuedForWorklog?: boolean
+  archived?: boolean
+}
+
+export type StandupSummary = {
+  date: string
+  summary: string
+  notes: Array<{ id: string; title: string; linkedIssueKey: string | null }>
+  commits: string[]
+}
+
+export type LogWorkBody = {
+  timeSpent?: string
+  timeSpentSeconds?: number
+  started: string
+  comment?: string
+  adjustEstimate: 'auto' | 'leave' | 'new'
+  newEstimate?: string
+  transitionId?: string
+  autoEstimateIfMissing?: boolean
+  assignToReporter?: boolean
+  alsoPostComment?: boolean
+  commentBody?: string
+}
+
+export type ActivityDay = {
+  date: string
+  worklogSeconds: number
+  commitCount: number
+  commitByRepo: Record<string, number>
+  noteCount: number
+  isWorkDay: boolean
+  isSkipDate: boolean
+}
+
+export type ActivitySummary = {
+  totalWorklogSeconds: number
+  totalCommits: number
+  totalNotes: number
+  mostActiveMonth: {
+    month: string
+    worklogSeconds: number
+    workDaysMet: number
+    commits: number
+  } | null
+  mostActiveCommitDay: {
+    date: string
+    commitCount: number
+  } | null
+  longestStreakDays: number
+  currentStreakDays: number
+}
+
+export type BreakdownSegment = {
+  id: string
+  label: string
+  seconds: number
+  percent: number
+  color: string
+}
+
+export type TodayBreakdown = {
+  totalLoggedSeconds: number
+  unloggedNoteSeconds: number
+  segments: BreakdownSegment[]
+}
+
+export type ActivityReport = {
+  from: string
+  to: string
+  today: string
+  dailyTargetHours: number
+  targetSeconds: number
+  jiraOk: boolean
+  jiraError: string | null
+  days: ActivityDay[]
+  summary: ActivitySummary
+  todayBreakdown: TodayBreakdown
+  todayCommits: {
+    total: number
+    byRepo: Record<string, number>
+  }
+  repos: HealthRepo[]
+}
+
+export type DailyReportConfig = {
+  reporterPrefix: string
+  teamName: string
+  moduleName: string
+  confluenceReportUrl: string
+  includeCommitBullets: boolean
+}
+
+export type DailyReportDraft = {
+  reportDate: string
+  previousDate?: string
+  yesterdayKeys: string[]
+  yesterdayCustomLines: string[]
+  todayKeys: string[]
+  todayCustomLines: string[]
+  blockerText: string
+  updatedAt?: string
+}
+
+export type YesterdayReportSource = 'jira_done' | 'git_commit' | 'worklog'
+
+export type YesterdayReportItem = {
+  issueKey: string
+  summary: string
+  statusName: string
+  statusCategory: string
+  issueType: string
+  priority: string | null
+  jiraUrl: string
+  sources: YesterdayReportSource[]
+  commitCount: number
+  commits: Array<{ repo: string; hash: string; subject: string }>
+  worklogSeconds: number
+  defaultIncluded: boolean
+}
+
+export type TriageReportItem = {
+  issueKey: string
+  summary: string
+  statusName: string
+  statusCategory: string
+  issueType: string
+  priority: string | null
+  parentKey: string | null
+  parentSummary: string | null
+  originalEstimateSeconds: number
+  remainingEstimateSeconds: number
+  inActiveSprint: boolean
+  jiraUrl: string
+  defaultSelectedForToday: boolean
+}
+
+export type MorningReportResponse = {
+  reportDate: string
+  previousDate: string
+  config: DailyReportConfig
+  yesterdayItems: YesterdayReportItem[]
+  yesterdayNotes: DevNote[]
+  triage: {
+    inProgress: TriageReportItem[]
+    bugsAndReopen: TriageReportItem[]
+    todoSprint: TriageReportItem[]
+  }
+  waitingNotes: DevNote[]
+  savedDraft: DailyReportDraft | null
+  warnings: string[]
+}
+
+export type PickAndStartResult = {
+  ok: boolean
+  key: string
+  transitioned: boolean
+  transition: JiraTransition | null
+  availableTransitions: JiraTransition[]
+  issue: TriageReportItem | null
+  message: string
+}
+
+export type QaHandoffFlags = {
+  hasMigrations: boolean
+  hasConfigOrEnv: boolean
+  hasPermissionsOrAuth: boolean
+  hasUncommittedChanges: boolean
+}
+
+export type QaHandoffReport = {
+  taskKey: string
+  summary: string
+  scopes: Array<'BE' | 'FE' | 'Other'>
+  totalFiles: number
+  totalAdded: number
+  totalDeleted: number
+  flags: QaHandoffFlags
+  impactedAreas: string[]
+  commitBullets: string[]
+  suggestedChecklist: string[]
+  repos: Array<{
+    repoId: string
+    repoName: string
+    scope: 'BE' | 'FE' | 'Other'
+    branch: string | null
+    via: 'branch' | 'grep' | 'none'
+    fileCount: number
+    added: number
+    deleted: number
+    commitCount: number
+    dirtyCount: number
+    error: string | null
+  }>
+  apiEvidence?: QaApiTestEvidence | null
+  renderedComment: string
+}
+
+export type DirectHandoffResult = {
+  ok: boolean
+  comment: { ok: boolean; error?: string } | null
+  transition: { ok: boolean; error?: string } | null
+  warnings: string[]
+}
+
+export type ShutdownRunningTimer = {
+  kind: 'task' | 'note'
+  id: string
+  label: string
+}
+
+export type ShutdownRepoStatus = HealthRepo & {
+  lastConflict?: RepoConflictCheckResult | null
+}
+
+export type ShutdownStatus = {
+  date: string
+  nextWorkDay: string
+  allClear: boolean
+  repos: ShutdownRepoStatus[]
+  dirtyRepoCount: number
+  unpushedRepoCount: number
+  logwork: {
+    ok: boolean
+    loggedSeconds: number
+    targetSeconds: number
+    missingSeconds: number
+    complete: boolean
+    error: string | null
+  }
+  runningTimers: ShutdownRunningTimer[]
+  existingCheckpoint: {
+    id: string
+    title: string
+    body: string
+    targetDate: string
+    linkedIssueKey: string | null
+  } | null
+}
+
+export type ShutdownCompleteResult = {
+  ok: boolean
+  date: string
+  nextWorkDay: string
+  stoppedCount: number
+  checkpointNote: DevNote | null
+}
+
+export type WipRepoState = {
+  repoId: string
+  repoName: string
+  path: string
+  branch: string
+  hadDirtyChanges: boolean
+  stashRef: string | null
+  stashMessage: string | null
+  dirtyFilesCount: number
+  includedUntracked: boolean
+}
+
+export type WipSnapshot = {
+  id: string
+  taskKey: string | null
+  label: string
+  checkpoint: string
+  createdAt: string
+  status: 'saved' | 'restored'
+  restoredAt: string | null
+  pausedTaskTimerKey: string | null
+  pausedNoteTimerId: string | null
+  repos: WipRepoState[]
+}
+
+export type WipSnapshotListResponse = {
+  snapshots: WipSnapshot[]
+  liveRepos: HealthRepo[]
+  runningTaskTimer: TimerView | null
+  runningNoteTimer: DevNote | null
+}
+
+export type WipRestoreRepoResult = {
+  repoId: string
+  repoName: string
+  branch: string
+  checkedOut: boolean
+  stashRestored: boolean
+  stashDropped: boolean
+  warning: string | null
+  error: string | null
+}
+
+export type WipRestoreResult = {
+  ok: boolean
+  snapshot: WipSnapshot
+  repoResults: WipRestoreRepoResult[]
+  timerResumed: string | null
+  noteTimerResumed: string | null
+  warnings: string[]
+}
+
+export type ConflictStatus =
+  | 'clean'
+  | 'auto_mergeable'
+  | 'dirty_risk'
+  | 'push_diverged'
+  | 'conflict'
+
+export type RecentFileCommit = {
+  hash: string
+  author: string
+  relativeTime: string
+  subject: string
+}
+
+export type ConflictFileDetail = {
+  path: string
+  conflictType: string
+  detail: string | null
+  source: 'target' | 'upstream' | 'dirty_overlap'
+  recentAuthors: RecentFileCommit[]
+}
+
+export type SuggestedGitCommand = {
+  label: string
+  command: string
+  note: string
+}
+
+export type RepoBranchScopeInfo = {
+  commitsToTarget: number
+  filesToTargetCount: number
+  filesToTarget: string[]
+  stagingAheadOfDevelop: number
+  leakWarning: string | null
+}
+
+export type RepoConflictCheckResult = {
+  repoId: string
+  repoName: string
+  exists: boolean
+  currentBranch: string | null
+  targetBranch: string
+  upstreamBranch: string | null
+  hasUpstream: boolean
+  isDirty: boolean
+  dirtyFileCount: number
+  behindTarget: number
+  aheadTarget: number
+  behindUpstream: number
+  aheadUpstream: number
+  status: ConflictStatus
+  conflictFiles: ConflictFileDetail[]
+  upstreamConflictFiles: ConflictFileDetail[]
+  dirtyOverlapFiles: ConflictFileDetail[]
+  branchScope?: RepoBranchScopeInfo | null
+  suggestedCommands: SuggestedGitCommand[]
+  fetchWarning: string | null
+  error: string | null
+  checkedAt: string
+}
+
+export type ConflictCheckSummary = {
+  clean: number
+  autoMergeable: number
+  dirtyRisk: number
+  pushDiverged: number
+  conflict: number
+}
+
+export type ConflictCheckResponse = {
+  checkedAt: string
+  targetBranch: string
+  summary: ConflictCheckSummary
+  repos: RepoConflictCheckResult[]
+}
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+export type KeyValueEntry = {
+  key: string
+  value: string
+  enabled: boolean
+}
+
+export type ApiTestLastRun = {
+  executedAt: string
+  environmentId: string
+  environmentName: string
+  method: HttpMethod
+  resolvedUrl: string
+  status: number
+  statusText: string
+  ok: boolean
+  durationMs: number
+  responseHeaders: Record<string, string>
+  responseBody: string
+  truncated?: boolean
+  error?: string | null
+  requestBodyPreview?: string
+}
+
+export type ApiTestCase = {
+  id: string
+  name: string
+  method: HttpMethod
+  url: string
+  headers: KeyValueEntry[]
+  queryParams: KeyValueEntry[]
+  body: string
+  description?: string
+  source: 'swagger' | 'curl' | 'postman' | 'manual'
+  swaggerOperationId?: string
+  matchedFromFile?: string
+  lastRun?: ApiTestLastRun | null
+}
+
+export type ApiEnvironment = {
+  id: string
+  name: string
+  kind: 'local' | 'staging' | 'custom'
+  baseUrl: string
+  swaggerUrl: string
+  loginUrl: string
+  loginMethod: 'POST' | 'GET'
+  loginContentType: 'application/json' | 'application/x-www-form-urlencoded'
+  loginBodyTemplate: string
+  tokenPath: string
+  accessToken: string
+  variables: KeyValueEntry[]
+}
+
+export type TaskApiSuite = {
+  taskKey: string
+  updatedAt: string
+  postmanUrl: string
+  exportedCollectionPath: string | null
+  cases: ApiTestCase[]
+}
+
+export type SwaggerDiscoveryResponse = {
+  discovery: {
+    totalOperations: number
+    matchedCount: number
+    hints: string[]
+    cases: ApiTestCase[]
+  }
+  suite: TaskApiSuite
+  swaggerUrl: string
+  changedFileCount: number
+}
+
+export type QaApiTestEvidence = {
+  postmanUrl: string | null
+  exportedCollectionPath: string | null
+  includeSnippets?: boolean
+  cases: Array<{
+    name: string
+    method: HttpMethod
+    url: string
+    lastRun: ApiTestLastRun
+  }>
+}
+
+export type AuditRange = '7d' | 'sprint' | '30d'
+export type CheckState = 'pass' | 'warn' | 'fail' | 'na'
+
+export type CheckResult = {
+  state: CheckState
+  label: string
+  detail: string
+}
+
+export type TaskAuditChecks = {
+  staging: CheckResult
+  logwork: CheckResult
+  qa: CheckResult
+  apiTest: CheckResult
+}
+
+export type TaskAuditSummary = {
+  key: string
+  summary: string
+  statusName: string
+  statusCategory: 'todo' | 'inprogress' | 'done' | 'unknown'
+  issueType: string
+  updated: string | null
+  url: string
+  parentKey: string | null
+  parentSummary: string | null
+  assigneeDisplayName: string | null
+  timeSpentSeconds: number
+  originalEstimateSeconds: number | null
+  estimateLabel: string | null
+  checks: TaskAuditChecks
+}
+
+export type AuditBranchView = {
+  name: string
+  isCurrent: boolean
+  isDefaultBranch: boolean
+  isMergedToStaging: boolean
+  aheadOfStaging: number
+  canDeleteBranch: boolean
+  deleteBlockedReason: string | null
+}
+
+export type AuditRepoDetail = {
+  repoId: string
+  repoName: string
+  scope: 'BE' | 'FE' | 'Other'
+  exists: boolean
+  targetBranch: string
+  stagingCommits: TaskCommit[]
+  unmergedLocalCommits: TaskCommit[]
+  localBranches: AuditBranchView[]
+  files: Array<{ path: string; added: number; deleted: number; binary: boolean }>
+  fetchWarning: string | null
+  error: string | null
+}
+
+export type TaskAuditDetail = TaskAuditSummary & {
+  checkedAt: string
+  fetched: boolean
+  targetBranch: string
+  isDoneOnJira: boolean
+  hasMergedBranchInStaging: boolean
+  repos: AuditRepoDetail[]
+  taskPack: {
+    folderKey: string
+    dirPath: string
+    specPath: string | null
+    kickoffPath: string | null
+    collectionPath: string | null
+  }
+  links: {
+    jiraUrl: string
+    confluenceUrls: Array<{ url: string; title?: string }>
+    figmaUrls: string[]
+    postmanUrl: string | null
+  }
+  apiTestSummary: {
+    totalCases: number
+    passedCases: number
+    failedCases: number
+    unrunCases: number
+    hasCases: boolean
+  }
+}

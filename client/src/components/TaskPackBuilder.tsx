@@ -1,0 +1,1230 @@
+import {
+  Box,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Database,
+  ExternalLink,
+  FileText,
+  GitFork,
+  ImagePlus,
+  Loader2,
+  Maximize2,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+  ZoomIn,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
+import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
+import { StatusBadge } from './StatusBadge'
+
+type Doc = { url: string; title: string; markdown: string; selected: boolean; error: string | null }
+
+type RepoForm = {
+  id: string
+  name: string
+  path: string
+  selected: boolean
+  branchType: BranchType
+  branchName: string
+  commitPrefix: string
+  allowDirty: boolean
+}
+
+type PastedImageItem = {
+  localId: string
+  filename: string
+  caption: string
+  dataUrl: string
+  sizeBytes: number
+}
+
+type SelectableJiraAttachment = TaskAttachment & {
+  selected: boolean
+  fromParent?: boolean
+}
+
+type LightboxItem = {
+  id: string
+  title: string
+  subtitle: string
+  src: string
+}
+
+type Props = {
+  context: TaskContext
+  loading: boolean
+  healthRepos: HealthRepo[]
+  tasksRoot: string
+  suggestedBranchType?: BranchType | null
+  exportToken: number
+  consumeExport: (token: number) => boolean
+  onExportSettled: () => void
+  onNotify: (message: string, tone: 'ok' | 'err') => void
+  onGitResult: (payload: { specPath: string | null; kickoffPath: string | null; kickoff: string; results: BranchResult[] }) => void
+  onCopy: (text: string) => void
+}
+
+const BRANCH_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
+
+function branchTypeOf(name: string, fallback: BranchType): BranchType {
+  const match = name.match(/^(feature|bugfix|hotfix)\//)
+  return (match?.[1] as BranchType | undefined) ?? fallback
+}
+
+function withBranchType(name: string, type: BranchType): string {
+  if (/^(feature|bugfix|hotfix)\//.test(name)) return name.replace(/^(feature|bugfix|hotfix)\//, `${type}/`)
+  return `${type}/${name}`
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function extFromMime(mimeType: string): string {
+  const clean = mimeType.toLowerCase()
+  if (clean.includes('jpeg') || clean.includes('jpg')) return 'jpg'
+  if (clean.includes('webp')) return 'webp'
+  if (clean.includes('gif')) return 'gif'
+  if (clean.includes('bmp')) return 'bmp'
+  if (clean.includes('svg')) return 'svg'
+  return 'png'
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('Không đọc được dữ liệu ảnh'))
+    }
+    reader.onerror = () => reject(new Error('Lỗi đọc file hình ảnh'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function buildInitialAttachments(context: TaskContext): SelectableJiraAttachment[] {
+  const seen = new Set<string>()
+  const list: SelectableJiraAttachment[] = []
+  for (const att of context.issue.attachments ?? []) {
+    if (seen.has(att.id)) continue
+    seen.add(att.id)
+    list.push({ ...att, selected: true, fromParent: false })
+  }
+  for (const att of context.parent?.attachments ?? []) {
+    if (seen.has(att.id)) continue
+    seen.add(att.id)
+    list.push({ ...att, selected: true, fromParent: true })
+  }
+  return list
+}
+
+/** Lightweight readable preview for Jira Description markdown with clickable inline images & links. */
+function DescriptionReadableView({
+  markdown,
+  onZoomImage,
+}: {
+  markdown: string
+  onZoomImage: (src: string, alt: string) => void
+}) {
+  const trimmed = markdown.trim()
+  if (!trimmed) {
+    return (
+      <p className="text-[12.5px] italic text-[#71717A]">
+        Issue này chưa có mô tả trên Jira — bấm “Chỉnh sửa” để bổ sung hoặc dán hình ảnh ở mục Ghi chú bổ sung bên dưới.
+      </p>
+    )
+  }
+
+  const blocks = trimmed.split(/\n{2,}/)
+  return (
+    <div className="space-y-2.5 text-[13px] leading-relaxed text-[#111111]">
+      {blocks.map((block, idx) => {
+        const clean = block.trim()
+        if (!clean) return null
+
+        if (clean.startsWith('```') && clean.endsWith('```')) {
+          const inner = clean.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '')
+          return (
+            <pre
+              key={idx}
+              className="overflow-x-auto rounded-[8px] border border-[#EBEBEB] bg-[#FAFAFA] p-2.5 font-mono text-[11.5px] leading-5 text-[#27272A]"
+            >
+              {inner}
+            </pre>
+          )
+        }
+
+        const headingMatch = /^(#{1,4})\s+(.+)$/.exec(clean)
+        if (headingMatch && !clean.includes('\n')) {
+          return (
+            <h3 key={idx} className="pt-1 text-[13.5px] font-semibold text-[#111111]">
+              {headingMatch[2]}
+            </h3>
+          )
+        }
+
+        // Check for standalone markdown image `![alt](url)`
+        const imgMatches = [...clean.matchAll(/!\[([^\]]*)\]\(([^)\s]+)\)/g)]
+        if (imgMatches.length > 0) {
+          const textWithoutImgs = clean.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '').trim()
+          return (
+            <div key={idx} className="space-y-2">
+              {textWithoutImgs ? <p className="whitespace-pre-wrap break-words text-[#27272A]">{textWithoutImgs}</p> : null}
+              <div className="flex flex-wrap gap-2">
+                {imgMatches.map((m, mIdx) => {
+                  const alt = m[1] || 'Jira image'
+                  const src = m[2] || ''
+                  return (
+                    <button
+                      key={`${src}-${mIdx}`}
+                      type="button"
+                      onClick={() => onZoomImage(src, alt)}
+                      className="group relative overflow-hidden rounded-[10px] border border-[#EBEBEB] bg-[#FAFAFA]"
+                      title="Bấm để phóng to kiểm tra ảnh"
+                    >
+                      <img src={src} alt={alt} className="max-h-44 max-w-[260px] object-contain" loading="lazy" />
+                      <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[10.5px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+                        <Maximize2 size={10} />
+                        Phóng to
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        }
+
+        return (
+          <p key={idx} className="whitespace-pre-wrap break-words text-[#27272A]">
+            {clean}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
+export function TaskPackBuilder({
+  context,
+  loading,
+  healthRepos,
+  tasksRoot,
+  suggestedBranchType = null,
+  exportToken,
+  consumeExport,
+  onExportSettled,
+  onNotify,
+  onGitResult,
+  onCopy,
+}: Props) {
+  const [descriptionDraft, setDescriptionDraft] = useState(context.issue.descriptionMarkdown || '')
+  const [descMode, setDescMode] = useState<'view' | 'edit'>('view')
+  const [descCollapsed, setDescCollapsed] = useState(false)
+  const [parentDescOpen, setParentDescOpen] = useState(false)
+
+  const [jiraAttachments, setJiraAttachments] = useState<SelectableJiraAttachment[]>(() =>
+    buildInitialAttachments(context),
+  )
+  const [pastedImages, setPastedImages] = useState<PastedImageItem[]>([])
+  const [dragActive, setDragActive] = useState(false)
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const [lightboxActualSize, setLightboxActualSize] = useState(false)
+  const [adHocLightbox, setAdHocLightbox] = useState<LightboxItem | null>(null)
+
+  const [docs, setDocs] = useState<Doc[]>(() =>
+    context.confluencePages.map((page) => ({
+      url: page.url,
+      title: page.title || page.url,
+      markdown: page.markdown || '',
+      selected: !page.error && Boolean(page.markdown),
+      error: page.error,
+    })),
+  )
+  const [figmaUrls, setFigmaUrls] = useState<string[]>(context.figmaUrls)
+  const [figmaDraft, setFigmaDraft] = useState('')
+  const [confluenceDraft, setConfluenceDraft] = useState('')
+  const [notes, setNotes] = useState('')
+  const [folderKey, setFolderKey] = useState(context.folderKey)
+  const [repos, setRepos] = useState<RepoForm[]>(() =>
+    context.suggestedRepos.map((repo) => {
+      const nextType = suggestedBranchType ?? branchTypeOf(repo.branchName, context.branchType)
+      return {
+        id: repo.id,
+        name: repo.name,
+        path: repo.path,
+        selected: repo.selected,
+        branchType: nextType,
+        branchName: suggestedBranchType ? withBranchType(repo.branchName, suggestedBranchType) : repo.branchName,
+        commitPrefix: repo.commitPrefix,
+        allowDirty: false,
+      }
+    }),
+  )
+  const [tab, setTab] = useState<'spec' | 'kickoff'>('spec')
+  const [specDraft, setSpecDraft] = useState('')
+  const [kickoffDraft, setKickoffDraft] = useState('')
+  const [previewing, setPreviewing] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const [previewNonce, setPreviewNonce] = useState(0)
+  const [busy, setBusy] = useState<'pack' | 'both' | 'page' | null>(null)
+
+  const specTouched = useRef(false)
+  const pasteSeqRef = useRef(0)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const exportPackRef = useRef<(withGit: boolean) => void>(() => {})
+
+  useEffect(() => {
+    if (!suggestedBranchType) return
+    setRepos((current) =>
+      current.map((repo) => ({
+        ...repo,
+        branchType: suggestedBranchType,
+        branchName: withBranchType(repo.branchName, suggestedBranchType),
+      })),
+    )
+  }, [suggestedBranchType])
+
+  const ingestImageFiles = useCallback(
+    async (files: File[], sourceLabel: string) => {
+      const validFiles = files.filter((file) => file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name))
+      if (validFiles.length === 0) return
+
+      const added: PastedImageItem[] = []
+      for (const file of validFiles) {
+        if (file.size > 15 * 1024 * 1024) {
+          onNotify(`Ảnh "${file.name}" vượt quá 15MB`, 'err')
+          continue
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file)
+          pasteSeqRef.current += 1
+          const seq = String(pasteSeqRef.current).padStart(2, '0')
+          const ext = extFromMime(file.type || file.name)
+          const rawBase = file.name && !/^image\./i.test(file.name) ? file.name : `paste-${seq}.${ext}`
+          added.push({
+            localId: `img-${Date.now()}-${pasteSeqRef.current}`,
+            filename: rawBase,
+            caption: '',
+            dataUrl,
+            sizeBytes: file.size,
+          })
+        } catch (err) {
+          onNotify(errorText(err), 'err')
+        }
+      }
+
+      if (added.length > 0) {
+        setPastedImages((prev) => [...prev, ...added])
+        onNotify(
+          `Đã thêm ${added.length} ảnh (${sourceLabel}) — bấm vào ảnh để phóng to kiểm tra`,
+          'ok',
+        )
+      }
+    },
+    [onNotify],
+  )
+
+  function handleClipboardPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(event.clipboardData?.items ?? [])
+    const imageFiles: File[] = []
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile()
+        if (file) imageFiles.push(file)
+      }
+    }
+    const plainText = event.clipboardData?.getData('text/plain') ?? ''
+    if (imageFiles.length > 0 && !plainText.trim()) {
+      event.preventDefault()
+      void ingestImageFiles(imageFiles, 'Ctrl+V')
+    }
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setDragActive(false)
+    const files = Array.from(event.dataTransfer?.files ?? [])
+    if (files.length > 0) {
+      void ingestImageFiles(files, 'kéo thả')
+    }
+  }
+
+  const galleryItems = useMemo<LightboxItem[]>(() => {
+    const items: LightboxItem[] = []
+    for (const att of jiraAttachments) {
+      items.push({
+        id: `jira-${att.id}`,
+        title: att.filename,
+        subtitle: `${att.fromParent ? `Đính kèm Parent ${context.parent?.key ?? ''}` : `Đính kèm Jira ${context.issue.key}`} · ${formatBytes(att.size)}`.trim(),
+        src: att.contentUrl,
+      })
+    }
+    for (const img of pastedImages) {
+      items.push({
+        id: img.localId,
+        title: img.caption.trim() || img.filename,
+        subtitle: `Ảnh dán bổ sung (Ctrl+V) · ${formatBytes(img.sizeBytes)}`.trim(),
+        src: img.dataUrl,
+      })
+    }
+    return items
+  }, [context.issue.key, context.parent?.key, jiraAttachments, pastedImages])
+
+  function openLightboxById(targetId: string) {
+    setAdHocLightbox(null)
+    setLightboxActualSize(false)
+    const idx = galleryItems.findIndex((item) => item.id === targetId)
+    if (idx >= 0) setLightboxIndex(idx)
+  }
+
+  function openAdHocZoom(src: string, alt: string) {
+    const existingIdx = galleryItems.findIndex((item) => item.src === src)
+    setLightboxActualSize(false)
+    if (existingIdx >= 0) {
+      setAdHocLightbox(null)
+      setLightboxIndex(existingIdx)
+      return
+    }
+    setLightboxIndex(null)
+    setAdHocLightbox({ id: 'inline', title: alt, subtitle: 'Ảnh trong mô tả Jira', src })
+  }
+
+  useEffect(() => {
+    if (lightboxIndex === null && !adHocLightbox) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setLightboxIndex(null)
+        setAdHocLightbox(null)
+        return
+      }
+      if (lightboxIndex !== null && galleryItems.length > 1) {
+        if (event.key === 'ArrowRight') {
+          setLightboxIndex((cur) => (cur == null ? null : (cur + 1) % galleryItems.length))
+        } else if (event.key === 'ArrowLeft') {
+          setLightboxIndex((cur) => (cur == null ? null : (cur - 1 + galleryItems.length) % galleryItems.length))
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [adHocLightbox, galleryItems.length, lightboxIndex])
+
+  // Dry-run payload omits heavy base64 dataUrl strings to keep typing preview instant.
+  const previewPayload = useMemo<GenerateBody>(
+    () => ({
+      issue: {
+        key: context.issue.key,
+        summary: context.issue.summary,
+        url: context.issue.url,
+        issueType: context.issue.issueType,
+        status: context.issue.status,
+        estimate: context.issue.estimate,
+        descriptionMarkdown: descriptionDraft,
+      },
+      parent: context.parent
+        ? {
+            key: context.parent.key,
+            summary: context.parent.summary,
+            url: context.parent.url,
+            issueType: context.parent.issueType,
+            status: context.parent.status,
+            estimate: context.parent.estimate,
+            descriptionMarkdown: context.parent.descriptionMarkdown,
+          }
+        : null,
+      folderKey: folderKey.trim(),
+      confluenceDocs: docs.map((doc) => ({
+        url: doc.url,
+        title: doc.title,
+        markdown: doc.markdown,
+        selected: doc.selected,
+      })),
+      figmaUrls,
+      selectedRepos: repos
+        .filter((repo) => repo.selected)
+        .map((repo) => ({ repoId: repo.id, branchName: repo.branchName.trim(), commitPrefix: repo.commitPrefix.trim() })),
+      extraNotes: notes,
+      pastedImages: pastedImages.map((img) => ({
+        filename: img.filename,
+        caption: img.caption || undefined,
+      })),
+      jiraAttachments: jiraAttachments.map((att) => ({
+        id: att.id,
+        filename: att.filename,
+        selected: att.selected,
+      })),
+    }),
+    [context, descriptionDraft, docs, figmaUrls, folderKey, jiraAttachments, notes, pastedImages, repos],
+  )
+
+  useEffect(() => {
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(previewPayload.folderKey)) {
+      setPreviewError('folderKey cần dạng ERP-8173')
+      return
+    }
+    let cancelled = false
+    const handle = window.setTimeout(() => {
+      void (async () => {
+        setPreviewing(true)
+        try {
+          const pack = await generateTaskPack({ ...previewPayload, dryRun: true })
+          if (cancelled) return
+          if (!specTouched.current) setSpecDraft(pack.specMarkdown)
+          setKickoffDraft(pack.kickoffMarkdown)
+          setPreviewError(null)
+        } catch (error) {
+          if (!cancelled) setPreviewError(errorText(error))
+        } finally {
+          if (!cancelled) setPreviewing(false)
+        }
+      })()
+    }, 350)
+    return () => {
+      cancelled = true
+      window.clearTimeout(handle)
+    }
+  }, [previewPayload, previewNonce])
+
+  async function loadConfluence() {
+    const url = confluenceDraft.trim()
+    if (!url) return
+    setBusy('page')
+    try {
+      const page = await previewConfluence(url)
+      setDocs((current) => {
+        const next = current.filter((doc) => doc.url !== page.url && doc.url !== url)
+        return [...next, { url: page.url, title: page.title, markdown: page.markdown, selected: true, error: null }]
+      })
+      setConfluenceDraft('')
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function addFigma() {
+    const url = figmaDraft.trim()
+    if (!url) return
+    if (!/figma\.com\/(design|file)\//i.test(url)) {
+      onNotify('Link Figma cần dạng figma.com/design hoặc figma.com/file', 'err')
+      return
+    }
+    setFigmaUrls((current) => (current.includes(url) ? current : [...current, url]))
+    setFigmaDraft('')
+  }
+
+  useEffect(() => {
+    if (exportToken <= 0) return
+    if (!consumeExport(exportToken)) return
+    exportPackRef.current(false)
+  }, [exportToken, consumeExport])
+
+  async function exportPack(withGit: boolean) {
+    setBusy(withGit ? 'both' : 'pack')
+    try {
+      const exportPayload: GenerateBody = {
+        ...previewPayload,
+        pastedImages: pastedImages.map((img) => ({
+          filename: img.filename,
+          caption: img.caption || undefined,
+          dataBase64: img.dataUrl,
+        })),
+        dryRun: false,
+        specMarkdown: specTouched.current ? specDraft : undefined,
+      }
+      const pack = await generateTaskPack(exportPayload)
+      setKickoffDraft(pack.kickoffMarkdown)
+      if (!specTouched.current) setSpecDraft(pack.specMarkdown)
+      const assetCount = pack.savedAssets?.length ?? 0
+      if (pack.warnings && pack.warnings.length > 0) {
+        onNotify(pack.warnings.join(' · '), 'err')
+      }
+      if (!withGit) {
+        onNotify(
+          assetCount > 0
+            ? `Đã ghi ${pack.specPath} (kèm ${assetCount} ảnh vào assets/)`
+            : `Đã ghi ${pack.specPath}`,
+          'ok',
+        )
+        return
+      }
+      const selected = repos.filter((repo) => repo.selected)
+      if (selected.length === 0) {
+        onGitResult({ specPath: pack.specPath, kickoffPath: pack.kickoffPath, kickoff: pack.kickoffMarkdown, results: [] })
+        return
+      }
+      const git = await createBranches(
+        selected.map((repo) => ({
+          repoId: repo.id,
+          branchName: repo.branchName.trim(),
+          allowDirty: repo.allowDirty,
+        })),
+      )
+      onGitResult({
+        specPath: pack.specPath,
+        kickoffPath: pack.kickoffPath,
+        kickoff: pack.kickoffMarkdown,
+        results: git.results,
+      })
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setBusy(null)
+      if (!withGit) onExportSettled()
+    }
+  }
+
+  exportPackRef.current = (withGit: boolean) => {
+    void exportPack(withGit)
+  }
+
+  const descriptionModified = descriptionDraft !== (context.issue.descriptionMarkdown || '')
+  const selectedJiraAttCount = jiraAttachments.filter((att) => att.selected).length
+  const activeLightbox = adHocLightbox ?? (lightboxIndex != null ? galleryItems[lightboxIndex] ?? null : null)
+
+  return (
+    <section className="pane">
+      <div className="pane-body space-y-4 p-4">
+        {/* Issue Header */}
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="flex items-center gap-2 text-[15px] font-semibold leading-snug" title={context.issue.summary}>
+              <span className="min-w-0">{context.issue.summary}</span>
+              {loading ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--faint)]" /> : null}
+            </h1>
+            <div className="meta mt-1">{context.issue.issueType}</div>
+            {context.parent ? (
+              <div className="meta mt-1 truncate" title={`${context.parent.key} — ${context.parent.summary}`}>
+                Parent / Epic {context.parent.key} — {context.parent.summary}
+              </div>
+            ) : null}
+          </div>
+          <a href={context.issue.url} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
+            Mở Jira <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+
+        {context.warnings.length > 0 ? (
+          <ul className="callout list-disc flex-col pl-8">
+            {context.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        ) : null}
+
+        {/* Section 1: Jira Description + Jira Attached Screenshots */}
+        <section className="panel space-y-3 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setDescCollapsed((cur) => !cur)}
+              className="inline-flex items-center gap-2 text-left"
+            >
+              {descCollapsed ? (
+                <ChevronRight size={15} strokeWidth={1.5} className="text-[#52525B]" />
+              ) : (
+                <ChevronDown size={15} strokeWidth={1.5} className="text-[#52525B]" />
+              )}
+              <FileText size={16} strokeWidth={1.5} className="text-[#52525B]" />
+              <h2 className="section-title">Description (Mô tả Jira)</h2>
+              {jiraAttachments.length > 0 ? (
+                <StatusBadge tier="neutral" tone="info" dot={false}>
+                  {jiraAttachments.length} ảnh Jira
+                </StatusBadge>
+              ) : null}
+              {descriptionModified ? (
+                <StatusBadge tone="warning">Đã chỉnh sửa</StatusBadge>
+              ) : null}
+            </button>
+
+            {!descCollapsed ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {descriptionModified ? (
+                  <button
+                    type="button"
+                    onClick={() => setDescriptionDraft(context.issue.descriptionMarkdown || '')}
+                    className="btn btn-xs btn-ghost"
+                    title="Khôi phục nội dung gốc từ Jira"
+                  >
+                    <RotateCcw size={12} strokeWidth={1.5} />
+                    <span>Khôi phục gốc</span>
+                  </button>
+                ) : null}
+                <div className="seg-pill">
+                  <button type="button" aria-pressed={descMode === 'view'} onClick={() => setDescMode('view')}>
+                    Xem
+                  </button>
+                  <button type="button" aria-pressed={descMode === 'edit'} onClick={() => setDescMode('edit')}>
+                    Chỉnh sửa
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {!descCollapsed ? (
+            <>
+              {descMode === 'view' ? (
+                <div className="max-h-72 overflow-y-auto rounded-[10px] border border-[#EBEBEB] bg-white p-3">
+                  <DescriptionReadableView markdown={descriptionDraft} onZoomImage={openAdHocZoom} />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <textarea
+                    value={descriptionDraft}
+                    onChange={(event) => setDescriptionDraft(event.target.value)}
+                    onPaste={handleClipboardPaste}
+                    rows={6}
+                    placeholder="Nội dung Description từ Jira (hỗ trợ Ctrl+V dán ảnh trực tiếp)..."
+                    className="field font-mono text-[12px] leading-5"
+                  />
+                  <p className="text-[11px] text-[#71717A]">
+                    Mẹo: Bấm <kbd className="rounded border border-[#E4E4E7] bg-white px-1 font-mono">Ctrl+V</kbd> để dán nhanh ảnh chụp màn hình vào gói công việc.
+                  </p>
+                </div>
+              )}
+
+              {/* Jira Image Attachments Grid */}
+              {jiraAttachments.length > 0 ? (
+                <div className="space-y-2 border-t border-[#E5E5E5] pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="font-medium text-[#3F3F46]">
+                      Hình ảnh đính kèm trên Jira ({selectedJiraAttCount}/{jiraAttachments.length} đưa vào Task Pack)
+                    </span>
+                    <span className="text-[11px] text-[#71717A]">Bấm vào ảnh để phóng to kiểm tra</span>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {jiraAttachments.map((att) => (
+                      <div
+                        key={att.id}
+                        className="flex items-center gap-2.5 rounded-[10px] border border-[#EBEBEB] bg-white p-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openLightboxById(`jira-${att.id}`)}
+                          className="group relative h-14 w-20 shrink-0 overflow-hidden rounded-md border border-[#F4F4F5] bg-[#FAFAFA]"
+                          title={`Phóng to ${att.filename}`}
+                        >
+                          <img
+                            src={att.thumbnailUrl}
+                            alt={att.filename}
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                          />
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                            <ZoomIn size={15} strokeWidth={1.75} />
+                          </span>
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[12px] font-medium text-[#111111]" title={att.filename}>
+                            {att.filename}
+                          </p>
+                          <p className="mt-0.5 text-[11px] tabular-nums text-[#71717A]">
+                            {att.fromParent ? `Parent · ` : ''}
+                            {formatBytes(att.size)}
+                          </p>
+                          <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#52525B]">
+                            <input
+                              type="checkbox"
+                              checked={att.selected}
+                              onChange={(event) =>
+                                setJiraAttachments((prev) =>
+                                  prev.map((item) =>
+                                    item.id === att.id ? { ...item, selected: event.target.checked } : item,
+                                  ),
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-[#18181B]"
+                            />
+                            <span>Lưu vào assets/</span>
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Collapsible Parent / Epic Description */}
+              {context.parent?.descriptionMarkdown?.trim() ? (
+                <div className="border-t border-[#E5E5E5] pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setParentDescOpen((cur) => !cur)}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#52525B] hover:text-[#111111]"
+                  >
+                    {parentDescOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>Mô tả Parent / Epic ({context.parent.key})</span>
+                  </button>
+                  {parentDescOpen ? (
+                    <div className="mt-2 max-h-56 overflow-y-auto rounded-[10px] border border-[#EBEBEB] bg-white p-3">
+                      <DescriptionReadableView
+                        markdown={context.parent.descriptionMarkdown}
+                        onZoomImage={openAdHocZoom}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </section>
+
+        {/* Section 2: Confluence, Figma & Ghi chú bổ sung + Ctrl+V Paste Image */}
+        <section className="panel space-y-3 p-3.5">
+          <h2 className="section-title">Tài liệu, thiết kế &amp; Ghi chú bổ sung</h2>
+          {docs.length === 0 ? <p className="meta">Chưa có trang Confluence.</p> : null}
+          <ul className="space-y-2">
+            {docs.map((doc) => (
+              <li key={doc.url} className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={doc.selected}
+                  onChange={(event) =>
+                    setDocs((current) => current.map((item) => (item.url === doc.url ? { ...item, selected: event.target.checked } : item)))
+                  }
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium" title={doc.title}>{doc.title}</div>
+                  <div className="meta truncate" title={doc.url}>{doc.url}</div>
+                  {doc.error ? <div className="text-[11px] text-bad">{doc.error}</div> : null}
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-sm"
+                  onClick={() => setDocs((current) => current.filter((item) => item.url !== doc.url))}
+                  title="Xóa"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="flex gap-2">
+            <input
+              value={confluenceDraft}
+              onChange={(event) => setConfluenceDraft(event.target.value)}
+              placeholder="Dán URL Confluence"
+              className="field min-w-0 flex-1"
+            />
+            <button
+              type="button"
+              onClick={() => void loadConfluence()}
+              disabled={busy === 'page'}
+              className="btn"
+            >
+              {busy === 'page' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              Tải trang
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <div className="label">Figma</div>
+            {figmaUrls.map((url) => (
+              <div key={url} className="flex items-center gap-2 text-xs">
+                <span className="min-w-0 flex-1 truncate font-mono" title={url}>{url}</span>
+                <button type="button" className="icon-btn icon-btn-sm" onClick={() => setFigmaUrls((current) => current.filter((item) => item !== url))} title="Xóa">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+            <div className="flex gap-2">
+              <input
+                value={figmaDraft}
+                onChange={(event) => setFigmaDraft(event.target.value)}
+                placeholder="https://www.figma.com/design/..."
+                className="field min-w-0 flex-1"
+              />
+              <button type="button" onClick={addFigma} className="btn">
+                Thêm
+              </button>
+            </div>
+          </div>
+
+          {/* Ghi chú bổ sung + Ctrl+V Image Paste */}
+          <div
+            onDragOver={(event) => {
+              event.preventDefault()
+              setDragActive(true)
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDrop}
+            className={`rounded-[12px] border p-3 transition-colors ${
+              dragActive ? 'border-[#18181B] bg-[#F0F7FF]' : 'border-[#EBEBEB] bg-white'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[12.5px] font-semibold text-[#111111]">Ghi chú bổ sung &amp; Hình ảnh</span>
+                <span className="rounded-full bg-[#F5F5F5] px-2 py-0.5 text-[11px] text-[#52525B]">
+                  Ctrl + V để dán ảnh · Kéo thả ảnh
+                </span>
+              </div>
+              <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? [])
+                    if (files.length > 0) void ingestImageFiles(files, 'chọn file')
+                    event.target.value = ''
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="btn btn-xs btn-soft"
+                >
+                  <ImagePlus size={13} strokeWidth={1.5} />
+                  <span>Chọn ảnh</span>
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+              onPaste={handleClipboardPaste}
+              rows={4}
+              placeholder="Nhập lưu ý nghiệp vụ, edge case, tài khoản test... hoặc bấm Ctrl+V dán trực tiếp ảnh chụp màn hình vào đây để kiểm tra và xuất kèm vào .ai/tasks/assets/"
+              className="field mt-2 font-normal"
+            />
+
+            {pastedImages.length > 0 ? (
+              <div className="mt-3 space-y-2 border-t border-[#F4F4F5] pt-2.5">
+                <div className="flex items-center justify-between text-[11.5px] text-[#52525B]">
+                  <span className="font-medium text-[#111111]">
+                    Ảnh đã dán ({pastedImages.length}) — sẽ tự lưu vào <code>.ai/tasks/{folderKey || context.folderKey}/assets/</code>
+                  </span>
+                  <span className="text-[11px] text-[#71717A]">Bấm vào ảnh để xem rõ</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {pastedImages.map((img) => (
+                    <div
+                      key={img.localId}
+                      className="flex items-start gap-2.5 rounded-[10px] border border-[#EBEBEB] bg-[#FAFAFA] p-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openLightboxById(img.localId)}
+                        className="group relative h-16 w-24 shrink-0 overflow-hidden rounded-md border border-[#E4E4E7] bg-white"
+                        title="Phóng to kiểm tra hình ảnh"
+                      >
+                        <img src={img.dataUrl} alt={img.caption || img.filename} className="h-full w-full object-cover" />
+                        <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                          <ZoomIn size={16} strokeWidth={1.75} />
+                        </span>
+                      </button>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <input
+                          value={img.caption}
+                          onChange={(event) =>
+                            setPastedImages((prev) =>
+                              prev.map((item) =>
+                                item.localId === img.localId ? { ...item, caption: event.target.value } : item,
+                              ),
+                            )
+                          }
+                          placeholder="Ghi chú ảnh (vd: Lỗi lệch số lượng)..."
+                          className="field !h-7 text-[12px]"
+                        />
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#71717A]">
+                          <span className="truncate font-mono">{img.filename}</span>
+                          <span className="shrink-0 tabular-nums">{formatBytes(img.sizeBytes)}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPastedImages((prev) => prev.filter((item) => item.localId !== img.localId))}
+                        aria-label="Xóa ảnh"
+                        title="Xóa ảnh này"
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717A] hover:bg-[#EAEAEA] hover:text-[#B91C1C]"
+                      >
+                        <Trash2 size={13} strokeWidth={1.5} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </section>
+
+        {/* Section 3: Cấu hình Task Pack & Git */}
+        <section className="panel space-y-3 p-3.5">
+          <h2 className="section-title flex items-center gap-2">
+            <Box size={18} strokeWidth={1.5} className="text-[#52525B]" />
+            Cấu hình Task Pack &amp; Git
+          </h2>
+          <label className="label">
+            <span className="inline-flex items-center gap-1">
+              <Database size={16} strokeWidth={1.5} className="text-[#52525B]" />
+              Thư mục .ai/tasks/
+            </span>
+            <div className="mt-1 flex items-center gap-2">
+              <span className="min-w-0 truncate font-mono text-[11px] text-[var(--faint)]" title={`${tasksRoot}/`}>{tasksRoot}/</span>
+              <input
+                value={folderKey}
+                onChange={(event) => setFolderKey(event.target.value.toUpperCase())}
+                className="field w-40 font-mono"
+              />
+            </div>
+          </label>
+          <p className="meta">Sub-task thuộc Epic thì folderKey là key Epic. Có thể sửa trước khi xuất.</p>
+          <ul className="space-y-3">
+            {repos.map((repo) => {
+              const live = healthRepos.find((item) => item.id === repo.id)
+              const dirty = live?.dirty ?? false
+              const valid = BRANCH_RE.test(repo.branchName.trim())
+              return (
+                <li key={repo.id} className="inset p-2">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input
+                      type="checkbox"
+                      checked={repo.selected}
+                      onChange={(event) =>
+                        setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, selected: event.target.checked } : item)))
+                      }
+                    />
+                    <GitFork size={16} strokeWidth={1.5} className="text-[#52525B]" />
+                    {repo.name}
+                  </label>
+                  <div className="meta mt-1 truncate font-mono" title={repo.path}>{repo.path}</div>
+                  <div className="meta mt-1">Nhánh hiện tại: {live?.branch || '—'}</div>
+                  {dirty ? (
+                    <label className="callout mt-2 items-start">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={repo.allowDirty}
+                        onChange={(event) =>
+                          setRepos((current) =>
+                            current.map((item) => (item.id === repo.id ? { ...item, allowDirty: event.target.checked } : item)),
+                          )
+                        }
+                      />
+                      <span>
+                        Working tree đang bẩn ({live?.dirtyFiles.length ?? 0} file). Xác nhận mới được checkout. Không stash, không discard.
+                      </span>
+                    </label>
+                  ) : null}
+                  <div className="mt-2 grid gap-2 md:grid-cols-[120px_1fr_140px]">
+                    <select
+                      value={repo.branchType}
+                      onChange={(event) => {
+                        const branchType = event.target.value as BranchType
+                        setRepos((current) =>
+                          current.map((item) =>
+                            item.id === repo.id
+                              ? { ...item, branchType, branchName: withBranchType(item.branchName, branchType) }
+                              : item,
+                          ),
+                        )
+                      }}
+                      className="field"
+                    >
+                      <option value="feature">feature</option>
+                      <option value="bugfix">bugfix</option>
+                      <option value="hotfix">hotfix</option>
+                    </select>
+                    <input
+                      value={repo.branchName}
+                      onChange={(event) =>
+                        setRepos((current) =>
+                          current.map((item) =>
+                            item.id === repo.id
+                              ? { ...item, branchName: event.target.value, branchType: branchTypeOf(event.target.value, item.branchType) }
+                              : item,
+                          ),
+                        )
+                      }
+                      className={`field font-mono text-xs ${repo.selected && !valid ? 'field-bad' : ''}`}
+                    />
+                    <input
+                      value={repo.commitPrefix}
+                      onChange={(event) =>
+                        setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, commitPrefix: event.target.value } : item)))
+                      }
+                      className="field font-mono text-xs"
+                      title="Commit prefix"
+                    />
+                  </div>
+                  {repo.selected && !valid ? (
+                    <p className="mt-1 text-[11px] text-bad">Đúng dạng feature|bugfix|hotfix/KEY-123-slug</p>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+
+        {/* Section 4: Spec & Kickoff Preview */}
+        <section className="panel overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
+            <div className="seg">
+              <button type="button" aria-pressed={tab === 'spec'} onClick={() => setTab('spec')}>
+                spec.md
+              </button>
+              <button type="button" aria-pressed={tab === 'kickoff'} onClick={() => setTab('kickoff')}>
+                kickoff-prompt.md
+              </button>
+            </div>
+            {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--faint)]" /> : null}
+            {previewError ? (
+              <span className="min-w-0 truncate text-[11px] text-bad" title={previewError}>
+                {previewError}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-ghost ml-auto"
+              onClick={() => {
+                specTouched.current = false
+                setPreviewNonce((value) => value + 1)
+              }}
+            >
+              Tạo lại spec từ dữ liệu
+            </button>
+          </div>
+          {tab === 'spec' ? (
+            <textarea
+              value={specDraft}
+              onChange={(event) => {
+                specTouched.current = true
+                setSpecDraft(event.target.value)
+              }}
+              spellCheck={false}
+              className="editor"
+            />
+          ) : (
+            <pre className="editor overflow-auto whitespace-pre-wrap">{kickoffDraft || 'Đang tạo kickoff...'}</pre>
+          )}
+        </section>
+      </div>
+
+      <footer className="action-bar flex flex-wrap items-center gap-2 px-4 py-2">
+        <button type="button" disabled={busy !== null} onClick={() => void exportPack(false)} className="btn">
+          {busy === 'pack' ? 'Đang ghi...' : 'Chỉ xuất Task Pack'}
+        </button>
+        <button type="button" disabled={busy !== null} onClick={() => void exportPack(true)} className="btn">
+          {busy === 'both' ? 'Đang chạy...' : 'Xuất Task Pack + Tạo nhánh Git'}
+        </button>
+        <button type="button" onClick={() => onCopy(kickoffDraft)} className="btn btn-ghost">
+          Copy Kickoff Prompt
+        </button>
+      </footer>
+
+      {/* Image Lightbox Modal */}
+      {activeLightbox
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[140] flex flex-col bg-black/85 text-white"
+              onClick={() => {
+                setLightboxIndex(null)
+                setAdHocLightbox(null)
+              }}
+            >
+              <header
+                className="flex shrink-0 items-center justify-between gap-3 border-b border-white/15 px-5 py-3"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-[13.5px] font-semibold">{activeLightbox.title}</p>
+                  <p className="truncate text-[11.5px] text-white/70">
+                    {activeLightbox.subtitle}
+                    {lightboxIndex !== null && galleryItems.length > 1
+                      ? ` · Ảnh ${lightboxIndex + 1}/${galleryItems.length} (phím ← / →)`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLightboxActualSize((cur) => !cur)}
+                    className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[12px] font-medium hover:bg-white/20"
+                  >
+                    {lightboxActualSize ? 'Thu vừa khung' : 'Kích thước gốc 100%'}
+                  </button>
+                  <a
+                    href={activeLightbox.src}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[12px] font-medium hover:bg-white/20"
+                  >
+                    Mở tab mới
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLightboxIndex(null)
+                      setAdHocLightbox(null)
+                    }}
+                    aria-label="Đóng xem ảnh"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/25"
+                  >
+                    <X size={18} strokeWidth={1.75} />
+                  </button>
+                </div>
+              </header>
+
+              <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
+                {lightboxIndex !== null && galleryItems.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setLightboxIndex((cur) => (cur == null ? null : (cur - 1 + galleryItems.length) % galleryItems.length))
+                    }}
+                    aria-label="Ảnh trước"
+                    className="fixed left-4 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/30"
+                  >
+                    <ChevronLeft size={20} />
+                  </button>
+                ) : null}
+
+                <img
+                  src={activeLightbox.src}
+                  alt={activeLightbox.title}
+                  onClick={(event) => event.stopPropagation()}
+                  className={
+                    lightboxActualSize
+                      ? 'max-w-none rounded-md bg-white shadow-2xl'
+                      : 'max-h-full max-w-full rounded-md bg-white object-contain shadow-2xl'
+                  }
+                />
+
+                {lightboxIndex !== null && galleryItems.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setLightboxIndex((cur) => (cur == null ? null : (cur + 1) % galleryItems.length))
+                    }}
+                    aria-label="Ảnh tiếp theo"
+                    className="fixed right-4 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/30"
+                  >
+                    <ChevronRight size={20} />
+                  </button>
+                ) : null}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </section>
+  )
+}

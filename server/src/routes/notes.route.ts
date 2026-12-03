@@ -1,0 +1,251 @@
+import { Router } from 'express'
+import { z } from 'zod'
+import { ApiError } from '../utils/http'
+import { localDateString } from '../utils/jira-time'
+import { invalidateActivityCache } from '../services/activity.service'
+import {
+  ackReminder,
+  applyNoteTimer,
+  assertNoteDate,
+  buildStandupSummary,
+  clearDoneNotes,
+  createCheckpointNote,
+  createNote,
+  deleteNote,
+  listNotes,
+  peekDueReminders,
+  queueNoteForWorklog,
+  reorderNotes,
+  snoozeReminder,
+  updateNote,
+  type NoteCategory,
+  type NoteQuery,
+  type NoteStatus,
+} from '../services/notes.service'
+
+export const notesRouter = Router()
+
+const categorySchema = z.enum(['urgent', 'todo', 'waiting', 'tech'])
+const statusSchema = z.enum(['todo', 'in_progress', 'done', 'skipped'])
+
+const checklistItemSchema = z.object({
+  id: z.string().trim().min(1).max(40).optional(),
+  text: z.string().trim().min(1).max(500),
+  done: z.boolean().optional(),
+})
+
+const createSchema = z.object({
+  rawInput: z.string().max(8000).optional(),
+  raw: z.string().max(8000).optional(),
+  title: z.string().max(500).optional(),
+  body: z.string().max(8000).optional(),
+  category: categorySchema.optional(),
+  status: statusSchema.optional(),
+  linkedIssueKey: z.string().nullable().optional(),
+  pinned: z.boolean().optional(),
+  remindAt: z.string().nullable().optional(),
+  targetDate: z.string().nullable().optional(),
+  checklist: z.array(checklistItemSchema).max(30).optional(),
+})
+
+const patchSchema = z.object({
+  title: z.string().trim().min(1).max(300).optional(),
+  body: z.string().max(8000).optional(),
+  category: categorySchema.optional(),
+  status: statusSchema.optional(),
+  pinned: z.boolean().optional(),
+  checklist: z.array(checklistItemSchema).max(30).optional(),
+  linkedIssueKey: z.string().nullable().optional(),
+  remindAt: z.string().nullable().optional(),
+  targetDate: z.string().nullable().optional(),
+  loggedToWorklog: z.boolean().optional(),
+  queuedForWorklog: z.boolean().optional(),
+  archived: z.boolean().optional(),
+})
+
+const snoozeSchema = z.object({
+  minutes: z.number().int().min(1).max(1440),
+})
+
+const reorderSchema = z.object({
+  orderedIds: z.array(z.string().min(1)).max(500),
+})
+
+const queueWorklogSchema = z.object({
+  issueKey: z.string().nullable().optional(),
+})
+
+const checkpointSchema = z.object({
+  title: z.string().trim().min(1).max(500),
+  body: z.string().max(8000).optional(),
+  linkedIssueKey: z.string().nullable().optional(),
+})
+
+const CATEGORIES = new Set<NoteCategory>(['urgent', 'todo', 'waiting', 'tech'])
+const STATUSES = new Set<NoteStatus>(['todo', 'in_progress', 'done', 'skipped'])
+
+function queryValue(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function parseListQuery(query: Record<string, unknown>): NoteQuery {
+  const parsed: NoteQuery = {}
+  const category = queryValue(query.category)
+  if (category) {
+    if (!CATEGORIES.has(category as NoteCategory)) throw new ApiError(400, 'category không hợp lệ')
+    parsed.category = category as NoteCategory
+  }
+  const status = queryValue(query.status)
+  if (status) {
+    if (!STATUSES.has(status as NoteStatus)) throw new ApiError(400, 'status không hợp lệ')
+    parsed.status = status as NoteStatus
+  }
+  const pinned = queryValue(query.pinned)
+  if (pinned) {
+    if (pinned !== 'true' && pinned !== 'false' && pinned !== '1' && pinned !== '0') throw new ApiError(400, 'pinned không hợp lệ')
+    parsed.pinned = pinned === 'true' || pinned === '1'
+  }
+  const linkedIssueKey = queryValue(query.linkedIssueKey).trim()
+  if (linkedIssueKey) parsed.linkedIssueKey = linkedIssueKey
+  const q = queryValue(query.q).trim()
+  if (q) parsed.q = q
+  const includeClosed = queryValue(query.includeClosed)
+  if (includeClosed === 'true' || includeClosed === '1') parsed.includeClosed = true
+  if (includeClosed === 'false' || includeClosed === '0') parsed.includeClosed = false
+  const date = queryValue(query.date).trim()
+  if (date) assertNoteDate(date)
+  return parsed
+}
+
+notesRouter.get('/due-reminders', async (_req, res, next) => {
+  try {
+    res.json({ notes: await peekDueReminders() })
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.get('/standup-summary', async (req, res, next) => {
+  try {
+    const date = queryValue(req.query.date).trim() || localDateString(new Date())
+    res.json(await buildStandupSummary(date))
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.get('/standup', async (req, res, next) => {
+  try {
+    const date = queryValue(req.query.date).trim() || localDateString(new Date())
+    res.json(await buildStandupSummary(date))
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.get('/', async (req, res, next) => {
+  try {
+    res.json(await listNotes(parseListQuery(req.query as Record<string, unknown>)))
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/reorder', async (req, res, next) => {
+  try {
+    const body = reorderSchema.parse(req.body ?? {})
+    res.json(await reorderNotes(body.orderedIds))
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/clear-done', async (_req, res, next) => {
+  try {
+    const result = await clearDoneNotes()
+    invalidateActivityCache()
+    res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/checkpoint', async (req, res, next) => {
+  try {
+    const body = checkpointSchema.parse(req.body ?? {})
+    const note = await createCheckpointNote(body)
+    invalidateActivityCache()
+    res.json(note)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/:id/ack-reminder', async (req, res, next) => {
+  try {
+    res.json(await ackReminder(req.params.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/:id/snooze', async (req, res, next) => {
+  try {
+    const body = snoozeSchema.parse(req.body ?? {})
+    res.json(await snoozeReminder(req.params.id, body.minutes))
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/:id/queue-worklog', async (req, res, next) => {
+  try {
+    const body = queueWorklogSchema.parse(req.body ?? {})
+    const result = await queueNoteForWorklog(req.params.id, body.issueKey)
+    invalidateActivityCache()
+    res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/', async (req, res, next) => {
+  try {
+    const note = await createNote(createSchema.parse(req.body ?? {}))
+    invalidateActivityCache()
+    res.json(note)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/:id/timer/:action', async (req, res, next) => {
+  try {
+    const action = z.enum(['start', 'pause', 'reset']).parse(req.params.action)
+    const note = await applyNoteTimer(req.params.id, action)
+    invalidateActivityCache()
+    res.json(note)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.patch('/:id', async (req, res, next) => {
+  try {
+    const note = await updateNote(req.params.id, patchSchema.parse(req.body ?? {}))
+    invalidateActivityCache()
+    res.json(note)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.delete('/:id', async (req, res, next) => {
+  try {
+    await deleteNote(req.params.id)
+    invalidateActivityCache()
+    res.json({ ok: true })
+  } catch (error) {
+    next(error)
+  }
+})

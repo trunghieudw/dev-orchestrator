@@ -1,0 +1,365 @@
+import { AudioLines, Loader2, Search } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { isInProgressStatus } from '../task-priority'
+import { jiraStatusTone } from '../semantic'
+import type { AuditRange, CheckState, TaskAuditSummary, TaskSummary, TimerView } from '../types'
+import { StatusBadge } from './StatusBadge'
+
+export type InboxMode = 'active' | 'done'
+
+type Props = {
+  mode: InboxMode
+  onModeChange: (mode: InboxMode) => void
+  issues: TaskSummary[]
+  loading: boolean
+  error: string | null
+  doneRange: AuditRange
+  onDoneRangeChange: (range: AuditRange) => void
+  doneItems: TaskAuditSummary[]
+  doneLoading: boolean
+  doneError: string | null
+  selectedKey: string | null
+  timersByKey: Record<string, TimerView>
+  onSelect: (key: string) => void
+  onSelectDone: (key: string) => void
+  onOpenKey: (key: string) => void
+}
+
+const DONE_RANGES: Array<{ id: AuditRange; label: string }> = [
+  { id: '7d', label: '7 ngày' },
+  { id: 'sprint', label: 'Sprint này' },
+  { id: '30d', label: 'Tháng này' },
+]
+
+const DOT_COLOR: Record<CheckState, string> = {
+  pass: '#22C55E',
+  warn: '#F59E0B',
+  fail: '#EF4444',
+  na: '#D4D4D8',
+}
+
+function formatClock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(whole / 3600)
+  const minutes = Math.floor((whole % 3600) / 60)
+  const secs = whole % 60
+  const mm = String(minutes).padStart(2, '0')
+  const ss = String(secs).padStart(2, '0')
+  if (hours > 0) return `${hours}:${mm}:${ss}`
+  return `${mm}:${ss}`
+}
+
+function liveSeconds(timer: TimerView | undefined, now: number): number | null {
+  if (!timer?.runningSince) return null
+  return Math.max(0, timer.elapsedSeconds + (now - timer.runningSince) / 1000)
+}
+
+const KEY_RE = /^[A-Za-z][A-Za-z0-9]+-\d+$/
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function updatedMs(value: string | null): number | null {
+  if (!value) return null
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function startOfLocalDay(ms: number): number {
+  const date = new Date(ms)
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+}
+
+function isUpdatedToday(updated: string | null, now: number): boolean {
+  const ms = updatedMs(updated)
+  if (ms == null) return false
+  return startOfLocalDay(ms) === startOfLocalDay(now)
+}
+
+function isUpdatedWithin24h(updated: string | null, now: number): boolean {
+  const ms = updatedMs(updated)
+  if (ms == null) return false
+  const delta = now - ms
+  return delta >= 0 && delta <= DAY_MS
+}
+
+function actionRank(issue: TaskSummary, timersByKey: Record<string, TimerView>, now: number): number {
+  if (timersByKey[issue.key]?.running) return 0
+  if (isInProgressStatus(issue.status, issue.statusCategory)) return 1
+  if (isUpdatedToday(issue.updated, now)) return 2
+  return 3
+}
+
+export function TaskInbox({
+  mode,
+  onModeChange,
+  issues,
+  loading,
+  error,
+  doneRange,
+  onDoneRangeChange,
+  doneItems,
+  doneLoading,
+  doneError,
+  selectedKey,
+  timersByKey,
+  onSelect,
+  onSelectDone,
+  onOpenKey,
+}: Props) {
+  const [query, setQuery] = useState('')
+  const [now, setNow] = useState(() => Date.now())
+  const anyRunning = useMemo(() => Object.values(timersByKey).some((timer) => timer.running), [timersByKey])
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), anyRunning ? 1000 : 60000)
+    return () => window.clearInterval(id)
+  }, [anyRunning])
+
+  const filteredActive = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = q
+      ? issues.filter((issue) => issue.key.toLowerCase().includes(q) || issue.summary.toLowerCase().includes(q))
+      : issues.slice()
+    list.sort((left, right) => {
+      const rank = actionRank(left, timersByKey, now) - actionRank(right, timersByKey, now)
+      if (rank !== 0) return rank
+      return (updatedMs(right.updated) ?? 0) - (updatedMs(left.updated) ?? 0)
+    })
+    return list
+  }, [issues, query, timersByKey, now])
+
+  const filteredDone = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return doneItems
+    return doneItems.filter((item) => item.key.toLowerCase().includes(q) || item.summary.toLowerCase().includes(q))
+  }, [doneItems, query])
+
+  const inProgressCount = useMemo(
+    () => filteredActive.filter((issue) => isInProgressStatus(issue.status, issue.statusCategory)).length,
+    [filteredActive],
+  )
+  const updatedTodayCount = useMemo(
+    () => filteredActive.filter((issue) => isUpdatedToday(issue.updated, now)).length,
+    [filteredActive, now],
+  )
+
+  return (
+    <aside className="inbox">
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--line)] px-4 py-3">
+        {/* Segmented Pill Control: Đang làm / Đã làm */}
+        <div
+          className="grid grid-cols-2 rounded-full bg-[#EAEAEA] p-0.5 text-xs font-medium"
+          role="tablist"
+          aria-label="Chế độ danh sách task"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'active'}
+            onClick={() => onModeChange('active')}
+            className={`rounded-full px-3 py-1 transition-colors ${
+              mode === 'active'
+                ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#52525B] hover:text-[#111111]'
+            }`}
+          >
+            Đang làm
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'done'}
+            onClick={() => onModeChange('done')}
+            className={`rounded-full px-3 py-1 transition-colors ${
+              mode === 'done'
+                ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#52525B] hover:text-[#111111]'
+            }`}
+          >
+            Đã làm
+          </button>
+        </div>
+
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const raw = query.trim()
+            if (KEY_RE.test(raw)) onOpenKey(raw.toUpperCase())
+          }}
+        >
+          <div className="flex h-8 items-center gap-2 rounded-md border border-[var(--line-strong)] bg-[var(--surface)] px-2">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--faint)]" />
+            <input
+              id="open-task"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={mode === 'done' ? 'Lọc ERP-xxxx hoặc tiêu đề...' : 'ERP-xxxx rồi Enter'}
+              className="w-full bg-transparent text-[13px] outline-none"
+            />
+          </div>
+        </form>
+
+        {mode === 'done' ? (
+          <div className="flex items-center gap-1">
+            {DONE_RANGES.map((item) => {
+              const active = doneRange === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onDoneRangeChange(item.id)}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'bg-[#18181B] text-white'
+                      : 'bg-[#F5F5F5] text-[#52525B] hover:bg-[#EBEBEB] hover:text-[#111111]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
+      </div>
+
+      {mode === 'active' ? (
+        <>
+          {!loading && !error ? (
+            <p className="meta shrink-0 border-b border-[var(--line)] px-4 py-2">
+              {filteredActive.length} task · {inProgressCount} đang làm · {updatedTodayCount} mới hôm nay
+            </p>
+          ) : null}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {loading ? (
+              <div className="meta flex items-center gap-2 px-4 py-3">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Đang tải inbox
+              </div>
+            ) : null}
+            {error ? <div className="px-4 py-3 text-xs text-bad">{error}</div> : null}
+            {!loading && filteredActive.length === 0 ? <div className="meta px-4 py-3">Không có task.</div> : null}
+            <ul>
+              {filteredActive.map((issue) => {
+                const active = issue.key === selectedKey
+                const elapsed = liveSeconds(timersByKey[issue.key], now)
+                const fresh = isUpdatedWithin24h(issue.updated, now)
+                const parentTitle = issue.parentKey
+                  ? `Parent ${issue.parentKey}${issue.parentSummary ? ` · ${issue.parentSummary}` : ''}`
+                  : undefined
+                return (
+                  <li key={issue.key}>
+                    <button
+                      type="button"
+                      onClick={() => onSelect(issue.key)}
+                      data-active={active ? 'true' : 'false'}
+                      className="inbox-item"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="key shrink-0" title={issue.key}>
+                          {issue.key}
+                        </span>
+                        <StatusBadge
+                          tone={jiraStatusTone(issue.status, issue.statusCategory)}
+                          surface="white"
+                          className="min-w-0 max-w-[9rem]"
+                          title={issue.status || undefined}
+                        >
+                          {issue.status || '—'}
+                        </StatusBadge>
+                        {fresh ? <span className="mark">Mới</span> : null}
+                        <span className="meta nums ml-auto shrink-0">{issue.estimate || '—'}</span>
+                      </div>
+                      <div className="mt-1 line-clamp-2 text-[13px] leading-5" title={issue.summary}>
+                        {issue.summary}
+                      </div>
+                      {elapsed != null ? (
+                        <div
+                          className="mt-1 inline-flex items-center gap-1.5 text-[13px] tabular-nums text-[#52525B]"
+                          title="Timer đang chạy"
+                        >
+                          <AudioLines size={16} strokeWidth={1.5} className="text-[var(--badge-success-dot)]" />
+                          {formatClock(elapsed)}
+                        </div>
+                      ) : null}
+                      {issue.parentKey ? (
+                        <div className="meta mt-1 truncate" title={parentTitle}>
+                          Parent {issue.parentKey}
+                          {issue.parentSummary ? ` · ${issue.parentSummary}` : ''}
+                        </div>
+                      ) : null}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        </>
+      ) : (
+        <>
+          {!doneLoading && !doneError ? (
+            <p className="meta shrink-0 border-b border-[var(--line)] px-4 py-2">
+              {filteredDone.length} task đã làm / chờ kiểm · 4 chấm: Staging · Log · QA · API
+            </p>
+          ) : null}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {doneLoading ? (
+              <div className="meta flex items-center gap-2 px-4 py-3">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Đang soát task đã làm...
+              </div>
+            ) : null}
+            {doneError ? <div className="px-4 py-3 text-xs text-bad">{doneError}</div> : null}
+            {!doneLoading && !doneError && filteredDone.length === 0 ? (
+              <div className="meta px-4 py-3">Không có task đã hoàn thành hoặc chờ kiểm trong khoảng thời gian này.</div>
+            ) : null}
+            <ul>
+              {filteredDone.map((item) => {
+                const active = item.key === selectedKey
+                const dots: Array<{ label: string; check: TaskAuditSummary['checks'][keyof TaskAuditSummary['checks']] }> = [
+                  { label: 'Staging', check: item.checks.staging },
+                  { label: 'Logwork', check: item.checks.logwork },
+                  { label: 'QA', check: item.checks.qa },
+                  { label: 'API', check: item.checks.apiTest },
+                ]
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectDone(item.key)}
+                      data-active={active ? 'true' : 'false'}
+                      className="inbox-item"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="key shrink-0" title={item.key}>
+                          {item.key}
+                        </span>
+                        <StatusBadge
+                          tone={jiraStatusTone(item.statusName, item.statusCategory)}
+                          surface="white"
+                          className="min-w-0 max-w-[8rem]"
+                          title={item.statusName || undefined}
+                        >
+                          {item.statusName || '—'}
+                        </StatusBadge>
+                        <div className="ml-auto flex shrink-0 items-center gap-1.5" aria-label="4 điểm chốt soát nhanh">
+                          {dots.map((dot) => (
+                            <span
+                              key={dot.label}
+                              className="inline-block h-[7px] w-[7px] rounded-full"
+                              style={{ backgroundColor: DOT_COLOR[dot.check.state] }}
+                              title={`${dot.label}: ${dot.check.label} — ${dot.check.detail}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      <div className="mt-1 line-clamp-2 text-[13px] leading-5" title={item.summary}>
+                        {item.summary}
+                      </div>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        </>
+      )}
+    </aside>
+  )
+}

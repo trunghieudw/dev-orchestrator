@@ -1,0 +1,234 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import dotenv from 'dotenv'
+import { z } from 'zod'
+
+export const CURRENT_SCHEMA_VERSION = 1
+
+const repoSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  path: z.string().min(1),
+  matchKeywords: z.array(z.string().min(1)).min(1),
+})
+
+export const workspaceSchema = z.object({
+  schemaVersion: z.number().int().positive().optional().default(CURRENT_SCHEMA_VERSION),
+  jiraBaseUrl: z.string().url(),
+  confluenceBaseUrl: z.string().url(),
+  aiTasksRoot: z.string().min(1),
+  defaultBaseBranch: z.string().min(1),
+  repos: z.array(repoSchema).min(1),
+})
+
+export type RepoConfig = z.infer<typeof repoSchema>
+export type WorkspaceConfig = z.infer<typeof workspaceSchema>
+
+export type AppConfig = WorkspaceConfig & {
+  port: number
+  jiraPat: string
+  confluencePat: string
+  postmanApiKey: string
+  postmanWorkspaceId: string
+  allowSelfSignedSsl: boolean
+  /** Repository / application root directory (used to locate client/dist & templates). */
+  rootDir: string
+  /** User-private config & data directory (defaults to %USERPROFILE%\.dev-orchestrator). */
+  homeDir: string
+  /** Persistent JSON data directory inside homeDir (%USERPROFILE%\.dev-orchestrator\data). */
+  dataDir: string
+}
+
+export function resolveAppHomeDir(override?: string): string {
+  const direct = override?.trim()
+  if (direct) return path.resolve(direct)
+  const fromEnv = process.env.DEV_ORCHESTRATOR_HOME?.trim()
+  if (fromEnv) return path.resolve(fromEnv)
+  return path.join(os.homedir(), '.dev-orchestrator')
+}
+
+export function findProjectRoot(start: string): string {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 6; i += 1) {
+    const pkgPath = path.join(dir, 'package.json')
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { name?: string; workspaces?: unknown }
+        if (pkg.name === 'dev-orchestrator' || Array.isArray(pkg.workspaces)) {
+          return dir
+        }
+      } catch {
+        // Continue climbing if package.json is unreadable
+      }
+    }
+    if (fs.existsSync(path.join(dir, 'workspace.config.example.json'))) return dir
+    if (fs.existsSync(path.join(dir, 'workspace.config.json'))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return path.resolve(start)
+}
+
+function stripTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '')
+}
+
+function copyDirIfMissing(srcDir: string, dstDir: string): void {
+  if (!fs.existsSync(srcDir)) return
+  fs.mkdirSync(dstDir, { recursive: true })
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name)
+    const dstPath = path.join(dstDir, entry.name)
+    if (entry.isDirectory()) {
+      copyDirIfMissing(srcPath, dstPath)
+    } else if (!fs.existsSync(dstPath)) {
+      fs.copyFileSync(srcPath, dstPath)
+    }
+  }
+}
+
+export function defaultWorkspaceConfig(homeDir: string): WorkspaceConfig {
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    jiraBaseUrl: 'https://jira.example.com',
+    confluenceBaseUrl: 'https://confluence.example.com',
+    aiTasksRoot: path.join(homeDir, 'tasks').replace(/\\/g, '/'),
+    defaultBaseBranch: 'origin/staging',
+    repos: [
+      {
+        id: 'be',
+        name: 'backend-repo',
+        path: path.join(homeDir, 'repos', 'backend-repo').replace(/\\/g, '/'),
+        matchKeywords: ['[BE]', '[DEV][BE]', '[FS]'],
+      },
+      {
+        id: 'fe',
+        name: 'frontend-repo',
+        path: path.join(homeDir, 'repos', 'frontend-repo').replace(/\\/g, '/'),
+        matchKeywords: ['[FE]', '[DEV][FE]', '[FS]'],
+      },
+    ],
+  }
+}
+
+/**
+ * Ensures `%USERPROFILE%\.dev-orchestrator` exists and holds `.env`, `workspace.config.json`,
+ * and `data/`. Safely migrates legacy files from `projectRoot` if present and not yet in `homeDir`,
+ * or initializes clean defaults on a fresh machine so the onboarding wizard boots cleanly.
+ */
+export function ensureUserHomeInitialized(
+  homeDir: string,
+  projectRoot: string,
+  options?: { migrateLegacy?: boolean },
+): void {
+  const dataDir = path.join(homeDir, 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+
+  const migrateLegacy =
+    options?.migrateLegacy !== false && path.resolve(homeDir).toLowerCase() !== path.resolve(projectRoot).toLowerCase()
+
+  const homeEnv = path.join(homeDir, '.env')
+  const legacyEnv = path.join(projectRoot, '.env')
+  const exampleEnv = path.join(projectRoot, '.env.example')
+  if (!fs.existsSync(homeEnv)) {
+    if (migrateLegacy && fs.existsSync(legacyEnv)) {
+      fs.copyFileSync(legacyEnv, homeEnv)
+    } else if (fs.existsSync(exampleEnv)) {
+      fs.copyFileSync(exampleEnv, homeEnv)
+    } else {
+      fs.writeFileSync(homeEnv, 'PORT=3456\nJIRA_PAT=\nCONFLUENCE_PAT=\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
+    }
+  }
+
+  const homeWorkspace = path.join(homeDir, 'workspace.config.json')
+  const legacyWorkspace = path.join(projectRoot, 'workspace.config.json')
+  if (!fs.existsSync(homeWorkspace)) {
+    if (migrateLegacy && fs.existsSync(legacyWorkspace)) {
+      fs.copyFileSync(legacyWorkspace, homeWorkspace)
+    } else {
+      fs.writeFileSync(homeWorkspace, `${JSON.stringify(defaultWorkspaceConfig(homeDir), null, 2)}\n`, 'utf8')
+    }
+  }
+
+  if (migrateLegacy) {
+    const legacyData = path.join(projectRoot, 'data')
+    if (fs.existsSync(legacyData)) {
+      copyDirIfMissing(legacyData, dataDir)
+    }
+  }
+}
+
+export function loadConfig(options?: {
+  rootDir?: string
+  homeDir?: string
+  overrideEnv?: boolean
+  migrateLegacy?: boolean
+}): AppConfig {
+  const projectRoot = options?.rootDir ? path.resolve(options.rootDir) : findProjectRoot(process.cwd())
+  // When tests explicitly pass `rootDir` without `homeDir`, keep them isolated in that temp folder.
+  const homeDir = options?.homeDir
+    ? path.resolve(options.homeDir)
+    : options?.rootDir
+      ? path.resolve(options.rootDir)
+      : resolveAppHomeDir()
+
+  ensureUserHomeInitialized(homeDir, projectRoot, { migrateLegacy: options?.migrateLegacy })
+
+  dotenv.config({ path: path.join(homeDir, '.env'), override: options?.overrideEnv ?? false })
+
+  const port = Number(process.env.PORT || 3456)
+  if (!Number.isFinite(port) || port <= 0) {
+    throw new Error('PORT không hợp lệ')
+  }
+
+  const allowRaw = (process.env.ALLOW_SELF_SIGNED_SSL ?? 'true').trim().toLowerCase()
+  const allowSelfSignedSsl = allowRaw === 'true' || allowRaw === '1' || allowRaw === 'yes'
+
+  const raw = fs.readFileSync(path.join(homeDir, 'workspace.config.json'), 'utf8')
+  const workspace = workspaceSchema.parse(JSON.parse(raw))
+
+  return {
+    ...workspace,
+    schemaVersion: workspace.schemaVersion ?? CURRENT_SCHEMA_VERSION,
+    jiraBaseUrl: stripTrailingSlash(workspace.jiraBaseUrl),
+    confluenceBaseUrl: stripTrailingSlash(workspace.confluenceBaseUrl),
+    port,
+    jiraPat: (process.env.JIRA_PAT ?? '').trim(),
+    confluencePat: (process.env.CONFLUENCE_PAT ?? '').trim(),
+    postmanApiKey: (process.env.POSTMAN_API_KEY ?? '').trim(),
+    postmanWorkspaceId: (process.env.POSTMAN_WORKSPACE_ID ?? '').trim(),
+    allowSelfSignedSsl,
+    rootDir: projectRoot,
+    homeDir,
+    dataDir: path.join(homeDir, 'data'),
+  }
+}
+
+let cached: AppConfig | null = null
+
+export function getConfig(): AppConfig {
+  if (!cached) cached = loadConfig()
+  return cached
+}
+
+export function reloadConfig(options?: {
+  rootDir?: string
+  homeDir?: string
+  overrideEnv?: boolean
+  migrateLegacy?: boolean
+}): AppConfig {
+  cached = loadConfig(options)
+  return cached
+}
+
+export const ISSUE_KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/
+
+export function normalizeIssueKey(input: string): string {
+  const trimmed = input.trim().toUpperCase()
+  if (!ISSUE_KEY_RE.test(trimmed)) {
+    throw new Error('Mã issue không hợp lệ. Ví dụ: PROJ-101')
+  }
+  return trimmed
+}

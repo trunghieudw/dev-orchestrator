@@ -1,0 +1,330 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Calendar, Clock, GitBranch, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
+import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
+import type { DailyConfig } from '../types'
+
+type Props = {
+  reloadKey: number
+  onOpenEditor: () => void
+  onSaved: () => void
+  onNotify: (message: string, tone: 'ok' | 'err') => void
+}
+
+type SettingRowItem = {
+  id: string
+  icon: LucideIcon
+  title: string
+  subtitle: string
+  summary: string
+  ctaLabel: string
+  disabled?: boolean
+  onClick: () => void
+}
+
+const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
+
+function formatWorkDays(days: number[]): string {
+  if (days.length === 0) return 'Chưa chọn ngày làm việc'
+  return [...days]
+    .sort((a, b) => a - b)
+    .map((day) => DAY_NAMES[day] ?? String(day))
+    .join(', ')
+}
+
+function SettingRowList({ rows }: { rows: SettingRowItem[] }) {
+  return (
+    <div className="divide-y divide-[#EBEBEB] rounded-[14px] bg-[#F5F5F5]">
+      {rows.map((row) => (
+        <div key={row.id} className="flex flex-wrap items-center gap-3 px-4 py-3.5 sm:flex-nowrap">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EAEAEA] text-[#111111]">
+            <row.icon size={18} strokeWidth={1.5} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13.5px] font-medium text-[#111111]">{row.title}</p>
+            <p className="truncate text-[12px] text-[#71717A]">{row.subtitle}</p>
+          </div>
+          <span className="shrink-0 text-[12.5px] tabular-nums text-[#52525B]">{row.summary}</span>
+          <button type="button" disabled={row.disabled} onClick={row.onClick} className="btn btn-soft shrink-0">
+            {row.ctaLabel}
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNotify }: Props) {
+  const [config, setConfig] = useState<DailyConfig | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      setConfig(await getDailyConfig())
+    } catch (loadError) {
+      onNotify(errorText(loadError), 'err')
+    } finally {
+      setLoading(false)
+    }
+  }, [onNotify])
+
+  useEffect(() => {
+    void load()
+  }, [load, reloadKey])
+
+  async function savePartial(partial: Partial<DailyConfig>, message: string) {
+    if (!config || saving) return
+    const next = { ...config, ...partial }
+    setSaving(true)
+    try {
+      await putDailyConfig(next)
+      setConfig(next)
+      onNotify(message, 'ok')
+      onSaved()
+    } catch (saveError) {
+      onNotify(errorText(saveError), 'err')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading && !config) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto max-w-[820px] px-8 py-8">
+          <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
+          <p className="mt-4 text-[13px] text-[#71717A]">Đang tải cấu hình...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!config) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto max-w-[820px] px-8 py-8">
+          <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
+          <div className="mt-6 rounded-[14px] border border-dashed border-[#D4D4D8] px-5 py-6 text-center">
+            <p className="text-[13px] text-[#71717A]">Không đọc được cấu hình Daily Logwork.</p>
+            <button type="button" onClick={() => void load()} className="btn btn-soft mt-3">
+              Thử lại
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const blocksSummary = config.workBlocks.map((block) => `${block.start}–${block.end}`).join(', ')
+  const safetyOnCount = [config.requireActivityForAutoSubmit, config.respectRemainingEstimate].filter(Boolean).length
+  const autoModeLabel = config.autoMode === 'auto_submit' ? 'Tự ghi Jira' : 'Chỉ nhắc'
+
+  const scheduleRows: SettingRowItem[] = [
+    {
+      id: 'target',
+      icon: Clock,
+      title: 'Mục tiêu logwork mỗi ngày',
+      subtitle: 'Dùng để chia giờ tự động, cảnh báo thiếu giờ và tính chuỗi Streak',
+      summary: `${config.dailyTargetHours}h / ngày`,
+      ctaLabel: 'Chỉnh sửa',
+      onClick: onOpenEditor,
+    },
+    {
+      id: 'blocks',
+      icon: SlidersHorizontal,
+      title: 'Khung giờ làm việc',
+      subtitle: blocksSummary || 'Chưa thiết lập khung giờ',
+      summary: `${config.workBlocks.length} khung`,
+      ctaLabel: 'Quản lý',
+      onClick: onOpenEditor,
+    },
+    {
+      id: 'workdays',
+      icon: Calendar,
+      title: 'Ngày làm việc trong tuần',
+      subtitle: formatWorkDays(config.workDays),
+      summary: `${config.workDays.length} of 7 bật`,
+      ctaLabel: 'Chỉnh sửa',
+      onClick: onOpenEditor,
+    },
+  ]
+
+  const automationRows: SettingRowItem[] = [
+    {
+      id: 'auto-enabled',
+      icon: Zap,
+      title: 'Lịch chạy tự động',
+      subtitle: `Kích hoạt lúc ${config.triggerTime} · Chế độ: ${autoModeLabel}`,
+      summary: config.autoEnabled ? 'Đang bật' : 'Đang tắt',
+      ctaLabel: config.autoEnabled ? 'Tắt' : 'Bật',
+      disabled: saving,
+      onClick: () =>
+        void savePartial(
+          { autoEnabled: !config.autoEnabled },
+          !config.autoEnabled ? 'Đã bật lịch tự động' : 'Đã tắt lịch tự động',
+        ),
+    },
+    {
+      id: 'safety',
+      icon: ShieldCheck,
+      title: 'Quy tắc an toàn & chế độ Auto',
+      subtitle: 'Yêu cầu có hoạt động trước khi tự ghi · Giữ không vượt remaining estimate',
+      summary: `${safetyOnCount} of 2 bật`,
+      ctaLabel: 'Chỉnh sửa',
+      onClick: onOpenEditor,
+    },
+    {
+      id: 'estimate-mode',
+      icon: ListChecks,
+      title: 'Cách trừ estimate & Task dự phòng',
+      subtitle: config.fallbackTaskKey ? `Task dự phòng khi vượt estimate: ${config.fallbackTaskKey}` : 'Chưa đặt task dự phòng',
+      summary: config.defaultAdjustEstimate,
+      ctaLabel: 'Chỉnh sửa',
+      onClick: onOpenEditor,
+    },
+  ]
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[820px] space-y-6 px-8 py-8">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
+            <p className="mt-1 text-[13px] text-[#71717A]">
+              Thiết lập mục tiêu ngày, lịch chạy tự động, quy tắc estimate và danh sách ngoại lệ.
+            </p>
+          </div>
+          <button type="button" onClick={onOpenEditor} className="btn btn-primary">
+            Mở trình chỉnh đầy đủ
+          </button>
+        </div>
+
+        <section>
+          <h2 className="mb-2.5 text-[13px] font-medium text-[#52525B]">Mục tiêu & Khung giờ</h2>
+          <SettingRowList rows={scheduleRows} />
+        </section>
+
+        <section>
+          <h2 className="mb-2.5 text-[13px] font-medium text-[#52525B]">Tự động hóa & Jira</h2>
+          <SettingRowList rows={automationRows} />
+        </section>
+
+        <section>
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <h2 className="text-[13px] font-medium text-[#52525B]">Task cố định mỗi ngày</h2>
+            {config.fixedTasks.length > 0 ? (
+              <button type="button" onClick={onOpenEditor} className="btn btn-xs btn-soft">
+                + Thêm / Sửa
+              </button>
+            ) : null}
+          </div>
+          {config.fixedTasks.length === 0 ? (
+            <div className="rounded-[14px] border border-dashed border-[#D4D4D8] px-5 py-6 text-center">
+              <p className="text-[13px] font-medium text-[#3F3F46]">Chưa có task cố định nào</p>
+              <p className="mt-1 text-[12px] text-[#71717A]">
+                Thêm các đầu việc lặp lại hằng ngày (như Daily Standup hoặc Review) để tự chèn vào draft.
+              </p>
+              <button type="button" onClick={onOpenEditor} className="btn btn-soft mt-3">
+                Thêm task cố định
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EBEBEB] rounded-[14px] bg-[#F5F5F5]">
+              {config.fixedTasks.map((task, index) => (
+                <div key={`${task.issueKey}-${index}`} className="flex flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap">
+                  <span className="inline-flex h-6 shrink-0 items-center rounded-md border border-[#E4E4E7] bg-white px-2 font-mono text-[12px] font-medium text-[#27272A]">
+                    {task.issueKey}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-[#3F3F46]">
+                    {task.comment.trim() || 'Task cố định mỗi ngày'}
+                  </span>
+                  <span className="shrink-0 text-[12.5px] tabular-nums text-[#52525B]">{task.minutes} phút</span>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      void savePartial(
+                        { fixedTasks: config.fixedTasks.filter((_, itemIndex) => itemIndex !== index) },
+                        `Đã xóa ${task.issueKey} khỏi task cố định`,
+                      )
+                    }
+                    className="btn btn-xs btn-ghost shrink-0"
+                  >
+                    Xóa
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section>
+          <h2 className="mb-2.5 text-[13px] font-medium text-[#52525B]">Git Author & Ngày bỏ qua</h2>
+          <div className="space-y-3">
+            <SettingRowList
+              rows={[
+                {
+                  id: 'git-author',
+                  icon: GitBranch,
+                  title: 'Git Author lọc commit',
+                  subtitle: config.gitAuthor.trim()
+                    ? `Đang lọc commit theo tác giả: ${config.gitAuthor.trim()}`
+                    : 'Đang dùng mặc định theo git config user.email trên từng repo',
+                  summary: config.gitAuthor.trim() ? 'Tùy chỉnh' : 'Mặc định',
+                  ctaLabel: 'Chỉnh sửa',
+                  onClick: onOpenEditor,
+                },
+              ]}
+            />
+
+            {config.skipDates.length === 0 ? (
+              <div className="rounded-[14px] border border-dashed border-[#D4D4D8] px-5 py-6 text-center">
+                <p className="text-[13px] font-medium text-[#3F3F46]">Chưa có ngày bỏ qua nào</p>
+                <p className="mt-1 text-[12px] text-[#71717A]">
+                  Ngày nghỉ phép hoặc ngày lễ đặt tại đây sẽ không bị nhắc thiếu 9h và không làm đứt chuỗi Streak.
+                </p>
+                <button type="button" onClick={onOpenEditor} className="btn btn-soft mt-3">
+                  Thêm ngày bỏ qua
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-[14px] bg-[#F5F5F5] px-4 py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[13.5px] font-medium text-[#111111]">Danh sách ngày bỏ qua</p>
+                    <p className="text-[12px] text-[#71717A]">Bấm × trên từng ngày để gỡ nhanh</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12.5px] tabular-nums text-[#52525B]">{config.skipDates.length} ngày</span>
+                    <button type="button" onClick={onOpenEditor} className="btn btn-soft">
+                      Thêm ngày
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {config.skipDates.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      disabled={saving}
+                      onClick={() =>
+                        void savePartial(
+                          { skipDates: config.skipDates.filter((value) => value !== item) },
+                          `Đã gỡ ngày bỏ qua ${item}`,
+                        )
+                      }
+                      className="inline-flex h-6 items-center rounded-full border border-[#E4E4E7] bg-white px-2.5 text-[12px] font-medium tabular-nums text-[#3F3F46] hover:bg-[#EAEAEA]"
+                    >
+                      {item} ×
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
