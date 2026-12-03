@@ -89,8 +89,8 @@ npm run verify:zero-leak
 Release artifacts placed in `./release` (`.exe`, `.msi`, `.zip`, `.cer`) can be signed and hashed using `scripts/sign-and-hash.ps1`:
 
 ```powershell
-# Sign binaries (uses $env:DEV_ORCHESTRATOR_PFX_PATH or %USERPROFILE%\.dev-orchestrator-signing\dev-orchestrator-sign.pfx)
-# and generate release/SHA256SUMS.txt
+# Sign binaries (uses $env:DEV_ORCH_PFX_PATH or %USERPROFILE%\.dev-orchestrator-signing\dev-orchestrator-sign.pfx,
+# and optional $env:DEV_ORCH_PFX_PASSWORD) and generate release/SHA256SUMS.txt
 npm run sign:release
 
 # Verify Authenticode signatures and SHA-256 checksums

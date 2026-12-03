@@ -1,6 +1,6 @@
 import { Ban, CircleCheck, CircleDashed, Copy, NotebookPen, Pause, Pin, Play } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { createNote, deleteNote, errorText, getStandup, listNotes, patchNote, postNoteTimer } from '../api/client'
+import { createNote, deleteNote, errorText, getStandup, listNotes, patchNote, postNoteTimer, queueNoteWorklog } from '../api/client'
 import { formatNoteClock, liveNoteSeconds, NOTE_CATEGORY_LABEL } from '../notes'
 import { noteCategoryMeta } from '../semantic'
 import { parseJiraStarted } from '../../../server/src/utils/jira-time'
@@ -48,6 +48,7 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
   const [showClosed, setShowClosed] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<DevNote | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [queuingId, setQueuingId] = useState<string | null>(null)
   const today = todayIso()
 
   const load = useCallback(async () => {
@@ -126,6 +127,21 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
     }
   }
 
+  async function handleQueueToDaily(note: DevNote) {
+    if (queuingId) return
+    setQueuingId(note.id)
+    try {
+      const res = await queueNoteWorklog(note.id)
+      onNotesChanged()
+      onNotify(`Đã đưa ghi chú sang Logwork 9h (${res.issueKey})`, 'ok')
+      onOpenDaily()
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setQueuingId(null)
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto bg-white">
       <div className="mx-auto flex max-w-[1040px] flex-col gap-4 px-8 py-8">
@@ -196,10 +212,22 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
                     </StatusBadge>
                   ) : null}
                   <span className="ml-auto text-[12px] tabular-nums text-[#71717a]">{formatNoteClock(seconds)}</span>
-                  <button type="button" className="icon-btn icon-btn-sm border-0 bg-white text-[#52525B]" title={note.running ? 'Tạm dừng' : 'Bắt đầu'} onClick={() => void run(() => postNoteTimer(note.id, note.running ? 'pause' : 'start'))}>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm border-0 bg-white text-[#52525B]"
+                    title={note.running ? 'Tạm dừng' : 'Bắt đầu'}
+                    aria-label={note.running ? `Tạm dừng timer ${note.title}` : `Bắt đầu timer ${note.title}`}
+                    onClick={() => void run(() => postNoteTimer(note.id, note.running ? 'pause' : 'start'))}
+                  >
                     {note.running ? <Pause size={16} strokeWidth={1.5} /> : <Play size={16} strokeWidth={1.5} />}
                   </button>
-                  <button type="button" className="icon-btn icon-btn-sm border-0 bg-white text-[#52525B]" title={note.pinned ? 'Bỏ ghim' : 'Ghim'} onClick={() => void run(() => patchNote(note.id, { pinned: !note.pinned }))}>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm border-0 bg-white text-[#52525B]"
+                    title={note.pinned ? 'Bỏ ghim' : 'Ghim'}
+                    aria-label={note.pinned ? `Bỏ ghim ${note.title}` : `Ghim ${note.title}`}
+                    onClick={() => void run(() => patchNote(note.id, { pinned: !note.pinned }))}
+                  >
                     <Pin size={16} strokeWidth={1.5} />
                   </button>
                   {note.category === 'tech' ? (
@@ -290,7 +318,14 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
                 <div className="mt-3 flex flex-wrap gap-2">
                   {note.status !== 'done' ? <button type="button" className="btn btn-xs" onClick={() => void run(() => patchNote(note.id, { status: 'done' }))}>Xong</button> : null}
                   {note.status !== 'skipped' ? <button type="button" className="btn btn-xs" onClick={() => void run(() => patchNote(note.id, { status: 'skipped' }))}>Bỏ qua</button> : null}
-                  <button type="button" className="btn btn-xs" onClick={onOpenDaily}>Đưa sang Logwork 9h</button>
+                  <button
+                    type="button"
+                    disabled={queuingId === note.id}
+                    className="btn btn-xs"
+                    onClick={() => void handleQueueToDaily(note)}
+                  >
+                    {queuingId === note.id ? 'Đang đưa...' : 'Đưa sang Logwork 9h'}
+                  </button>
                   <button
                     type="button"
                     className="btn btn-xs"

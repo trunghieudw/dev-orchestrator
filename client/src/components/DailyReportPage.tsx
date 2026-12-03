@@ -35,6 +35,7 @@ import {
 } from '../api/client'
 import { formatHoursMinutes } from '../notes'
 import { jiraStatusTone, priorityTone } from '../semantic'
+import { toSafeHttpUrl } from '../utils/safe-url'
 import type {
   DailyReportConfig,
   DailyReportDraft,
@@ -133,6 +134,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
 
   const draftDirtyRef = useRef(false)
   const hydratedRef = useRef(false)
+  const loadSeqRef = useRef(0)
 
   const applyReportState = useCallback((data: MorningReportResponse) => {
     hydratedRef.current = false
@@ -162,6 +164,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
 
   const loadReport = useCallback(
     async (opts?: { nextReportDate?: string; nextPreviousDate?: string }) => {
+      const seq = ++loadSeqRef.current
       const targetDate = opts?.nextReportDate ?? reportDate
       const targetPrev = opts?.nextPreviousDate !== undefined ? opts.nextPreviousDate : previousDateOverride
       setLoading(true)
@@ -171,11 +174,13 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
           date: targetDate,
           previousDate: targetPrev || undefined,
         })
+        if (seq !== loadSeqRef.current) return
         applyReportState(data)
       } catch (err) {
+        if (seq !== loadSeqRef.current) return
         setError(errorText(err))
       } finally {
-        setLoading(false)
+        if (seq === loadSeqRef.current) setLoading(false)
       }
     },
     [applyReportState, previousDateOverride, reportDate],
@@ -265,6 +270,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
     confluenceReportUrl: 'https://confluence.example.com/spaces/TEAM/pages/daily-report',
     includeCommitBullets: false,
   }
+  const safeConfluenceReportUrl = toSafeHttpUrl(activeConfig.confluenceReportUrl)
 
   function toggleYesterdayKey(key: string) {
     markDraftDirty()
@@ -515,6 +521,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
           const checked = selectedTodaySet.has(item.issueKey)
           const busy = pickingKey === item.issueKey
           const fallbackTransitions = pendingTransitions[item.issueKey]
+          const safeJiraUrl = toSafeHttpUrl(item.jiraUrl)
           return (
             <div key={item.issueKey} className="rounded-[10px] border border-[#EBEBEB] bg-white px-3 py-2.5">
               <div className="flex items-start gap-2.5">
@@ -527,14 +534,18 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <a
-                      href={item.jiraUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[12.5px] font-semibold text-[#111111] hover:underline"
-                    >
-                      {item.issueKey}
-                    </a>
+                    {safeJiraUrl ? (
+                      <a
+                        href={safeJiraUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[12.5px] font-semibold text-[#111111] hover:underline"
+                      >
+                        {item.issueKey}
+                      </a>
+                    ) : (
+                      <span className="text-[12.5px] font-semibold text-[#111111]">{item.issueKey}</span>
+                    )}
                     <StatusBadge tone={jiraStatusTone(item.statusName, item.statusCategory)} surface="white">
                       {item.statusName || '—'}
                     </StatusBadge>
@@ -649,7 +660,6 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                   if (!nextDate) return
                   setReportDate(nextDate)
                   setPreviousDateOverride('')
-                  void loadReport({ nextReportDate: nextDate, nextPreviousDate: '' })
                 }}
               />
             </div>
@@ -662,7 +672,6 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                 onChange={(nextPrev) => {
                   if (!nextPrev) return
                   setPreviousDateOverride(nextPrev)
-                  void loadReport({ nextReportDate: reportDate, nextPreviousDate: nextPrev })
                 }}
               />
             </div>
@@ -675,15 +684,17 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
               <RefreshCw size={14} strokeWidth={1.5} className={loading ? 'animate-spin' : ''} />
               <span>Quét lại Jira + Git</span>
             </button>
-            <a
-              href={activeConfig.confluenceReportUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="btn no-underline"
-            >
-              <span>Mở Confluence 12.2026</span>
-              <ExternalLink size={13} strokeWidth={1.5} />
-            </a>
+            {safeConfluenceReportUrl ? (
+              <a
+                href={safeConfluenceReportUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn no-underline"
+              >
+                <span>Mở Confluence 12.2026</span>
+                <ExternalLink size={13} strokeWidth={1.5} />
+              </a>
+            ) : null}
             <button
               type="button"
               onClick={() => setConfigOpen((open) => !open)}
@@ -822,6 +833,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                   {report.yesterdayItems.map((item) => {
                     const checked = selectedYesterdaySet.has(item.issueKey)
                     const commitsExpanded = expandedCommitKeys.has(item.issueKey)
+                    const safeJiraUrl = toSafeHttpUrl(item.jiraUrl)
                     return (
                       <div key={item.issueKey} className="rounded-[10px] border border-[#EBEBEB] bg-white px-3 py-2.5">
                         <div className="flex items-start gap-2.5">
@@ -834,14 +846,18 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <a
-                                href={item.jiraUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-[12.5px] font-semibold text-[#111111] hover:underline"
-                              >
-                                {item.issueKey}
-                              </a>
+                              {safeJiraUrl ? (
+                                <a
+                                  href={safeJiraUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-[12.5px] font-semibold text-[#111111] hover:underline"
+                                >
+                                  {item.issueKey}
+                                </a>
+                              ) : (
+                                <span className="text-[12.5px] font-semibold text-[#111111]">{item.issueKey}</span>
+                              )}
                               <StatusBadge
                                 tone={jiraStatusTone(item.statusName, item.statusCategory)}
                                 surface="white"
@@ -1042,19 +1058,27 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                     <p className="text-[#71717A]">Chưa có mục nào cho Cột 1.</p>
                   ) : null}
 
-                  {selectedYesterdayItems.map((item) => (
+                  {selectedYesterdayItems.map((item) => {
+                    const safeJiraUrl = toSafeHttpUrl(item.jiraUrl)
+                    return (
                     <div key={item.issueKey} className="group flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <p className="leading-snug text-[#111111]">
                           <span>{activeConfig.reporterPrefix} - </span>
-                          <a
-                            href={item.jiraUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-medium text-[#1D4ED8] underline decoration-[#BFDBFE] hover:decoration-[#1D4ED8]"
-                          >
-                            {item.issueKey} - {item.summary}
-                          </a>
+                          {safeJiraUrl ? (
+                            <a
+                              href={safeJiraUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-medium text-[#1D4ED8] underline decoration-[#BFDBFE] hover:decoration-[#1D4ED8]"
+                            >
+                              {item.issueKey} - {item.summary}
+                            </a>
+                          ) : (
+                            <span className="font-medium text-[#111111]">
+                              {item.issueKey} - {item.summary}
+                            </span>
+                          )}
                           {item.statusName ? (
                             <span className="ml-1 font-semibold uppercase text-[#111111]">· {item.statusName}</span>
                           ) : null}
@@ -1073,6 +1097,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                         type="button"
                         onClick={() => void copySingleLineUrl(item, `y-${item.issueKey}`)}
                         title={`Copy URL thuần: ${activeConfig.reporterPrefix} - ${item.jiraUrl}`}
+                        aria-label={`Copy URL ${item.issueKey}`}
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717A] hover:bg-[#EAEAEA] hover:text-[#111111]"
                       >
                         {copiedId === `y-${item.issueKey}` ? (
@@ -1082,7 +1107,8 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                         )}
                       </button>
                     </div>
-                  ))}
+                    )
+                  })}
 
                   {yesterdayCustomLines.map((line, idx) => (
                     <div key={`${line}-${idx}`} className="flex items-center justify-between gap-2 text-[#111111]">
@@ -1153,23 +1179,32 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                     <p className="text-[#71717A]">Tick task/bug ở cột bên trái để thêm vào Kế hoạch hôm nay.</p>
                   ) : null}
 
-                  {selectedTodayItems.map((item) => (
+                  {selectedTodayItems.map((item) => {
+                    const safeJiraUrl = toSafeHttpUrl(item.jiraUrl)
+                    return (
                     <div key={item.issueKey} className="group flex items-start justify-between gap-2">
                       <p className="min-w-0 flex-1 leading-snug text-[#111111]">
                         <span>{activeConfig.reporterPrefix} - </span>
-                        <a
-                          href={item.jiraUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-medium text-[#1D4ED8] underline decoration-[#BFDBFE] hover:decoration-[#1D4ED8]"
-                        >
-                          {item.issueKey} - {item.summary}
-                        </a>
+                        {safeJiraUrl ? (
+                          <a
+                            href={safeJiraUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-medium text-[#1D4ED8] underline decoration-[#BFDBFE] hover:decoration-[#1D4ED8]"
+                          >
+                            {item.issueKey} - {item.summary}
+                          </a>
+                        ) : (
+                          <span className="font-medium text-[#111111]">
+                            {item.issueKey} - {item.summary}
+                          </span>
+                        )}
                       </p>
                       <button
                         type="button"
                         onClick={() => void copySingleLineUrl(item, `t-${item.issueKey}`)}
                         title={`Copy URL thuần: ${activeConfig.reporterPrefix} - ${item.jiraUrl}`}
+                        aria-label={`Copy URL ${item.issueKey}`}
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717A] hover:bg-[#EAEAEA] hover:text-[#111111]"
                       >
                         {copiedId === `t-${item.issueKey}` ? (
@@ -1179,7 +1214,8 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                         )}
                       </button>
                     </div>
-                  ))}
+                    )
+                  })}
 
                   {todayCustomLines.map((line, idx) => (
                     <div key={`${line}-${idx}`} className="flex items-center justify-between gap-2 text-[#111111]">

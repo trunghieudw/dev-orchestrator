@@ -767,6 +767,7 @@ export type DirectHandoffResult = {
   ok: boolean
   comment: { ok: boolean; error?: string } | null
   transition: { ok: boolean; error?: string } | null
+  assigned?: { ok: true; assignee: string } | { ok: false; error: string } | null
   warnings: string[]
 }
 

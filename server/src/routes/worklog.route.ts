@@ -7,10 +7,10 @@ import {
   addWorklog,
   applyPostWorklogHandoff,
   deleteWorklog,
+  executeDirectHandoff,
   getTransitions,
   getWorklogs,
   prepareAutoEstimate,
-  transitionIssue,
 } from '../services/jira.service'
 import { invalidateActivityCache } from '../services/activity.service'
 import { getTaskCommits, getTaskQaHandoff } from '../services/git.service'
@@ -186,40 +186,14 @@ worklogRouter.delete('/tasks/:key/worklogs/:worklogId', async (req, res, next) =
 const directHandoffSchema = z.object({
   commentBody: z.string().trim().max(10000).optional(),
   transitionId: z.string().trim().regex(/^\d+$/).optional(),
+  assignToReporter: z.boolean().optional(),
 })
 
 worklogRouter.post('/tasks/:key/handoff', async (req, res, next) => {
   try {
     const body = directHandoffSchema.parse(req.body ?? {})
-    if (!body.commentBody && !body.transitionId) {
-      throw new ApiError(400, 'Cần nội dung comment QA hoặc transition để bàn giao')
-    }
-    let transition: { ok: boolean; error?: string } | null = null
-    let comment: { ok: boolean; error?: string } | null = null
-    const warnings: string[] = []
-
-    if (body.commentBody) {
-      try {
-        await addComment(req.params.key, body.commentBody)
-        comment = { ok: true }
-      } catch (error) {
-        const message = errorMessage(error)
-        comment = { ok: false, error: message }
-        warnings.push(`Không gửi được comment QA: ${message}`)
-      }
-    }
-    if (body.transitionId) {
-      try {
-        await transitionIssue(req.params.key, body.transitionId)
-        transition = { ok: true }
-      } catch (error) {
-        const message = errorMessage(error)
-        transition = { ok: false, error: message }
-        warnings.push(`Không chuyển được trạng thái: ${message}`)
-      }
-    }
-
-    res.json({ ok: warnings.length === 0, comment, transition, warnings })
+    const result = await executeDirectHandoff(req.params.key, body)
+    res.json(result)
   } catch (error) {
     reject(error, next)
   }

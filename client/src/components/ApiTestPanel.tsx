@@ -50,6 +50,7 @@ import {
 } from '../../../server/src/utils/api-test'
 import { ConfirmModal } from './ConfirmModal'
 import { StatusBadge } from './StatusBadge'
+import { toSafeHttpUrl } from '../utils/safe-url'
 
 type Props = {
   taskKey: string
@@ -57,7 +58,7 @@ type Props = {
   summary: string
   preferredEnvKind?: 'local' | 'staging' | null
   onNotify: (message: string, tone: 'ok' | 'err') => void
-  onCopy: (text: string) => void
+  onCopy: (text: string, successMessage?: string) => void
 }
 
 const METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
@@ -195,6 +196,9 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
   const [lastExportData, setLastExportData] = useState<{ filename: string; collection: unknown } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const appliedPreferredRef = useRef<string | null>(null)
+  const preferredEnvKindRef = useRef(preferredEnvKind)
+  preferredEnvKindRef.current = preferredEnvKind
 
   const loadAll = useCallback(async () => {
     setLoading(true)
@@ -203,9 +207,16 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
       setEnvironments(envRes.environments)
       setPostmanSyncConfigured(envRes.postmanSyncConfigured)
       setActiveEnvId((current) => {
-        if (preferredEnvKind) {
-          const preferred = envRes.environments.find((item) => item.kind === preferredEnvKind)
-          if (preferred) return preferred.id
+        const pref = preferredEnvKindRef.current
+        if (pref) {
+          const token = `${taskKey}:${pref}`
+          if (appliedPreferredRef.current !== token) {
+            const preferred = envRes.environments.find((item) => item.kind === pref)
+            if (preferred) {
+              appliedPreferredRef.current = token
+              return preferred.id
+            }
+          }
         }
         return envRes.environments.some((item) => item.id === current)
           ? current
@@ -234,10 +245,30 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
   }, [])
 
   useEffect(() => {
-    if (!preferredEnvKind || environments.length === 0) return
+    if (!preferredEnvKind) {
+      appliedPreferredRef.current = null
+      return
+    }
+    if (environments.length === 0) return
+    const token = `${taskKey}:${preferredEnvKind}`
+    if (appliedPreferredRef.current === token) return
     const match = environments.find((env) => env.kind === preferredEnvKind)
-    if (match) setActiveEnvId(match.id)
-  }, [preferredEnvKind, environments])
+    if (match) {
+      setActiveEnvId(match.id)
+      appliedPreferredRef.current = token
+    }
+  }, [taskKey, preferredEnvKind, environments])
+
+  useEffect(() => {
+    if (!curlModalOpen) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !curlBusy) {
+        setCurlModalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [curlModalOpen, curlBusy])
 
   const activeEnv = useMemo(
     () => environments.find((env) => env.id === activeEnvId) ?? environments[0] ?? null,
@@ -953,7 +984,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                     {activeEnv.consoleCopySnippet?.trim() ? (
                       <button
                         type="button"
-                        onClick={() => onCopy(activeEnv.consoleCopySnippet!.trim())}
+                        onClick={() => onCopy(activeEnv.consoleCopySnippet!.trim(), 'Đã copy lệnh lấy token từ FE')}
                         className="btn btn-xs"
                         title="Sao chép lệnh Console cục bộ để lấy token từ trình duyệt FE"
                       >
@@ -1219,9 +1250,9 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                 placeholder="Gắn link Postman Collection / Request của task (tự chèn vào phiếu QA)..."
                 className="field text-xs"
               />
-              {postmanLinkDraft.trim() ? (
+              {toSafeHttpUrl(postmanLinkDraft) ? (
                 <a
-                  href={postmanLinkDraft.trim()}
+                  href={toSafeHttpUrl(postmanLinkDraft)}
                   target="_blank"
                   rel="noreferrer"
                   className="btn btn-xs shrink-0"
@@ -1275,7 +1306,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
               </span>
               <button
                 type="button"
-                onClick={() => onCopy(suite.exportedCollectionPath!)}
+                onClick={() => onCopy(suite.exportedCollectionPath!, 'Đã copy đường dẫn Postman Collection')}
                 className="btn btn-xs btn-ghost shrink-0"
               >
                 <Copy size={12} strokeWidth={1.5} />
@@ -1376,7 +1407,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onCopy(buildCurlCommand(activeCase, activeEnv, { maskToken: true }))}
+                        onClick={() => onCopy(buildCurlCommand(activeCase, activeEnv, { maskToken: true }), 'Đã copy lệnh cURL')}
                         className="btn btn-xs"
                         title="Copy lệnh cURL (tự giữ {{accessToken}} an toàn)"
                       >
@@ -1388,6 +1419,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                         onClick={() => setPendingDeleteCase(activeCase)}
                         className="icon-btn icon-btn-sm"
                         title="Xóa endpoint này"
+                        aria-label="Xóa endpoint này"
                       >
                         <Trash2 size={14} strokeWidth={1.5} />
                       </button>
@@ -1631,7 +1663,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                         </div>
                         <button
                           type="button"
-                          onClick={() => onCopy(activeCase.lastRun?.responseBody ?? '')}
+                          onClick={() => onCopy(activeCase.lastRun?.responseBody ?? '', 'Đã copy Response Body')}
                           className="btn btn-xs"
                         >
                           <Copy size={12} strokeWidth={1.5} />
@@ -1669,13 +1701,25 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
       {/* Paste cURL Modal */}
       {curlModalOpen ? (
         <div className="modal-backdrop" onClick={() => !curlBusy && setCurlModalOpen(false)}>
-          <div className="modal !max-w-xl" onClick={(event) => event.stopPropagation()}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Dán lệnh cURL"
+            className="modal !max-w-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
               <h2 className="section-title flex items-center gap-2">
                 <Terminal size={17} strokeWidth={1.5} className="text-[#52525B]" />
                 Dán lệnh cURL (từ Swagger UI / DevTools / Postman)
               </h2>
-              <button type="button" onClick={() => setCurlModalOpen(false)} className="icon-btn icon-btn-sm">
+              <button
+                type="button"
+                onClick={() => setCurlModalOpen(false)}
+                className="icon-btn icon-btn-sm"
+                title="Đóng"
+                aria-label="Đóng hộp thoại cURL"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>

@@ -86,13 +86,6 @@ function shortName(name: string | null): string {
   return text.split(/\s+/)[0] || 'bạn'
 }
 
-function hoursLabel(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds))
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.round((total % 3600) / 60)
-  return `${hours}h ${minutes === 60 ? 0 : minutes}m`
-}
-
 function repoShortLabel(id: string, repos: HealthRepo[]): string {
   if (id === 'be') return 'BE'
   if (id === 'admin') return 'Admin FE'
@@ -509,7 +502,7 @@ export function OverviewPage({
               ) : null}
             </h2>
             <p className="mt-3 text-[28px] font-medium tabular-nums tracking-tight text-[#111]">
-              {hoursLabel(logged)} <span className="text-[16px] text-[#71717a]">/ {targetHours}h ({percent}%)</span>
+              {formatHoursMinutes(logged)} <span className="text-[16px] text-[#71717a]">/ {targetHours}h ({percent}%)</span>
             </p>
             <div className="meter mt-3">
               {barSegs.loggedPct > 0 ? (
@@ -584,7 +577,7 @@ export function OverviewPage({
               Active Sprint
             </h2>
             <p className="mt-3 text-[28px] font-medium tabular-nums tracking-tight text-[#111]">
-              Còn {hoursLabel(sprint?.totalRemainingSeconds ?? 0)}
+              Còn {formatHoursMinutes(sprint?.totalRemainingSeconds ?? 0)}
             </p>
             <p className="mt-1 flex flex-wrap items-center text-[13px] text-[#71717a]">
               <span>{sprint ? `${sprint.doneTasks}/${sprint.totalTasks} tasks` : 'Chưa đọc được sprint'}</span>

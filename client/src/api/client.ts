@@ -344,7 +344,7 @@ export function getTaskQaHandoff(
 
 export function postTaskDirectHandoff(
   key: string,
-  body: { commentBody?: string; transitionId?: string },
+  body: { commentBody?: string; transitionId?: string; assignToReporter?: boolean },
 ): Promise<DirectHandoffResult> {
   return request(`/api/jira/tasks/${encodeURIComponent(key)}/handoff`, {
     method: 'POST',

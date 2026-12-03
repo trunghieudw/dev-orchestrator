@@ -13,8 +13,27 @@ type Props = {
   onNotify: (message: string, tone: 'ok' | 'err') => void
 }
 
+type WorkBlockDraft = {
+  clientKey: string
+  start: string
+  end: string
+}
+
+type ConfigDraft = Omit<DailyConfig, 'workBlocks'> & {
+  workBlocks: WorkBlockDraft[]
+}
+
+let blockSeq = 0
+function nextBlockKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  blockSeq += 1
+  return `block-${Date.now()}-${blockSeq}`
+}
+
 export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
-  const [config, setConfig] = useState<DailyConfig | null>(null)
+  const [config, setConfig] = useState<ConfigDraft | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [skipDate, setSkipDate] = useState('')
@@ -23,7 +42,16 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
     let cancelled = false
     void getDailyConfig()
       .then((data) => {
-        if (!cancelled) setConfig(data)
+        if (!cancelled) {
+          setConfig({
+            ...data,
+            workBlocks: data.workBlocks.map((block) => ({
+              clientKey: nextBlockKey(),
+              start: block.start,
+              end: block.end,
+            })),
+          })
+        }
       })
       .catch((loadError: unknown) => onNotify(errorText(loadError), 'err'))
       .finally(() => {
@@ -34,7 +62,15 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
     }
   }, [onNotify])
 
-  function patch(partial: Partial<DailyConfig>) {
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !saving) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose, saving])
+
+  function patch(partial: Partial<ConfigDraft>) {
     setConfig((current) => (current ? { ...current, ...partial } : current))
   }
 
@@ -68,6 +104,7 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
     try {
       await putDailyConfig({
         ...config,
+        workBlocks: config.workBlocks.map(({ start, end }) => ({ start, end })),
         fallbackTaskKey: fallback,
         fixedTasks: fixedTasks.map((task) => ({ ...task, issueKey: task.issueKey.trim().toUpperCase() })),
       })
@@ -82,7 +119,13 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
 
   return createPortal(
     <div className="drawer-backdrop" onClick={onClose}>
-      <div className="drawer" onClick={(event) => event.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Cấu hình Auto 9h"
+        className="drawer"
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--line)] px-4 py-3">
           <h2 className="section-title flex items-center gap-2">
             <Settings size={18} strokeWidth={1.5} className="text-[#52525B]" />
@@ -112,10 +155,11 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
               <div className="label">Khung giờ làm việc</div>
               <div className="mt-1 space-y-1">
                 {config.workBlocks.map((block, index) => (
-                  <div key={`${block.start}-${index}`} className="flex items-center gap-2">
+                  <div key={block.clientKey} className="flex items-center gap-2">
                     <input
                       type="time"
                       value={block.start}
+                      aria-label={`Giờ bắt đầu khung ${index + 1}`}
                       onChange={(event) =>
                         patch({
                           workBlocks: config.workBlocks.map((item, itemIndex) => (itemIndex === index ? { ...item, start: event.target.value } : item)),
@@ -127,6 +171,7 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
                     <input
                       type="time"
                       value={block.end}
+                      aria-label={`Giờ kết thúc khung ${index + 1}`}
                       onChange={(event) =>
                         patch({
                           workBlocks: config.workBlocks.map((item, itemIndex) => (itemIndex === index ? { ...item, end: event.target.value } : item)),
@@ -147,7 +192,11 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
               </div>
               <button
                 type="button"
-                onClick={() => patch({ workBlocks: [...config.workBlocks, { start: '18:00', end: '19:00' }] })}
+                onClick={() =>
+                  patch({
+                    workBlocks: [...config.workBlocks, { clientKey: nextBlockKey(), start: '18:00', end: '19:00' }],
+                  })
+                }
                 className="btn btn-ghost btn-xs mt-1"
               >
                 Thêm khung

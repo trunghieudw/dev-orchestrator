@@ -96,6 +96,16 @@ export function App() {
   const desktop = useDesktopBridge({ onQuickNote: () => setNotesOpen(true) })
   const consumedExports = useRef(new Set<number>())
   const exportLock = useRef(false)
+  const toastTimerRef = useRef<number | null>(null)
+  const openTaskSeqRef = useRef(0)
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
 
   const consumeExport = useCallback((token: number) => {
     if (token <= 0 || consumedExports.current.has(token)) return false
@@ -120,18 +130,24 @@ export function App() {
 
   const notify = useCallback((message: string, tone: 'ok' | 'err') => {
     setToast({ message, tone })
-    window.setTimeout(() => setToast(null), 4000)
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null
+      setToast(null)
+    }, 4000)
   }, [])
 
   const copyText = useCallback(
-    async (text: string) => {
+    async (text: string, successMessage = 'Đã copy vào clipboard') => {
       if (!text.trim()) {
-        notify('Kickoff prompt còn trống', 'err')
+        notify('Không có nội dung để copy', 'err')
         return
       }
       try {
         await navigator.clipboard.writeText(text)
-        notify('Đã copy kickoff prompt', 'ok')
+        notify(successMessage, 'ok')
       } catch {
         notify('Không copy được clipboard', 'err')
       }
@@ -200,6 +216,7 @@ export function App() {
 
   const openTask = useCallback(
     async (key: string, options?: { forAudit?: boolean }) => {
+      const reqId = ++openTaskSeqRef.current
       setView('workspace')
       setSelectedKey(key)
       setApiPreferredEnv(null)
@@ -212,14 +229,18 @@ export function App() {
       setContextLoading(true)
       try {
         const data = await getTaskContext(key)
+        if (openTaskSeqRef.current !== reqId) return
         setContext(data)
         if (!options?.forAudit) {
           setIssues((current) => (current.some((issue) => issue.key === data.issue.key) ? current : [data.issue, ...current]))
         }
       } catch (error) {
+        if (openTaskSeqRef.current !== reqId) return
         notify(errorText(error), 'err')
       } finally {
-        setContextLoading(false)
+        if (openTaskSeqRef.current === reqId) {
+          setContextLoading(false)
+        }
       }
     },
     [notify],
@@ -490,7 +511,15 @@ export function App() {
     return (
       <>
         <StorageGuardScreen guard={activeStorageGuard} about={aboutInfo} onNotify={notify} />
-        {toast ? <div className={toast.tone === 'ok' ? 'toast toast-ok' : 'toast toast-err'}>{toast.message}</div> : null}
+        {toast ? (
+          <div
+            role={toast.tone === 'err' ? 'alert' : 'status'}
+            aria-live={toast.tone === 'err' ? 'assertive' : 'polite'}
+            className={toast.tone === 'ok' ? 'toast toast-ok' : 'toast toast-err'}
+          >
+            {toast.message}
+          </div>
+        ) : null}
       </>
     )
   }
@@ -737,7 +766,7 @@ export function App() {
                     key={selectedKey}
                     taskKey={selectedKey}
                     onNotify={notify}
-                    onCopy={(text) => void copyText(text)}
+                    onCopy={(text, message) => void copyText(text, message)}
                     onAuditUpdated={handleAuditUpdated}
                     onOpenApiStaging={() => {
                       setApiPreferredEnv('staging')
@@ -820,7 +849,7 @@ export function App() {
                       healthRepos={health?.repos ?? []}
                       tasksRoot={health?.aiTasksRoot.path ?? '~/.dev-orchestrator/tasks'}
                       onNotify={notify}
-                      onCopy={(text) => void copyText(text)}
+                      onCopy={(text, message) => void copyText(text, message)}
                       onGitResult={setGitModal}
                     />
                   ) : pane === 'api' ? (
@@ -831,7 +860,7 @@ export function App() {
                       summary={context.issue.summary}
                       preferredEnvKind={apiPreferredEnv}
                       onNotify={notify}
-                      onCopy={(text) => void copyText(text)}
+                      onCopy={(text, message) => void copyText(text, message)}
                     />
                   ) : (
                     <WorklogPanel
@@ -868,9 +897,17 @@ export function App() {
         kickoff={gitModal?.kickoff ?? ''}
         results={gitModal?.results ?? []}
         onClose={() => setGitModal(null)}
-        onCopy={(text) => void copyText(text)}
+        onCopy={(text, message) => void copyText(text, message)}
       />
-      {toast ? <div className={toast.tone === 'ok' ? 'toast toast-ok' : 'toast toast-err'}>{toast.message}</div> : null}
+      {toast ? (
+        <div
+          role={toast.tone === 'err' ? 'alert' : 'status'}
+          aria-live={toast.tone === 'err' ? 'assertive' : 'polite'}
+          className={toast.tone === 'ok' ? 'toast toast-ok' : 'toast toast-err'}
+        >
+          {toast.message}
+        </div>
+      ) : null}
       <QuickNoteDrawer open={notesOpen} notesTick={notesTick} onClose={() => setNotesOpen(false)} onNotesChanged={bumpNotes} onNotify={notify} />
       <FloatingNoteAssistant
         notesTick={notesTick}
