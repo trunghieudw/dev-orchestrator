@@ -1,23 +1,31 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { BRANCH_NAME_RE, buildDailyLogArgs, groupDailyCommits, isValidBranchName, parseDailyGitShortstat, parseGitLog } from './git.service'
+import {
+  BRANCH_NAME_RE,
+  buildDailyLogArgs,
+  commitMatchesIssueKey,
+  groupDailyCommits,
+  isValidBranchName,
+  parseDailyGitShortstat,
+  parseGitLog,
+} from './git.service'
 
 describe('branch name regex', () => {
   it('chấp nhận feature, bugfix, hotfix đúng dạng', () => {
-    assert.equal(isValidBranchName('feature/ERP-8173-nhap-da-mop-tu-san-xuat'), true)
-    assert.equal(isValidBranchName('bugfix/ERP-1-a'), true)
+    assert.equal(isValidBranchName('feature/ACME-1040-sync-inventory-batch'), true)
+    assert.equal(isValidBranchName('bugfix/ACME-1-a'), true)
     assert.equal(isValidBranchName('hotfix/ABC-10-fix-1'), true)
-    assert.match('feature/ERP-8194-nhap-da-mop-tu-san-xuat', BRANCH_NAME_RE)
+    assert.match('feature/ACME-1042-sync-inventory-batch', BRANCH_NAME_RE)
   })
 
   it('chặn breakout và tên lệch chuẩn', () => {
-    assert.equal(isValidBranchName('feature/erp-8173-x'), false)
-    assert.equal(isValidBranchName('release/ERP-1-x'), false)
-    assert.equal(isValidBranchName('feature/ERP-8173'), false)
-    assert.equal(isValidBranchName('feature/ERP-1-Slug'), false)
-    assert.equal(isValidBranchName('feature/ERP-1-slug; rm -rf /'), false)
-    assert.equal(isValidBranchName('feature/ERP-1-slug && calc'), false)
-    assert.equal(isValidBranchName('feature/ERP-1-slug\norigin/staging'), false)
+    assert.equal(isValidBranchName('feature/acme-1040-x'), false)
+    assert.equal(isValidBranchName('release/ACME-1-x'), false)
+    assert.equal(isValidBranchName('feature/ACME-1040'), false)
+    assert.equal(isValidBranchName('feature/ACME-1-Slug'), false)
+    assert.equal(isValidBranchName('feature/ACME-1-slug; rm -rf /'), false)
+    assert.equal(isValidBranchName('feature/ACME-1-slug && calc'), false)
+    assert.equal(isValidBranchName('feature/ACME-1-slug\norigin/staging'), false)
   })
 })
 
@@ -60,9 +68,20 @@ describe('daily git log', () => {
 
 describe('parseGitLog', () => {
   it('splits hash, iso date, and subject on the first two pipes', () => {
-    const commits = parseGitLog('abc1234|2026-12-02 08:30:00 +0700|[ERP-8194] - Fix|extra\n')
+    const commits = parseGitLog('abc1234|2026-12-02 08:30:00 +0700|[ACME-1042] - Fix|extra\n')
     assert.deepEqual(commits, [
-      { hash: 'abc1234', date: '2026-12-02 08:30:00 +0700', subject: '[ERP-8194] - Fix|extra' },
+      { hash: 'abc1234', date: '2026-12-02 08:30:00 +0700', subject: '[ACME-1042] - Fix|extra' },
     ])
+  })
+})
+
+describe('commitMatchesIssueKey', () => {
+  it('matches exact issue key boundary and rejects numeric prefix collisions like PROJ-10', () => {
+    assert.equal(commitMatchesIssueKey('[PROJ-1] - Fix login', 'PROJ-1'), true)
+    assert.equal(commitMatchesIssueKey('PROJ-1: Fix login', 'PROJ-1'), true)
+    assert.equal(commitMatchesIssueKey('Merge branch feature/PROJ-1-login', 'PROJ-1'), true)
+    assert.equal(commitMatchesIssueKey('[PROJ-10] - Unrelated ticket', 'PROJ-1'), false)
+    assert.equal(commitMatchesIssueKey('[PROJ-100] - Unrelated ticket', 'PROJ-1'), false)
+    assert.equal(commitMatchesIssueKey('MYPROJ-1 - Different project', 'PROJ-1'), false)
   })
 })

@@ -1,6 +1,8 @@
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { CURRENT_SCHEMA_VERSION, getConfig, ISSUE_KEY_RE } from '../config'
+import { recordDiagnosticLog } from '../utils/diagnostics'
 import { ApiError } from '../utils/http'
 import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
 import { SchemaVersionTooNewError } from '../utils/storage-guard'
@@ -192,12 +194,34 @@ function sanitizeNote(value: unknown): DevNote | null {
   }
 }
 
+async function backupCorruptNotesFile(targetPath: string): Promise<string | null> {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const backupPath = `${targetPath}.corrupt.${stamp}.bak`
+  try {
+    await fs.copyFile(targetPath, backupPath)
+    return backupPath
+  } catch {
+    return null
+  }
+}
+
 async function readAll(): Promise<DevNote[]> {
+  const target = notesPath()
   let raw: unknown
   try {
-    raw = await readJsonFile(notesPath())
+    raw = await readJsonFile(target)
   } catch (error) {
     if (error instanceof SchemaVersionTooNewError) throw error
+    if (error instanceof SyntaxError) {
+      const backupPath = await backupCorruptNotesFile(target)
+      recordDiagnosticLog(
+        'warn',
+        'notes',
+        backupPath
+          ? `File dev-notes.json bị lỗi JSON; đã sao lưu bản gốc tại ${path.basename(backupPath)} trước khi dùng danh sách rỗng.`
+          : 'File dev-notes.json bị lỗi JSON; tạm trả danh sách rỗng.',
+      )
+    }
     return []
   }
   const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && Array.isArray((raw as { notes?: unknown }).notes) ? (raw as { notes: unknown[] }).notes : []
@@ -513,11 +537,11 @@ export async function queueNoteForWorklog(
     const current = notes[index]!
     const targetKey = overrideKey || current.linkedIssueKey || (ISSUE_KEY_RE.test(fallbackKey) ? fallbackKey : '')
     if (!targetKey || !ISSUE_KEY_RE.test(targetKey)) {
-      throw new ApiError(400, 'Cần gắn mã issue (#ERP-xxxx) hoặc đặt Task dự phòng trước khi nạp vào 9h')
+      throw new ApiError(400, 'Cần gắn mã issue (#ACME-1042) hoặc đặt Task dự phòng trước khi nạp vào 9h')
     }
     const next: DevNote = {
       ...current,
-      linkedIssueKey: current.linkedIssueKey ?? targetKey,
+      linkedIssueKey: overrideKey ?? current.linkedIssueKey ?? targetKey,
       queuedForWorklog: true,
     }
     notes[index] = next

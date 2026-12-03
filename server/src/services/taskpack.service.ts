@@ -68,7 +68,7 @@ function safeKey(raw: string, label: string): string {
   try {
     return normalizeIssueKey(raw)
   } catch {
-    throw new ApiError(400, `${label} không hợp lệ`, 'Chỉ nhận dạng ERP-8173')
+    throw new ApiError(400, `${label} không hợp lệ`, 'Chỉ nhận dạng ACME-1042')
   }
 }
 

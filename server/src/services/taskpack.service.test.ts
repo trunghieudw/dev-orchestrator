@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { reloadConfig } from '../config'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
 import {
   decodeImageDataUrl,
   generateTaskPack,
@@ -15,28 +15,28 @@ import {
 
 const input: TaskPackInput = {
   issue: {
-    key: 'ERP-8194',
-    summary: '[DEV][BE] Nhập vật tư từ sản xuất',
-    url: 'https://jira.example.com/browse/ERP-8194',
+    key: 'ACME-1042',
+    summary: '[DEV][BE] Đồng bộ phiếu tồn kho theo lô',
+    url: 'https://jira.example.com/browse/ACME-1042',
   },
   parent: {
-    key: 'ERP-8173',
-    summary: '[GSW] Nhập vật tư từ sản xuất',
-    url: 'https://jira.example.com/browse/ERP-8173',
+    key: 'ACME-1040',
+    summary: '[APP] Quản lý tồn kho theo lô',
+    url: 'https://jira.example.com/browse/ACME-1040',
   },
-  folderKey: 'ERP-8173',
+  folderKey: 'ACME-1040',
   confluenceDocs: [],
   figmaUrls: ['https://www.figma.com/design/abc/sample'],
   selectedRepos: [
     {
       repoId: 'be',
-      branchName: 'feature/ERP-8194-nhap-vat-tu-tu-san-xuat',
-      commitPrefix: '[ERP-8194]',
+      branchName: 'feature/ACME-1042-dong-bo-phieu-ton-kho',
+      commitPrefix: '[ACME-1042]',
     },
     {
       repoId: 'admin',
-      branchName: 'feature/ERP-8268-nhap-vat-tu-tu-san-xuat',
-      commitPrefix: '[ERP-8268]',
+      branchName: 'feature/ACME-1048-dong-bo-phieu-ton-kho',
+      commitPrefix: '[ACME-1048]',
     },
   ],
   extraNotes: '',
@@ -46,9 +46,12 @@ const TINY_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 let configTmpDir = ''
+let prevHomeEnv: string | undefined
 
 before(async () => {
   configTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'taskpack-cfg-'))
+  prevHomeEnv = process.env.DEV_ORCHESTRATOR_HOME
+  process.env.DEV_ORCHESTRATOR_HOME = configTmpDir
   await fs.writeFile(path.join(configTmpDir, '.env'), 'PORT=3456\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
   await fs.writeFile(
     path.join(configTmpDir, 'workspace.config.json'),
@@ -69,21 +72,23 @@ before(async () => {
 })
 
 after(async () => {
-  reloadConfig()
+  if (prevHomeEnv === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+  else process.env.DEV_ORCHESTRATOR_HOME = prevHomeEnv
+  resetConfigCacheForTests()
   if (configTmpDir) await fs.rm(configTmpDir, { recursive: true, force: true })
 })
 
 describe('renderKickoff', () => {
   it('khóa SSOT, nhánh, commit và STOP trước code', () => {
-    const markdown = renderKickoff(input, 'ERP-8173', 'origin/staging')
-    assert.match(markdown, /@\.ai\/tasks\/ERP-8173\/spec\.md/)
+    const markdown = renderKickoff(input, 'ACME-1040', 'origin/staging')
+    assert.match(markdown, /@\.ai\/tasks\/ACME-1040\/spec\.md/)
     assert.match(markdown, /origin\/staging/)
     assert.match(markdown, /sample-be/)
     assert.match(markdown, /sample-admin/)
-    assert.match(markdown, /feature\/ERP-8194-nhap-vat-tu-tu-san-xuat/)
-    assert.match(markdown, /feature\/ERP-8268-nhap-vat-tu-tu-san-xuat/)
-    assert.match(markdown, /\[ERP-8194\] - /)
-    assert.match(markdown, /\[ERP-8268\] - /)
+    assert.match(markdown, /feature\/ACME-1042-dong-bo-phieu-ton-kho/)
+    assert.match(markdown, /feature\/ACME-1048-dong-bo-phieu-ton-kho/)
+    assert.match(markdown, /\[ACME-1042\] - /)
+    assert.match(markdown, /\[ACME-1048\] - /)
     assert.match(markdown, /mỗi repo một nhánh/)
     assert.match(markdown, /Phase 1/)
     assert.match(markdown, /Phase 4/)
@@ -131,7 +136,7 @@ describe('taskpack image assets & Description', () => {
         dryRun: false,
       }
 
-      const specPreview = renderSpec(packInput, 'ERP-8173')
+      const specPreview = renderSpec(packInput, 'ACME-1040')
       assert.match(specPreview, /\.\/assets\/jira-10293-bug-inline\.png/)
       assert.match(specPreview, /### Hình ảnh đính kèm Jira/)
       assert.match(specPreview, /\.\/assets\/jira-10294-extra-screen\.jpg/)
@@ -153,8 +158,8 @@ describe('taskpack image assets & Description', () => {
       assert.equal(result.savedAssets?.length, 3)
       assert.match(result.kickoffMarkdown, /Hình ảnh tham chiếu \(3 ảnh\)/)
 
-      const pastedStat = await fs.stat(path.join(tempRoot, 'ERP-8173', 'assets', 'paste-01.png'))
-      const jiraStat = await fs.stat(path.join(tempRoot, 'ERP-8173', 'assets', 'jira-10293-bug-inline.png'))
+      const pastedStat = await fs.stat(path.join(tempRoot, 'ACME-1040', 'assets', 'paste-01.png'))
+      const jiraStat = await fs.stat(path.join(tempRoot, 'ACME-1040', 'assets', 'jira-10293-bug-inline.png'))
       assert.ok(pastedStat.size > 0)
       assert.ok(jiraStat.size > 0)
     } finally {

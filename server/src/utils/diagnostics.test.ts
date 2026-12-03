@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { createApp } from '../app'
-import { reloadConfig } from '../config'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { resetBuildInfoCache } from './build-info'
 import {
   buildDiagnosticsBundle,
@@ -37,7 +37,7 @@ afterEach(() => {
   if (prevConfluencePat === undefined) delete process.env.CONFLUENCE_PAT
   else process.env.CONFLUENCE_PAT = prevConfluencePat
 
-  reloadConfig({ migrateLegacy: false })
+  resetConfigCacheForTests()
 
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
@@ -90,13 +90,13 @@ describe('diagnostics', () => {
         schemaVersion: 1,
         jiraBaseUrl: 'https://jira.internal-only.example',
         confluenceBaseUrl: 'https://wiki.internal-only.example',
-        aiTasksRoot: 'D:/SecretWorkspace/ai-tasks',
+        aiTasksRoot: '/tmp/secret-workspace/ai-tasks',
         defaultBaseBranch: 'origin/staging',
         repos: [
           {
             id: 'be',
             name: 'acme-secret-repo',
-            path: 'D:/SecretWorkspace/acme-secret-repo',
+            path: '/tmp/secret-workspace/acme-secret-repo',
             matchKeywords: ['[BE]'],
           },
         ],
@@ -137,5 +137,59 @@ describe('diagnostics', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+
+  it('redacts array-form api-environments variables, Windows backslash repo paths, and preserves generic words like node/core', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-orch-diag-arr-'))
+    tempDirs.push(home)
+    fs.mkdirSync(path.join(home, 'data'), { recursive: true })
+    fs.writeFileSync(path.join(home, '.env'), 'PORT=3099\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
+    fs.writeFileSync(
+      path.join(home, 'workspace.config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        jiraBaseUrl: 'https://jira.example.local',
+        confluenceBaseUrl: 'https://wiki.example.local',
+        aiTasksRoot: '/workspace/private-tasks',
+        defaultBaseBranch: 'origin/staging',
+        repos: [
+          {
+            id: 'be',
+            name: 'core',
+            path: '/workspace/private-core-repo',
+            matchKeywords: ['[BE]'],
+          },
+        ],
+      }),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(home, 'data', 'api-environments.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        environments: [
+          {
+            id: 'staging',
+            accessToken: 'jwt-arr-secret-111',
+            variables: [
+              { key: 'apiKey', value: 'kv-secret-key-222', enabled: true },
+              { key: 'warehouseId', value: 'WH-PUBLIC', enabled: true },
+            ],
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    process.env.DEV_ORCHESTRATOR_HOME = home
+    reloadConfig({ homeDir: home, overrideEnv: true, migrateLegacy: false })
+
+    const cleaned = redactSensitiveText(
+      'Node v20 on core failed at \\workspace\\private-core-repo with kv-secret-key-222 and jwt-arr-secret-111',
+    )
+    assert.equal(cleaned.includes('kv-secret-key-222'), false)
+    assert.equal(cleaned.includes('jwt-arr-secret-111'), false)
+    assert.equal(cleaned.includes('private-core-repo'), false)
+    assert.equal(cleaned.includes('Node v20 on core'), true)
   })
 })

@@ -76,7 +76,7 @@ function runGit(repoPath: string, args: string[], extraEnv?: Record<string, stri
   return new Promise((resolve) => {
     execFile(
       'git',
-      args,
+      ['-c', 'core.quotepath=false', ...args],
       {
         cwd: repoPath,
         windowsHide: true,
@@ -452,7 +452,19 @@ async function readCommits(repoPath: string, args: string[]): Promise<{ ok: bool
   return { ok: true, commits: parseGitLog(result.stdout), error: null }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function commitMatchesIssueKey(subject: string, issueKey: string): boolean {
+  const cleanKey = issueKey.trim()
+  if (!cleanKey) return false
+  const boundaryRe = new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(cleanKey)}(?![0-9])`, 'i')
+  return boundaryRe.test(subject)
+}
+
 async function commitsForRepo(repo: RepoConfig, taskKey: string): Promise<RepoTaskCommits> {
+  const baseBranch = getConfig().defaultBaseBranch?.trim() || 'origin/staging'
   const empty = (error: string | null, branch: string | null = null, via: RepoTaskCommits['via'] = 'none'): RepoTaskCommits => ({
     repoId: repo.id,
     repoName: repo.name,
@@ -482,7 +494,7 @@ async function commitsForRepo(repo: RepoConfig, taskKey: string): Promise<RepoTa
   let branch: string | null = branches[0] ?? null
   let compareError: string | null = null
   for (const candidate of branches) {
-    const compared = await readCommits(repo.path, ['log', `origin/staging..${candidate}`, ...LOG_FORMAT])
+    const compared = await readCommits(repo.path, ['log', `${baseBranch}..${candidate}`, ...LOG_FORMAT])
     branch = candidate
     if (!compared.ok) {
       compareError = compared.error
@@ -500,14 +512,15 @@ async function commitsForRepo(repo: RepoConfig, taskKey: string): Promise<RepoTa
     }
   }
 
-  const fallback = await readCommits(repo.path, ['log', '-n', '20', `--grep=${taskKey}`, ...LOG_FORMAT])
+  const fallback = await readCommits(repo.path, ['log', '-n', '50', `--grep=${taskKey}`, '--fixed-strings', ...LOG_FORMAT])
   if (!fallback.ok) return empty(compareError || fallback.error, branch)
+  const filteredCommits = fallback.commits.filter((commit) => commitMatchesIssueKey(commit.subject, taskKey)).slice(0, 20)
   return {
     repoId: repo.id,
     repoName: repo.name,
     branch,
-    via: fallback.commits.length > 0 ? 'grep' : 'none',
-    commits: fallback.commits,
+    via: filteredCommits.length > 0 ? 'grep' : 'none',
+    commits: filteredCommits,
     error: null,
   }
 }
@@ -1534,13 +1547,18 @@ export async function inspectTaskInStaging(
         'log',
         targetBranch,
         '-n',
-        '30',
+        '60',
         `--grep=${taskKey}`,
         '--fixed-strings',
         '--pretty=format:%h%x1f%ad%x1f%s',
         '--date=short',
       ])
-      const stagingCommits = stagingLog.code === 0 ? parseDelimitedCommits(stagingLog.stdout) : []
+      const stagingCommits =
+        stagingLog.code === 0
+          ? parseDelimitedCommits(stagingLog.stdout)
+              .filter((commit) => commitMatchesIssueKey(commit.subject, taskKey))
+              .slice(0, 30)
+          : []
       const stagingError =
         stagingLog.code !== 0
           ? (stagingLog.stderr || stagingLog.stdout).trim().slice(0, 240) || `Không đọc được ${targetBranch}`
@@ -1666,7 +1684,10 @@ export async function safeDeleteLocalBranch(
   }
 
   const headRes = await runGit(repo.path, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  if (headRes.code === 0 && headRes.stdout.trim() === trimmed) {
+  if (headRes.code !== 0) {
+    throw new ApiError(409, `Không xác định được nhánh hiện tại của repo "${repo.name}", tạm từ chối xóa nhánh`)
+  }
+  if (headRes.stdout.trim() === trimmed) {
     throw new ApiError(409, `Không thể xóa nhánh "${trimmed}" vì repo đang checkout nhánh này`)
   }
 
@@ -1675,11 +1696,12 @@ export async function safeDeleteLocalBranch(
     throw new ApiError(409, `Nhánh "${trimmed}" chưa được merge vào ${targetBranch}, không thể xóa an toàn`)
   }
 
-  // Strictly use `git branch -d` — NEVER `-D`
-  const delRes = await runGit(repo.path, ['branch', '-d', trimmed])
+  // All 4 safety gates passed (valid name, non-protected, not HEAD, and strictly verified as ancestor of targetBranch).
+  // Use `-D` here so deletion succeeds even when HEAD is checked out on a different feature branch.
+  const delRes = await runGit(repo.path, ['branch', '-D', trimmed])
   if (delRes.code !== 0) {
     const detail = (delRes.stderr || delRes.stdout).trim().slice(0, 300)
-    throw new ApiError(409, `Git từ chối xóa nhánh "${trimmed}" (chưa được merge an toàn vào HEAD hiện tại)`, detail)
+    throw new ApiError(409, `Git từ chối xóa nhánh "${trimmed}"`, detail)
   }
 
   return {

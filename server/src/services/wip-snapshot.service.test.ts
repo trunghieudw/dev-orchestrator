@@ -15,9 +15,9 @@ import {
 
 function liveRepo(overrides: Partial<RepoInspection> & { id: string; name: string }): RepoInspection {
   return {
-    path: `E:/repos/${overrides.name}`,
+    path: `/tmp/repos/${overrides.name}`,
     exists: true,
-    branch: 'feature/ERP-8065-wip',
+    branch: 'feature/ACME-1042-wip',
     dirty: false,
     dirtyFiles: [],
     behindBaseCount: 0,
@@ -49,8 +49,8 @@ describe('wip-snapshot.service', () => {
 
     const snap = await saveWipSnapshot(
       {
-        taskKey: 'ERP-8065',
-        checkpoint: 'Đang dở validate nhập kho dòng 120',
+        taskKey: 'ACME-1042',
+        checkpoint: 'Đang dở validate inventory dòng 120',
         includeUntracked: true,
       },
       {
@@ -65,7 +65,7 @@ describe('wip-snapshot.service', () => {
           return { ok: true, stashed: isBe, stashHash: isBe ? 'deadbeef123' : null, error: null }
         },
         listTimers: async () => [
-          { key: 'ERP-8065', elapsedSeconds: 1200, runningSince: Date.now() - 5000, updatedAt: '', running: true, displaySeconds: 1205 },
+          { key: 'ACME-1042', elapsedSeconds: 1200, runningSince: Date.now() - 5000, updatedAt: '', running: true, displaySeconds: 1205 },
         ],
         applyTimerAction: async (key) => {
           pausedTimers.push(key)
@@ -76,9 +76,9 @@ describe('wip-snapshot.service', () => {
     )
 
     assert.equal(snap.status, 'saved')
-    assert.equal(snap.taskKey, 'ERP-8065')
-    assert.equal(snap.pausedTaskTimerKey, 'ERP-8065')
-    assert.deepEqual(pausedTimers, ['ERP-8065'])
+    assert.equal(snap.taskKey, 'ACME-1042')
+    assert.equal(snap.pausedTaskTimerKey, 'ACME-1042')
+    assert.deepEqual(pausedTimers, ['ACME-1042'])
     assert.equal(stashedRepos.length, 2)
     assert.equal(snap.repos[0].hadDirtyChanges, true)
     assert.equal(snap.repos[0].stashRef, 'deadbeef123')
@@ -101,7 +101,7 @@ describe('wip-snapshot.service', () => {
       () =>
         restoreWipSnapshot(snap.id, {
           inspectRepos: async () => [
-            liveRepo({ id: 'be', name: 'backend-repo', branch: 'bugfix/ERP-9999', dirty: true, dirtyFiles: [' M Hotfix.cs'] }),
+            liveRepo({ id: 'be', name: 'backend-repo', branch: 'bugfix/ACME-1099', dirty: true, dirtyFiles: [' M Hotfix.cs'] }),
           ],
           checkoutRepoBranch: async () => {
             checkoutCalled = true
@@ -115,12 +115,12 @@ describe('wip-snapshot.service', () => {
 
   it('restores exact matched stash (not blindly stash@{0}), checks out branch, and resumes timer', async () => {
     const snap = await saveWipSnapshot(
-      { taskKey: 'ERP-8065', checkpoint: 'Đang dở validate' },
+      { taskKey: 'ACME-1042', checkpoint: 'Đang dở validate' },
       {
         inspectRepos: async () => [liveRepo({ id: 'be', name: 'backend-repo', dirty: true, dirtyFiles: [' M A.cs'] })],
         createRepoStash: async () => ({ ok: true, stashed: true, stashHash: 'hash-target', error: null }),
         listTimers: async () => [
-          { key: 'ERP-8065', elapsedSeconds: 500, runningSince: Date.now(), updatedAt: '', running: true, displaySeconds: 500 },
+          { key: 'ACME-1042', elapsedSeconds: 500, runningSince: Date.now(), updatedAt: '', running: true, displaySeconds: 500 },
         ],
         applyTimerAction: async (key) => ({ key, elapsedSeconds: 500, updatedAt: '', running: false, displaySeconds: 500 }),
         listNotes: async () => ({ today: '2026-12-02', notes: [] }),
@@ -133,15 +133,15 @@ describe('wip-snapshot.service', () => {
 
     const res = await restoreWipSnapshot(snap.id, {
       inspectRepos: async () => [
-        liveRepo({ id: 'be', name: 'backend-repo', branch: 'bugfix/ERP-9999-urgent', dirty: false }),
+        liveRepo({ id: 'be', name: 'backend-repo', branch: 'bugfix/ACME-1099-urgent', dirty: false }),
       ],
       checkoutRepoBranch: async (_path, branch) => {
         checkedOutBranch = branch
         return { ok: true, error: null }
       },
       listRepoStashes: async () => [
-        { ref: 'stash@{0}', hash: 'other-newer-stash', subject: 'WIP on bugfix/ERP-9999' },
-        { ref: 'stash@{1}', hash: 'hash-target', subject: `On feature/ERP-8065-wip: dev-orchestrator-wip:${snap.id}:ERP-8065` },
+        { ref: 'stash@{0}', hash: 'other-newer-stash', subject: 'WIP on bugfix/ACME-1099' },
+        { ref: 'stash@{1}', hash: 'hash-target', subject: `On feature/ACME-1042-wip: dev-orchestrator-wip:${snap.id}:ACME-1042` },
       ],
       applyAndDropRepoStash: async (_path, ref) => {
         appliedRef = ref
@@ -154,9 +154,9 @@ describe('wip-snapshot.service', () => {
     })
 
     assert.equal(res.ok, true)
-    assert.equal(checkedOutBranch, 'feature/ERP-8065-wip')
+    assert.equal(checkedOutBranch, 'feature/ACME-1042-wip')
     assert.equal(appliedRef, 'stash@{1}')
-    assert.equal(resumedKey, 'ERP-8065')
+    assert.equal(resumedKey, 'ACME-1042')
     assert.equal(res.snapshot.status, 'restored')
 
     const listed = await listWipSnapshots({ inspectRepos: async () => [], listTimers: async () => [], listNotes: async () => ({ today: '', notes: [] }) })

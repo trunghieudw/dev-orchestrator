@@ -1,7 +1,6 @@
-import fs from 'node:fs/promises'
 import path from 'node:path'
 import { CURRENT_SCHEMA_VERSION, getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
-import { assertSchemaNotNewer } from '../utils/storage-guard'
+import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
 
 export type TimerState = {
   elapsedSeconds: number
@@ -17,68 +16,47 @@ export type TimerView = TimerState & {
 
 type Store = Record<string, TimerState>
 
-let queue: Promise<unknown> = Promise.resolve()
+const TIMERS_LOCK = 'timers'
 
 function filePath(): string {
   return path.join(getConfig().dataDir, 'timers.json')
 }
 
-function withLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = queue.then(fn, fn)
-  queue = run.then(
-    () => undefined,
-    () => undefined,
-  )
-  return run
-}
-
 function sanitize(value: unknown): TimerState | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as { elapsedSeconds?: unknown; runningSince?: unknown; updatedAt?: unknown }
-  const elapsedSeconds = typeof record.elapsedSeconds === 'number' && Number.isFinite(record.elapsedSeconds) ? Math.max(0, record.elapsedSeconds) : 0
-  const runningSince = typeof record.runningSince === 'number' && Number.isFinite(record.runningSince) ? record.runningSince : undefined
+  const elapsedSeconds =
+    typeof record.elapsedSeconds === 'number' && Number.isFinite(record.elapsedSeconds)
+      ? Math.max(0, record.elapsedSeconds)
+      : 0
+  const runningSince =
+    typeof record.runningSince === 'number' && Number.isFinite(record.runningSince)
+      ? record.runningSince
+      : undefined
   const updatedAt = typeof record.updatedAt === 'string' && record.updatedAt ? record.updatedAt : new Date().toISOString()
   return runningSince ? { elapsedSeconds, runningSince, updatedAt } : { elapsedSeconds, updatedAt }
 }
 
 async function readStore(): Promise<Store> {
-  try {
-    const raw = await fs.readFile(filePath(), 'utf8')
-    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''))
-    assertSchemaNotNewer(parsed, 'timers.json')
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const source =
-      'timers' in parsed && (parsed as { timers?: unknown }).timers && typeof (parsed as { timers?: unknown }).timers === 'object'
-        ? ((parsed as { timers: Record<string, unknown> }).timers)
-        : (parsed as Record<string, unknown>)
-    const store: Store = {}
-    for (const [key, value] of Object.entries(source)) {
-      if (!ISSUE_KEY_RE.test(key)) continue
-      const state = sanitize(value)
-      if (state) store[key] = state
-    }
-    return store
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
-    throw error
+  const parsed = await readJsonFile(filePath())
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  const source =
+    'timers' in parsed &&
+    (parsed as { timers?: unknown }).timers &&
+    typeof (parsed as { timers?: unknown }).timers === 'object'
+      ? (parsed as { timers: Record<string, unknown> }).timers
+      : (parsed as Record<string, unknown>)
+  const store: Store = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (!ISSUE_KEY_RE.test(key)) continue
+    const state = sanitize(value)
+    if (state) store[key] = state
   }
+  return store
 }
 
 async function writeStore(store: Store): Promise<void> {
-  const target = filePath()
-  await fs.mkdir(path.dirname(target), { recursive: true })
-  const tmp = `${target}.${process.pid}.tmp`
-  await fs.writeFile(
-    tmp,
-    `${JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION, timers: store }, null, 2)}\n`,
-    'utf8',
-  )
-  try {
-    await fs.rename(tmp, target)
-  } catch {
-    await fs.copyFile(tmp, target)
-    await fs.unlink(tmp).catch(() => undefined)
-  }
+  await writeJsonAtomic(filePath(), { schemaVersion: CURRENT_SCHEMA_VERSION, timers: store })
 }
 
 export function displaySeconds(state: TimerState, now = Date.now()): number {
@@ -106,7 +84,7 @@ export async function listTimers(): Promise<TimerView[]> {
 
 export async function applyTimerAction(rawKey: string, action: 'start' | 'pause' | 'reset'): Promise<TimerView> {
   const key = normalizeIssueKey(rawKey)
-  return withLock(async () => {
+  return withFileLock(TIMERS_LOCK, async () => {
     const store = await readStore()
     const now = Date.now()
     const current = store[key] ?? { elapsedSeconds: 0, updatedAt: new Date(now).toISOString() }

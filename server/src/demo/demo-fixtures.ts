@@ -633,7 +633,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     {
       id: 'note-demo-2',
       title: 'Chốt idempotency key header cho batch receipt API #ACME-1042',
-      body: 'Đã test replay 2 lần không tạo trùng phiếu nhập kho.',
+      body: 'Đã test replay 2 lần không tạo trùng phiếu inventory receipt.',
       category: 'todo',
       status: 'todo',
       pinned: true,

@@ -13,8 +13,58 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     const method = req.method.toUpperCase()
     const fx = buildDemoFixtures(new Date(), options)
 
+    const safeDecode = (segment: string): string | null => {
+      try {
+        return decodeURIComponent(segment)
+      } catch {
+        return null
+      }
+    }
+
     if (method === 'GET' && p === '/about') {
       res.json(fx.about)
+      return
+    }
+    if (method === 'GET' && p === '/diagnostics') {
+      res.setHeader('Cache-Control', 'no-store')
+      const generatedAt = new Date().toISOString()
+      const bundle = {
+        generatedAt,
+        app: {
+          name: fx.about.app,
+          version: fx.about.version,
+          commitSha: fx.about.commitSha,
+          channel: fx.about.channel,
+          runtimeMode: fx.about.runtimeMode,
+        },
+        environment: {
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.version,
+        },
+        storageGuard: fx.about.storageGuard,
+        versionFloor: fx.about.versionFloor,
+        configSummary: {
+          port: 3456,
+          repoCount: fx.health.repos.length,
+          hasJiraBaseUrl: true,
+          hasConfluenceBaseUrl: true,
+          allowSelfSignedSsl: true,
+        },
+        recentLogs: [
+          {
+            id: 1,
+            timestamp: generatedAt,
+            level: 'info' as const,
+            source: 'demo',
+            message: 'Demo showcase mode active (read-only synthetic ACME dataset).',
+          },
+        ],
+      }
+      res.json({
+        bundle,
+        markdown: `### Dev Orchestrator — Demo Diagnostics\n\n- **App Version:** v${fx.about.version}\n- **Mode:** Demo (read-only)\n`,
+      })
       return
     }
     if (method === 'GET' && p === '/setup/status') {
@@ -22,6 +72,19 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
     if (method === 'GET' && p === '/health') {
+      const fastRaw = typeof req.query.fast === 'string' ? req.query.fast.trim().toLowerCase() : ''
+      if (fastRaw === '1' || fastRaw === 'true') {
+        res.json({
+          ok: true,
+          fast: true,
+          status: 'ok',
+          activeSubmissions: 0,
+          storageGuard: fx.about.storageGuard,
+          versionFloor: fx.about.versionFloor,
+          uptimeSeconds: Math.floor(process.uptime()),
+        })
+        return
+      }
       res.json(fx.health)
       return
     }
@@ -55,7 +118,12 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
 
     const ctxMatch = p.match(/^\/jira\/tasks\/([^/]+)\/context$/)
     if (method === 'GET' && ctxMatch) {
-      res.json(fx.taskContextByKey(decodeURIComponent(ctxMatch[1]!).toUpperCase()))
+      const decoded = safeDecode(ctxMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      res.json(fx.taskContextByKey(decoded.toUpperCase()))
       return
     }
 
@@ -87,7 +155,12 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
 
     const auditMatch = p.match(/^\/task-audit\/([^/]+)$/)
     if (method === 'GET' && auditMatch) {
-      const key = decodeURIComponent(auditMatch[1]!).toUpperCase()
+      const decoded = safeDecode(auditMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const key = decoded.toUpperCase()
       const item = fx.doneAuditItems.find((entry) => entry.key === key) ?? fx.doneAuditItems[0]!
       res.json({
         ...item,
@@ -124,7 +197,12 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     }
     const apiSuiteMatch = p.match(/^\/api-test\/tasks\/([^/]+)$/)
     if (apiSuiteMatch) {
-      const taskKey = decodeURIComponent(apiSuiteMatch[1]!).toUpperCase()
+      const decoded = safeDecode(apiSuiteMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const taskKey = decoded.toUpperCase()
       if (method === 'GET' || method === 'PUT') {
         res.json({ ...fx.acme1042Suite, taskKey })
         return
@@ -191,7 +269,89 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
     if (method === 'GET' && p === '/notes/due-reminders') {
-      res.json({ dueNotes: [] })
+      res.json({ notes: [] })
+      return
+    }
+
+    const gitCommitsMatch = p.match(/^\/git\/tasks\/([^/]+)\/commits$/)
+    if (method === 'GET' && gitCommitsMatch) {
+      const decoded = safeDecode(gitCommitsMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const taskKey = decoded.toUpperCase()
+      res.json({
+        taskKey,
+        repos: [
+          {
+            repoId: 'be',
+            repoName: 'acme-core-api',
+            branch: `feature/${taskKey}-batch-receipt`,
+            via: 'branch',
+            commits: [
+              { hash: 'a1b2c3d', date: fx.today, subject: `[${taskKey}] - Add batch receipt endpoint & idempotency guard` },
+              { hash: 'd4e5f6a', date: fx.today, subject: `[${taskKey}] - Add DTO validation and unit tests` },
+            ],
+            error: null,
+          },
+        ],
+        suggestedComment: '- Add batch receipt endpoint & idempotency guard\n- Add DTO validation and unit tests',
+      })
+      return
+    }
+
+    const gitQaMatch = p.match(/^\/git\/tasks\/([^/]+)\/qa-handoff$/)
+    if (method === 'GET' && gitQaMatch) {
+      const decoded = safeDecode(gitQaMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const taskKey = decoded.toUpperCase()
+      const summary = typeof req.query.summary === 'string' && req.query.summary.trim()
+        ? req.query.summary.trim()
+        : 'Batch Receipt API & Idempotency Guard'
+      res.json({
+        taskKey,
+        summary,
+        scopes: ['BE'],
+        totalFiles: 4,
+        totalAdded: 186,
+        totalDeleted: 24,
+        flags: {
+          hasMigrations: false,
+          hasConfigOrEnv: false,
+          hasPermissionsOrAuth: false,
+          hasUncommittedChanges: false,
+        },
+        impactedAreas: ['BatchReceiptController', 'BatchReceiptService'],
+        commitBullets: [
+          'Add batch receipt endpoint & idempotency guard',
+          'Add DTO validation and unit tests',
+        ],
+        suggestedChecklist: [
+          'Kiểm tra replay idempotency key không tạo trùng bản ghi',
+          'Kiểm tra validate số lượng âm / trống',
+        ],
+        repos: [
+          {
+            repoId: 'be',
+            repoName: 'acme-core-api',
+            scope: 'BE',
+            branch: `feature/${taskKey}-batch-receipt`,
+            via: 'branch',
+            fileCount: 4,
+            added: 186,
+            deleted: 24,
+            commitCount: 2,
+            dirtyCount: 0,
+            error: null,
+          },
+        ],
+        apiEvidence: null,
+        renderedComment: `[QA Handoff] ${taskKey} - ${summary}\n\n1. Phạm vi thay đổi: BE (4 files, +186/-24)\n2. Nội dung triển khai:\n- Add batch receipt endpoint & idempotency guard\n- Add DTO validation and unit tests`,
+      })
       return
     }
 
@@ -238,6 +398,20 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
 
-    next()
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      res.status(403).json({
+        error: 'Chế độ Demo chỉ đọc — không thực hiện ghi dữ liệu thật.',
+        code: 'DEMO_MODE_READ_ONLY',
+        detail: null,
+        status: 403,
+      })
+      return
+    }
+
+    res.status(404).json({
+      error: 'API route không có dữ liệu Demo',
+      detail: null,
+      status: 404,
+    })
   }
 }

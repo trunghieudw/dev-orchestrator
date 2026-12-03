@@ -62,16 +62,16 @@ describe('computeTodayBreakdown', () => {
   it('attributes worklogs by git repo commits, summary keywords, and logged notes', () => {
     const breakdown = computeTodayBreakdown({
       todayEntries: [
-        { issueKey: 'ERP-101', summary: '[DEV][BE] API nhập kho', timeSpentSeconds: 4 * 3600 },
-        { issueKey: 'ERP-102', summary: '[DEV][FE] UI nhập kho', timeSpentSeconds: 3.5 * 3600 },
-        { issueKey: 'ERP-103', summary: 'Trao đổi với BA', timeSpentSeconds: 1.5 * 3600 },
+        { issueKey: 'ACME-101', summary: '[DEV][BE] API inventory', timeSpentSeconds: 4 * 3600 },
+        { issueKey: 'ACME-102', summary: '[DEV][FE] UI inventory', timeSpentSeconds: 3.5 * 3600 },
+        { issueKey: 'ACME-103', summary: 'Trao đổi với BA', timeSpentSeconds: 1.5 * 3600 },
       ],
       repos,
       todayRepoKeys: {
-        be: ['ERP-101'],
-        admin: ['ERP-102'],
+        be: ['ACME-101'],
+        admin: ['ACME-102'],
       },
-      todayNoteLinkedKeys: new Set(['ERP-103']),
+      todayNoteLinkedKeys: new Set(['ACME-103']),
       unloggedNoteSeconds: 1800,
     })
 

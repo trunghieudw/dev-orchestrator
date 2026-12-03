@@ -233,7 +233,7 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
               <input
                 value={config.fallbackTaskKey}
                 onChange={(event) => patch({ fallbackTaskKey: event.target.value.toUpperCase() })}
-                placeholder="ERP-xxxx"
+                placeholder="ACME-1042"
                 className="field mt-1 font-mono uppercase"
               />
             </label>
@@ -260,7 +260,7 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
                           ),
                         })
                       }
-                      placeholder="ERP-xxxx"
+                      placeholder="ACME-1042"
                       className="field font-mono text-xs uppercase"
                     />
                     <input

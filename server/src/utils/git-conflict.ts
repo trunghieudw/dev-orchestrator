@@ -84,11 +84,44 @@ function unquoteGitPath(raw: string): string {
   const trimmed = raw.trim()
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
     const inner = trimmed.slice(1, -1)
-    return inner
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, '\\')
-      .replace(/\\t/g, '\t')
-      .replace(/\\n/g, '\n')
+    const bytes: number[] = []
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i]!
+      if (ch === '\\' && i + 1 < inner.length) {
+        const octalCandidate = inner.slice(i + 1, i + 4)
+        if (/^[0-3][0-7]{2}$/.test(octalCandidate)) {
+          bytes.push(Number.parseInt(octalCandidate, 8))
+          i += 3
+          continue
+        }
+        const next = inner[i + 1]!
+        const escapeMap: Record<string, number> = {
+          '"': 0x22,
+          '\\': 0x5c,
+          t: 0x09,
+          n: 0x0a,
+          r: 0x0d,
+          b: 0x08,
+          f: 0x0c,
+          a: 0x07,
+          v: 0x0b,
+        }
+        if (next in escapeMap) {
+          bytes.push(escapeMap[next]!)
+          i += 1
+          continue
+        }
+      }
+      const cp = inner.codePointAt(i)
+      if (cp !== undefined) {
+        const charStr = String.fromCodePoint(cp)
+        for (const byte of Buffer.from(charStr, 'utf8')) {
+          bytes.push(byte)
+        }
+        if (cp > 0xffff) i += 1
+      }
+    }
+    return Buffer.from(bytes).toString('utf8')
   }
   return trimmed
 }
@@ -391,7 +424,8 @@ export function buildSuggestedCommands(
     })
   }
 
-  if (branch && branch !== 'staging' && branch !== 'develop' && branch !== 'HEAD' && repoResult.aheadTarget > 0) {
+  const protectedBranches = new Set(['staging', 'develop', 'main', 'master', 'head'])
+  if (branch && !protectedBranches.has(branch.toLowerCase()) && repoResult.aheadTarget > 0) {
     commands.push({
       label: 'Push đúng nhánh feature/bugfix để tạo MR',
       command: `git push -u origin ${branch}`,

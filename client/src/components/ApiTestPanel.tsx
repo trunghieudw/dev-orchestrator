@@ -1147,7 +1147,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') void handleBrowseSwagger(browseSearch)
                   }}
-                  placeholder="Lọc đường dẫn / tag Swagger (vd: goods-receipt, spare-stone...)"
+                  placeholder="Lọc đường dẫn / tag Swagger (vd: goods-receipt, inventory...)"
                   className="field text-xs"
                 />
                 <button

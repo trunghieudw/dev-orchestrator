@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, shell, type IpcMainInvokeEvent } from 'electron'
 import { backupDataBeforeUpgrade } from './backup'
 import { EmbeddedServerRunner } from './server-runner'
 import {
@@ -10,6 +10,7 @@ import {
   resolveDesktopHomeDir,
   writeDesktopSettings,
   type DesktopSettings,
+  type UpdateChannel,
 } from './settings'
 import { DesktopTrayController } from './tray'
 import { DesktopUpdater } from './updater'
@@ -26,9 +27,53 @@ let trayController: DesktopTrayController | null = null
 let updater: DesktopUpdater | null = null
 let isQuitting = false
 let desktopSettingsWritable = true
+let activeRecoveryDataUrl: string | null = null
 
 const homeDir = resolveDesktopHomeDir()
 const serverRunner = new EmbeddedServerRunner(homeDir)
+
+function isTrustedAppOrigin(rawUrl: string, port: number): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.origin === `http://127.0.0.1:${port}`
+  } catch {
+    return false
+  }
+}
+
+function assertTrustedIpcSender(event: IpcMainInvokeEvent, port: number): void {
+  const senderUrl = event.senderFrame?.url ?? ''
+  if (isTrustedAppOrigin(senderUrl, port)) return
+  if (activeRecoveryDataUrl && senderUrl === activeRecoveryDataUrl) return
+  throw new Error('Untrusted IPC sender origin')
+}
+
+function parseSettingsPatch(raw: unknown): {
+  autoLaunch?: boolean
+  startHidden?: boolean
+  updateChannel?: UpdateChannel
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid desktop settings payload')
+  }
+  const obj = raw as Record<string, unknown>
+  const out: { autoLaunch?: boolean; startHidden?: boolean; updateChannel?: UpdateChannel } = {}
+  if ('autoLaunch' in obj && obj.autoLaunch !== undefined) {
+    if (typeof obj.autoLaunch !== 'boolean') throw new Error('Invalid autoLaunch value')
+    out.autoLaunch = obj.autoLaunch
+  }
+  if ('startHidden' in obj && obj.startHidden !== undefined) {
+    if (typeof obj.startHidden !== 'boolean') throw new Error('Invalid startHidden value')
+    out.startHidden = obj.startHidden
+  }
+  if ('updateChannel' in obj && obj.updateChannel !== undefined) {
+    if (obj.updateChannel !== 'stable' && obj.updateChannel !== 'beta') {
+      throw new Error('Invalid updateChannel value')
+    }
+    out.updateChannel = obj.updateChannel
+  }
+  return out
+}
 
 function resolveServerEntryPath(): string {
   if (app.isPackaged) {
@@ -149,7 +194,7 @@ function createWindow(startHidden: boolean): BrowserWindow {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
 
@@ -164,10 +209,10 @@ function createWindow(startHidden: boolean): BrowserWindow {
 
   win.webContents.on('will-navigate', (event, url) => {
     const port = serverRunner.getPort()
-    const allowedPrefix = `http://127.0.0.1:${port}`
-    if (url.startsWith(allowedPrefix) || url.startsWith('data:text/html')) return
+    if (isTrustedAppOrigin(url, port)) return
+    if (activeRecoveryDataUrl && url === activeRecoveryDataUrl) return
+    event.preventDefault()
     if (/^https?:\/\//i.test(url)) {
-      event.preventDefault()
       void shell.openExternal(url)
     }
   })
@@ -188,7 +233,8 @@ async function bootServerAndLoadWindow(): Promise<void> {
 
   if (!fs.existsSync(serverEntry)) {
     const msg = `Không tìm thấy embedded server tại ${serverEntry}. Hãy chạy npm run desktop:build.`
-    await mainWindow.loadURL(buildRecoveryDataUrl(msg, serverRunner.getBootLogs()))
+    activeRecoveryDataUrl = buildRecoveryDataUrl(msg, serverRunner.getBootLogs())
+    await mainWindow.loadURL(activeRecoveryDataUrl)
     return
   }
 
@@ -197,10 +243,12 @@ async function bootServerAndLoadWindow(): Promise<void> {
     const port = serverRunner.start(serverEntry, clientDistDir)
     trayController?.refreshMenu()
     await serverRunner.waitForServerHealth(port, 15000)
+    activeRecoveryDataUrl = null
     await mainWindow.loadURL(`http://127.0.0.1:${port}`)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    await mainWindow.loadURL(buildRecoveryDataUrl(message, serverRunner.getBootLogs()))
+    activeRecoveryDataUrl = buildRecoveryDataUrl(message, serverRunner.getBootLogs())
+    await mainWindow.loadURL(activeRecoveryDataUrl)
     showMainWindow()
   }
 }
@@ -216,6 +264,10 @@ async function shutdownApp(): Promise<void> {
 
 if (singleInstanceLock) {
   app.on('second-instance', () => {
+    showMainWindow()
+  })
+
+  app.on('activate', () => {
     showMainWindow()
   })
 
@@ -246,8 +298,8 @@ if (singleInstanceLock) {
 
     syncAutoLaunch(settings.autoLaunch)
 
-    const launchedHidden = process.argv.includes('--hidden')
-    mainWindow = createWindow(launchedHidden)
+    const shouldStartHidden = process.argv.includes('--hidden') || (app.isPackaged && settings.startHidden)
+    mainWindow = createWindow(shouldStartHidden)
 
     updater = new DesktopUpdater({
       initialChannel: settings.updateChannel,
@@ -291,37 +343,54 @@ if (singleInstanceLock) {
     })
     trayController.create()
 
-    ipcMain.handle('desktop:get-settings', () => loadSafeDesktopSettings())
-    ipcMain.handle(
-      'desktop:update-settings',
-      (_event, patch: { autoLaunch?: boolean; startHidden?: boolean; updateChannel?: 'stable' | 'beta' }) => {
-        if (!desktopSettingsWritable) {
-          return loadSafeDesktopSettings()
-        }
-        const next = writeDesktopSettings(patch, homeDir)
-        if (patch.autoLaunch !== undefined) {
-          syncAutoLaunch(next.autoLaunch)
-          trayController?.refreshMenu()
-        }
-        if (patch.updateChannel) {
-          updater?.applyChannel(next.updateChannel)
-        }
-        return next
-      },
-    )
-    ipcMain.handle('desktop:get-update-state', () => updater!.getState())
-    ipcMain.handle('desktop:check-updates', () => updater!.checkForUpdates())
-    ipcMain.handle('desktop:download-update', () => updater!.downloadUpdate())
-    ipcMain.handle('desktop:install-update', () => updater!.safeQuitAndInstall())
-    ipcMain.handle('desktop:open-external', async (_event, url: string) => {
+    ipcMain.handle('desktop:get-settings', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return loadSafeDesktopSettings()
+    })
+    ipcMain.handle('desktop:update-settings', (event, rawPatch: unknown) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      const patch = parseSettingsPatch(rawPatch)
+      if (!desktopSettingsWritable) {
+        return loadSafeDesktopSettings()
+      }
+      const next = writeDesktopSettings(patch, homeDir)
+      if (patch.autoLaunch !== undefined) {
+        syncAutoLaunch(next.autoLaunch)
+        trayController?.refreshMenu()
+      }
+      if (patch.updateChannel) {
+        updater?.applyChannel(next.updateChannel)
+      }
+      return next
+    })
+    ipcMain.handle('desktop:get-update-state', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return updater!.getState()
+    })
+    ipcMain.handle('desktop:check-updates', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return updater!.checkForUpdates()
+    })
+    ipcMain.handle('desktop:download-update', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return updater!.downloadUpdate()
+    })
+    ipcMain.handle('desktop:install-update', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return updater!.safeQuitAndInstall()
+    })
+    ipcMain.handle('desktop:open-external', async (event, url: unknown) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
       if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
         await shell.openExternal(url)
       }
     })
-    ipcMain.handle('desktop:open-home-dir', async () => {
+    ipcMain.handle('desktop:open-home-dir', async (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
       await shell.openPath(homeDir)
     })
-    ipcMain.handle('desktop:retry-boot', async () => {
+    ipcMain.handle('desktop:retry-boot', async (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
       await bootServerAndLoadWindow()
     })
 

@@ -3,25 +3,27 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import { reloadConfig } from '../config'
+import { resetConfigCacheForTests } from '../config'
 import {
   getSetupStatus,
   maskSecret,
   saveSetup,
   setSetupRootForTests,
+  testConfluenceSetup,
+  testJiraSetup,
   upsertEnvText,
 } from './setup.service'
 
 const WORKSPACE_SAMPLE = {
   jiraBaseUrl: 'https://jira.example.local',
   confluenceBaseUrl: 'https://confluence.example.local',
-  aiTasksRoot: 'E:/Temp/.ai/tasks',
+  aiTasksRoot: '/tmp/workspace/.ai/tasks',
   defaultBaseBranch: 'origin/staging',
   repos: [
     {
       id: 'be',
       name: 'sample-be',
-      path: 'E:/Temp/sample-be',
+      path: '/tmp/workspace/sample-be',
       matchKeywords: ['[BE]'],
     },
   ],
@@ -29,6 +31,7 @@ const WORKSPACE_SAMPLE = {
 
 describe('setup.service', () => {
   const savedEnv = {
+    DEV_ORCHESTRATOR_HOME: process.env.DEV_ORCHESTRATOR_HOME,
     JIRA_PAT: process.env.JIRA_PAT,
     CONFLUENCE_PAT: process.env.CONFLUENCE_PAT,
     ALLOW_SELF_SIGNED_SSL: process.env.ALLOW_SELF_SIGNED_SSL,
@@ -41,7 +44,7 @@ describe('setup.service', () => {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
-    reloadConfig()
+    resetConfigCacheForTests()
     await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
   })
 
@@ -118,5 +121,36 @@ describe('setup.service', () => {
     assert.equal(secondSave.hasJiraPat, true)
     assert.equal(secondSave.maskedJiraPat, '••••5678')
     assert.equal(secondSave.allowSelfSignedSsl, true)
+  })
+
+  it('refuses to reuse saved Jira/Confluence PAT when testing a different host origin', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-host-guard-'))
+    tempDirs.push(dir)
+    process.env.DEV_ORCHESTRATOR_HOME = dir
+    setSetupRootForTests(dir)
+
+    await fs.writeFile(
+      path.join(dir, '.env'),
+      'PORT=3456\nJIRA_PAT=saved-jira-secret-999\nCONFLUENCE_PAT=saved-conf-secret-888\nALLOW_SELF_SIGNED_SSL=true\n',
+      'utf8',
+    )
+    await fs.writeFile(path.join(dir, 'workspace.config.json'), JSON.stringify(WORKSPACE_SAMPLE, null, 2), 'utf8')
+    process.env.JIRA_PAT = 'saved-jira-secret-999'
+    process.env.CONFLUENCE_PAT = 'saved-conf-secret-888'
+
+    const jiraBlocked = await testJiraSetup({ baseUrl: 'https://attacker.example', pat: '' })
+    assert.equal(jiraBlocked.ok, false)
+    if (!jiraBlocked.ok) {
+      assert.match(jiraBlocked.error, /đổi máy chủ/i)
+    }
+
+    const confBlocked = await testConfluenceSetup({ baseUrl: 'https://attacker.example', pat: '' })
+    assert.equal(confBlocked.ok, false)
+    if (!confBlocked.ok) {
+      assert.match(confBlocked.error, /đổi máy chủ/i)
+    }
+
+    const badScheme = await testJiraSetup({ baseUrl: 'file:///etc/passwd', pat: 'explicit-token' })
+    assert.equal(badScheme.ok, false)
   })
 })

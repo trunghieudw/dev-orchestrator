@@ -241,7 +241,7 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
                     <input
                       defaultValue={note.linkedIssueKey ?? ''}
                       key={`${note.id}:${note.linkedIssueKey ?? ''}`}
-                      placeholder="ERP-xxxx"
+                      placeholder="ACME-1042"
                       className="field mt-1 uppercase"
                       onBlur={(event) => {
                         const next = event.target.value.trim().toUpperCase()

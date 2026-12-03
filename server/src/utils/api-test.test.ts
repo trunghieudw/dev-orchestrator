@@ -342,4 +342,48 @@ describe('JWT decoder, fallback path, Smart Paste & variable guard', () => {
     const whVar = exported.variable.find((v) => v.key === 'warehouseId')
     assert.equal(whVar?.value, 'wh-1')
   })
+
+  it('redacts form-urlencoded secrets, compound sensitive JSON keys, and sensitive query params in cURL & Postman', () => {
+    const formMasked = sanitizeJsonPayload('grant_type=password&username=alex&password=mySecret99&client_secret=cs-888')
+    assert.equal(formMasked.includes('mySecret99'), false)
+    assert.equal(formMasked.includes('cs-888'), false)
+    assert.ok(formMasked.includes('password=[redacted]'))
+    assert.ok(formMasked.includes('client_secret=[redacted]'))
+
+    const jsonMasked = sanitizeJsonPayload(
+      JSON.stringify({
+        newPassword: 'np-1',
+        oldPassword: 'op-2',
+        authToken: 'at-3',
+        secretKey: 'sk-4',
+        clientSecret: 'cs-5',
+        apiKey: 'ak-6',
+        safeField: 'visible',
+      }),
+    )
+    for (const secret of ['np-1', 'op-2', 'at-3', 'sk-4', 'cs-5', 'ak-6']) {
+      assert.equal(jsonMasked.includes(secret), false)
+    }
+    assert.ok(jsonMasked.includes('visible'))
+
+    const sensitiveCase = {
+      id: 'c-q',
+      name: 'Query Secret',
+      method: 'POST' as const,
+      url: '{{baseUrl}}/api/login?api_key=raw-inline-key&page=1',
+      headers: [{ key: 'Content-Type', value: 'application/x-www-form-urlencoded', enabled: true }],
+      queryParams: [{ key: 'token', value: 'raw-param-token', enabled: true }],
+      body: 'username=alex&password=raw-form-password',
+      source: 'manual' as const,
+    }
+    const curl = buildCurlCommand(sensitiveCase, null, { maskToken: true })
+    assert.equal(curl.includes('raw-inline-key'), false)
+    assert.equal(curl.includes('raw-param-token'), false)
+    assert.equal(curl.includes('raw-form-password'), false)
+
+    const postman = JSON.stringify(exportPostmanCollectionV21({ taskKey: 'ACME-1042', cases: [sensitiveCase] }))
+    assert.equal(postman.includes('raw-inline-key'), false)
+    assert.equal(postman.includes('raw-param-token'), false)
+    assert.equal(postman.includes('raw-form-password'), false)
+  })
 })

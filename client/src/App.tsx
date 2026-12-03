@@ -853,7 +853,7 @@ export function App() {
               ) : (
                 <main className="detail-pane items-center justify-center bg-white p-8">
                   <p className="max-w-sm text-center text-[13px] text-[#71717a]">
-                    {contextLoading ? 'Đang crawl task...' : 'Chọn một task ở cột trái, hoặc nhập ERP-xxxx rồi Enter.'}
+                    {contextLoading ? 'Đang crawl task...' : 'Chọn một task ở cột trái, hoặc nhập ACME-1042 rồi Enter.'}
                   </p>
                 </main>
               )}

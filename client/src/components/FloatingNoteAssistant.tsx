@@ -976,7 +976,7 @@ export function FloatingNoteAssistant({
                       <input
                         value={queueKeyDraft}
                         onChange={(event) => setQueueKeyDraft(event.target.value.toUpperCase())}
-                        placeholder="ERP-xxxx"
+                        placeholder="ACME-1042"
                         className="field h-6 w-28 bg-white font-mono text-[11px] uppercase"
                         autoFocus
                       />

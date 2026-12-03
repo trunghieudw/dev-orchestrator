@@ -706,7 +706,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                   value={configDraft.reporterPrefix}
                   onChange={(event) => setConfigDraft({ ...configDraft, reporterPrefix: event.target.value })}
                   className="field"
-                  placeholder="Hiếu"
+                  placeholder="Alex"
                 />
               </label>
               <label className="space-y-1">

@@ -5,7 +5,7 @@ import { assertSchemaNotNewer } from '../utils/storage-guard'
 import { invalidateActivityCache } from './activity.service'
 import { probeConfluencePat, type ConfluenceSelfInfo } from './confluence.service'
 import { validateRepoPath } from './git.service'
-import { probeJiraPat, type JiraSelfInfo } from './jira.service'
+import { clearJiraFieldCache, probeJiraPat, type JiraSelfInfo } from './jira.service'
 import { readJsonFile, withFileLock, writeJsonAtomic, writeTextAtomic } from '../utils/json-file'
 
 export type SetupState = {
@@ -98,12 +98,25 @@ async function readEnvBase(homeDir: string): Promise<string> {
   try {
     return await fs.readFile(envFile, 'utf8')
   } catch {
+    if (rootDirOverride) return ''
     const exampleFile = path.join(getConfig().rootDir, '.env.example')
     try {
       return await fs.readFile(exampleFile, 'utf8')
     } catch {
       return ''
     }
+  }
+}
+
+function normalizeHttpOrigin(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.origin.toLowerCase()
+  } catch {
+    return null
   }
 }
 
@@ -151,7 +164,22 @@ export async function testJiraSetup(input: {
 }): Promise<{ ok: true; user: JiraSelfInfo } | { ok: false; error: string }> {
   const config = rootDirOverride ? reloadConfig({ rootDir: rootDirOverride }) : getConfig()
   const baseUrl = (input.baseUrl ?? '').trim() || config.jiraBaseUrl
-  const pat = (input.pat ?? '').trim() || config.jiraPat
+  const targetOrigin = normalizeHttpOrigin(baseUrl)
+  if (!targetOrigin) {
+    return { ok: false, error: 'URL Jira không hợp lệ (chỉ hỗ trợ http:// hoặc https://)' }
+  }
+  const explicitPat = (input.pat ?? '').trim()
+  let pat = explicitPat
+  if (!pat) {
+    const savedOrigin = normalizeHttpOrigin(config.jiraBaseUrl)
+    if (!savedOrigin || targetOrigin !== savedOrigin) {
+      return {
+        ok: false,
+        error: 'URL Jira đã đổi máy chủ — vui lòng nhập JIRA_PAT mới cho máy chủ này (không tái sử dụng PAT cũ).',
+      }
+    }
+    pat = config.jiraPat
+  }
   const allowSsl = input.allowSelfSignedSsl ?? config.allowSelfSignedSsl
   if (!pat) {
     return { ok: false, error: 'Vui lòng nhập Jira Personal Access Token (JIRA_PAT)' }
@@ -172,7 +200,23 @@ export async function testConfluenceSetup(input: {
 }): Promise<{ ok: true; user: ConfluenceSelfInfo } | { ok: false; error: string }> {
   const config = rootDirOverride ? reloadConfig({ rootDir: rootDirOverride }) : getConfig()
   const baseUrl = (input.baseUrl ?? '').trim() || config.confluenceBaseUrl
-  const pat = (input.pat ?? '').trim() || config.confluencePat
+  const targetOrigin = normalizeHttpOrigin(baseUrl)
+  if (!targetOrigin) {
+    return { ok: false, error: 'URL Confluence không hợp lệ (chỉ hỗ trợ http:// hoặc https://)' }
+  }
+  const explicitPat = (input.pat ?? '').trim()
+  let pat = explicitPat
+  if (!pat) {
+    const savedOrigin = normalizeHttpOrigin(config.confluenceBaseUrl)
+    if (!savedOrigin || targetOrigin !== savedOrigin) {
+      return {
+        ok: false,
+        error:
+          'URL Confluence đã đổi máy chủ — vui lòng nhập CONFLUENCE_PAT mới cho máy chủ này (không tái sử dụng PAT cũ).',
+      }
+    }
+    pat = config.confluencePat
+  }
   const allowSsl = input.allowSelfSignedSsl ?? config.allowSelfSignedSsl
   if (!pat) {
     return { ok: false, error: 'Vui lòng nhập Confluence Personal Access Token (CONFLUENCE_PAT)' }
@@ -234,6 +278,7 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
     const reloaded = rootDirOverride
       ? reloadConfig({ rootDir: rootDirOverride, homeDir: rootDirOverride, overrideEnv: true })
       : reloadConfig({ homeDir: rootDir, overrideEnv: true })
+    clearJiraFieldCache()
     if (!rootDirOverride) {
       invalidateActivityCache()
     }

@@ -1,4 +1,5 @@
 import { getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
+import { mapPool } from '../utils/async-pool'
 import { ApiError, axiosFailure, createPatClient } from '../utils/http'
 import { buildMyTasksJql } from '../utils/jql'
 import { htmlToMarkdown } from '../utils/markdown'
@@ -1070,21 +1071,6 @@ async function searchIssuePages(jql: string, fields: string): Promise<BriefIssue
   return searchRawIssues(jql, fields) as Promise<BriefIssue[]>
 }
 
-async function mapPool<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
-  if (items.length === 0) return []
-  const results = new Array<R>(items.length)
-  let next = 0
-  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
-    while (next < items.length) {
-      const index = next
-      next += 1
-      results[index] = await worker(items[index] as T)
-    }
-  })
-  await Promise.all(runners)
-  return results
-}
-
 export type MyDatedWorklog = WorklogEntry & {
   issueKey: string
   summary: string
@@ -1179,6 +1165,10 @@ type JiraFieldDef = {
 }
 
 let jiraFieldCache: JiraFieldDef[] | null = null
+
+export function clearJiraFieldCache(): void {
+  jiraFieldCache = null
+}
 
 async function loadJiraFields(): Promise<JiraFieldDef[]> {
   if (jiraFieldCache) return jiraFieldCache

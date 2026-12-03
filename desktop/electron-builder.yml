@@ -7,6 +7,7 @@ directories:
   buildResources: assets
 files:
   - dist/**/*
+  - assets/icon.ico
   - assets/tray-icon.png
   - package.json
 extraResources:

@@ -171,21 +171,21 @@ describe('git-conflict utilities', () => {
 
   it('parseRecentAuthors keeps pipes inside commit subjects and buildSuggestedCommands returns safe commands', () => {
     const authors = parseRecentAuthors(
-      'a1b2c3d|Phạm Quốc Đạt|2 giờ trước|[ERP-8210] Cập nhật validate | fix null\n',
+      'a1b2c3d|Alex Morgan|2 giờ trước|[ACME-1042] Cập nhật validate | fix null\n',
     )
     assert.deepEqual(authors, [
       {
         hash: 'a1b2c3d',
-        author: 'Phạm Quốc Đạt',
+        author: 'Alex Morgan',
         relativeTime: '2 giờ trước',
-        subject: '[ERP-8210] Cập nhật validate | fix null',
+        subject: '[ACME-1042] Cập nhật validate | fix null',
       },
     ])
 
     const cmds = buildSuggestedCommands(
       {
         status: 'push_diverged',
-        currentBranch: 'bugfix/ERP-9103-fix',
+        currentBranch: 'bugfix/ACME-1048-fix',
         behindTarget: 2,
         aheadTarget: 1,
         behindUpstream: 1,
@@ -204,7 +204,44 @@ describe('git-conflict utilities', () => {
     )
     assert.ok(cmds.some((c) => c.command === 'git pull --rebase'))
     assert.ok(cmds.some((c) => c.command === 'git fetch origin && git merge origin/develop'))
-    assert.ok(cmds.some((c) => c.command === 'git push -u origin bugfix/ERP-9103-fix'))
+    assert.ok(cmds.some((c) => c.command === 'git push -u origin bugfix/ACME-1048-fix'))
     assert.ok(cmds.some((c) => c.command.includes('git cherry-pick <commit-hash>')))
+  })
+
+  it('decodes Git octal UTF-8 paths for Vietnamese filenames and blocks main/master push suggestions', () => {
+    const parsed = parsePorcelainPaths(' M "src/phi\\341\\272\\277u-nh\\341\\272\\255p.ts"\n')
+    assert.deepEqual(parsed, ['src/phiếu-nhập.ts'])
+
+    const mainCmds = buildSuggestedCommands(
+      {
+        status: 'clean',
+        currentBranch: 'main',
+        behindTarget: 0,
+        aheadTarget: 2,
+        behindUpstream: 0,
+        isDirty: false,
+        conflictFiles: [],
+        upstreamConflictFiles: [],
+        branchScope: null,
+      },
+      'origin/main',
+    )
+    assert.equal(mainCmds.some((c) => c.command.includes('git push -u origin main')), false)
+
+    const masterCmds = buildSuggestedCommands(
+      {
+        status: 'clean',
+        currentBranch: 'master',
+        behindTarget: 0,
+        aheadTarget: 2,
+        behindUpstream: 0,
+        isDirty: false,
+        conflictFiles: [],
+        upstreamConflictFiles: [],
+        branchScope: null,
+      },
+      'origin/master',
+    )
+    assert.equal(masterCmds.some((c) => c.command.includes('git push -u origin master')), false)
   })
 })

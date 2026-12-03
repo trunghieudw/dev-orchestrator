@@ -115,12 +115,54 @@ export type QaApiTestEvidence = {
 
 const HTTP_METHODS = new Set<HttpMethod>(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 const SENSITIVE_HEADER_RE = /^(authorization|cookie|set-cookie|x-api-key|x-auth-token|proxy-authorization)$/i
-const SENSITIVE_FIELD_RE = /^(password|pass|pwd|secret|client_?secret|token|access_?token|refresh_?token|id_?token|api_?key|authorization)$/i
-const SENSITIVE_VAR_NAME_RE = /(?:token|secret|password|apikey|api_key|cookie|auth)/i
+const SENSITIVE_FIELD_RE = /(?:password|passwd|secret|token|apikey|api[_-]?key|authorization)|^(?:pass|pwd)$/i
+const SENSITIVE_VAR_NAME_RE = /(?:token|secret|password|passwd|pwd|apikey|api[_-]?key|cookie|auth)/i
 const TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g
 
 export function isSensitiveVariableName(name: string): boolean {
   return SENSITIVE_VAR_NAME_RE.test(name.trim())
+}
+
+function isTemplatePlaceholder(value: string): boolean {
+  return /^\{\{\s*[a-zA-Z0-9_.-]+\s*\}\}$/.test(value.trim())
+}
+
+export function sanitizeUrlSensitiveQuery(rawUrl: string): string {
+  const qIndex = rawUrl.indexOf('?')
+  if (qIndex < 0) return rawUrl
+  const hashIndex = rawUrl.indexOf('#', qIndex)
+  const base = rawUrl.slice(0, qIndex)
+  const queryPart = hashIndex >= 0 ? rawUrl.slice(qIndex + 1, hashIndex) : rawUrl.slice(qIndex + 1)
+  const hashPart = hashIndex >= 0 ? rawUrl.slice(hashIndex) : ''
+  if (!queryPart) return rawUrl
+
+  const sanitizedPairs = queryPart.split('&').map((segment) => {
+    const eqIndex = segment.indexOf('=')
+    if (eqIndex < 0) return segment
+    const rawKey = segment.slice(0, eqIndex)
+    const rawVal = segment.slice(eqIndex + 1)
+    let decodedKey = rawKey
+    let decodedVal = rawVal
+    try {
+      decodedKey = decodeURIComponent(rawKey)
+      decodedVal = decodeURIComponent(rawVal)
+    } catch {
+      // keep raw
+    }
+    if (!isSensitiveVariableName(decodedKey)) return segment
+    if (!decodedVal.trim() || isTemplatePlaceholder(decodedVal)) return segment
+    return `${rawKey}=[redacted]`
+  })
+  return `${base}?${sanitizedPairs.join('&')}${hashPart}`
+}
+
+export function sanitizeExportQueryParam(entry: KeyValueEntry): KeyValueEntry {
+  const key = entry.key.trim()
+  if (!key || !isSensitiveVariableName(key)) return entry
+  const trimmedVal = entry.value.trim()
+  if (!trimmedVal || isTemplatePlaceholder(trimmedVal)) return entry
+  const varName = key.replace(/[^a-zA-Z0-9_.-]+/g, '_')
+  return { ...entry, value: `{{${varName}}}` }
 }
 
 export function normalizeEnvVariablesRecord(
@@ -509,7 +551,18 @@ export function sanitizeJsonPayload(text: string, maxLength = 4000): string {
   } catch {
     const masked = trimmed
       .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[redacted]')
-      .replace(/("(?:password|token|access_?token|refresh_?token|secret|client_?secret)"\s*:\s*)"[^"]*"/gi, '$1"[redacted]"')
+      .replace(
+        /("[^"]*(?:password|passwd|secret|token|apikey|api[_-]?key|authorization)[^"]*"\s*:\s*)"[^"]*"/gi,
+        '$1"[redacted]"',
+      )
+      .replace(
+        /(^|[&\r\n])([^=&\s]*(?:password|passwd|secret|token|apikey|api[_-]?key|pwd)[^=&\s]*)=([^&\r\n]*)/gi,
+        (match, sep: string, key: string, val: string) => {
+          const clean = val.trim()
+          if (!clean || isTemplatePlaceholder(clean)) return match
+          return `${sep}${key}=[redacted]`
+        },
+      )
     return masked.length > maxLength ? `${masked.slice(0, maxLength)}... [truncated]` : masked
   }
 }
@@ -1034,11 +1087,15 @@ export function buildCurlCommand(
   }
 
   let url = interpolateVariables(testCase.url, vars)
+  if (maskToken) {
+    url = sanitizeUrlSensitiveQuery(url)
+  }
   const activeParams = testCase.queryParams.filter((item) => item.enabled && item.key.trim())
   if (activeParams.length > 0) {
     const qs = new URLSearchParams()
     for (const item of activeParams) {
-      qs.append(item.key.trim(), interpolateVariables(item.value, vars))
+      const safeItem = maskToken ? sanitizeExportQueryParam(item) : item
+      qs.append(safeItem.key.trim(), interpolateVariables(safeItem.value, vars))
     }
     url += (url.includes('?') ? '&' : '?') + qs.toString()
   }
@@ -1136,7 +1193,8 @@ export function exportPostmanCollectionV21(input: {
       discoveredVarKeys.add(varName)
     }
 
-    const sanitizedUrl = templatizeUrlBase(testCase.url, baseUrls)
+    const sanitizedUrl = sanitizeUrlSensitiveQuery(templatizeUrlBase(testCase.url, baseUrls))
+    const sanitizedQueryParams = testCase.queryParams.map((q) => sanitizeExportQueryParam(q))
     const sanitizedHeaders = testCase.headers
       .filter((h) => h.key.trim())
       .map((h) => {
@@ -1154,7 +1212,7 @@ export function exportPostmanCollectionV21(input: {
     const requestObj: Record<string, unknown> = {
       method: testCase.method,
       header: sanitizedHeaders,
-      url: buildPostmanUrlObject(sanitizedUrl, testCase.queryParams),
+      url: buildPostmanUrlObject(sanitizedUrl, sanitizedQueryParams),
       ...(hasBody
         ? {
             body: {

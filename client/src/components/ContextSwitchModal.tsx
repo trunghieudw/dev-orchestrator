@@ -256,7 +256,7 @@ export function ContextSwitchModal({
                   <input
                     value={taskKey}
                     onChange={(event) => setTaskKey(event.target.value.toUpperCase())}
-                    placeholder="ERP-8065"
+                    placeholder="ACME-1042"
                     className="field font-mono uppercase"
                   />
                 </label>
@@ -266,7 +266,7 @@ export function ContextSwitchModal({
                     autoFocus
                     value={checkpoint}
                     onChange={(event) => setCheckpoint(event.target.value)}
-                    placeholder="vd: Đang dở bước validate nhập kho dòng 120"
+                    placeholder="vd: Đang dở bước validate inventory dòng 120"
                     className="field"
                   />
                 </label>

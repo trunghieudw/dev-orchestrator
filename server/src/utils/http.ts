@@ -14,9 +14,11 @@ export class ApiError extends Error {
 }
 
 export function redactSecrets(text: string, extraSecrets: string[] = []): string {
-  const secrets = [process.env.JIRA_PAT, process.env.CONFLUENCE_PAT, process.env.POSTMAN_API_KEY, ...extraSecrets].filter(
-    (value): value is string => Boolean(value && value.trim().length > 0),
-  )
+  if (!text) return ''
+  const secrets = [process.env.JIRA_PAT, process.env.CONFLUENCE_PAT, process.env.POSTMAN_API_KEY, ...extraSecrets]
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .filter((value) => value.length > 0)
+    .sort((a, b) => b.length - a.length)
   let out = text
   for (const secret of secrets) {
     out = out.split(secret).join('[redacted]')
@@ -52,11 +54,12 @@ export function axiosFailure(status: number, data: unknown, code?: string, extra
     error = 'Lỗi chứng chỉ SSL. Kiểm tra ALLOW_SELF_SIGNED_SSL'
   }
 
-  let detail: string
-  if (typeof data === 'string') detail = data
+  let detail = ''
+  if (data == null) detail = ''
+  else if (typeof data === 'string') detail = data
   else {
     try {
-      detail = JSON.stringify(data)
+      detail = JSON.stringify(data) ?? ''
     } catch {
       detail = String(data)
     }

@@ -44,11 +44,23 @@ export type DiagnosticsBundle = {
 }
 
 const MAX_DIAGNOSTIC_LOGS = 80
+const GENERIC_REPO_NAMES = new Set(['core', 'node', 'test', 'app', 'api', 'web', 'server', 'client', 'desktop'])
+const SENSITIVE_VAR_KEY_RE = /(?:token|secret|password|passwd|pwd|apikey|api[_-]?key|cookie|auth)/i
 let nextLogId = 1
 const diagnosticLogs: DiagnosticLogEntry[] = []
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function pushPathVariants(target: string[], rawPath: string): void {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return
+  target.push(trimmed)
+  const slash = trimmed.replace(/\\/g, '/')
+  const backslash = trimmed.replace(/\//g, '\\')
+  if (slash !== trimmed) target.push(slash)
+  if (backslash !== trimmed) target.push(backslash)
 }
 
 function collectRuntimeSecrets(): string[] {
@@ -60,10 +72,13 @@ function collectRuntimeSecrets(): string[] {
     if (config.postmanApiKey) secrets.push(config.postmanApiKey)
     if (config.jiraBaseUrl) secrets.push(config.jiraBaseUrl)
     if (config.confluenceBaseUrl) secrets.push(config.confluenceBaseUrl)
-    if (config.aiTasksRoot) secrets.push(config.aiTasksRoot)
+    if (config.aiTasksRoot) pushPathVariants(secrets, config.aiTasksRoot)
     for (const repo of config.repos) {
-      if (repo.name) secrets.push(repo.name)
-      if (repo.path) secrets.push(repo.path)
+      const repoName = repo.name.trim()
+      if (repoName.length >= 5 && !GENERIC_REPO_NAMES.has(repoName.toLowerCase())) {
+        secrets.push(repoName)
+      }
+      if (repo.path) pushPathVariants(secrets, repo.path)
     }
 
     const apiEnvPath = path.join(config.dataDir, 'api-environments.json')
@@ -80,9 +95,17 @@ function collectRuntimeSecrets(): string[] {
         if (!env || typeof env !== 'object') continue
         if (typeof env.accessToken === 'string' && env.accessToken.trim()) secrets.push(env.accessToken.trim())
         if (typeof env.refreshToken === 'string' && env.refreshToken.trim()) secrets.push(env.refreshToken.trim())
-        if (env.variables && typeof env.variables === 'object' && !Array.isArray(env.variables)) {
+        if (Array.isArray(env.variables)) {
+          for (const item of env.variables) {
+            if (!item || typeof item !== 'object') continue
+            const kv = item as { key?: unknown; value?: unknown }
+            if (typeof kv.key === 'string' && typeof kv.value === 'string' && kv.value.trim() && SENSITIVE_VAR_KEY_RE.test(kv.key)) {
+              secrets.push(kv.value.trim())
+            }
+          }
+        } else if (env.variables && typeof env.variables === 'object') {
           for (const [k, v] of Object.entries(env.variables as Record<string, unknown>)) {
-            if (typeof v === 'string' && v.trim() && /(?:token|secret|password|apikey|api_key|cookie|auth)/i.test(k)) {
+            if (typeof v === 'string' && v.trim() && SENSITIVE_VAR_KEY_RE.test(k)) {
               secrets.push(v.trim())
             }
           }

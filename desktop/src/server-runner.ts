@@ -150,7 +150,9 @@ export class EmbeddedServerRunner {
         throw new Error(`Embedded server đã thoát trước khi sẵn sàng (${lastError}).`)
       }
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/api/health`)
+        const res = await fetch(`http://127.0.0.1:${port}/api/health?fast=1`, {
+          signal: AbortSignal.timeout(3000),
+        })
         if (res.ok) return
         lastError = `HTTP ${res.status}`
       } catch (error) {

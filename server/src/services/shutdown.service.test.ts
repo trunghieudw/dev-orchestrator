@@ -8,9 +8,9 @@ import type { TimerView } from './timer.service'
 
 function repo(overrides: Partial<RepoInspection> & { id: string; name: string }): RepoInspection {
   return {
-    path: `E:/repos/${overrides.name}`,
+    path: `/tmp/repos/${overrides.name}`,
     exists: true,
-    branch: 'feature/ERP-8065-test',
+    branch: 'feature/ACME-1042-test',
     dirty: false,
     dirtyFiles: [],
     behindBaseCount: 0,

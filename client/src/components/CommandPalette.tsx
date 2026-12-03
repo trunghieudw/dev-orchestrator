@@ -84,7 +84,7 @@ export function CommandPalette({ open, issues, onClose, onNavigate, onOpenTask, 
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Trang, ERP-xxxx, ghi chú"
+            placeholder="Trang, ACME-1042, ghi chú"
             className="h-11 w-full bg-transparent text-[14px] outline-none"
           />
         </div>
