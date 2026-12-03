@@ -17,7 +17,7 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-18181B.svg" alt="License: MIT" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-141%20passing-166534.svg" alt="Tests: 141 passing" />
+  <img src="https://img.shields.io/badge/Tests-164%20passing-166534.svg" alt="Tests: 164 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
@@ -88,7 +88,7 @@ Built around the natural rhythm of a developer's workday:
 ## Install & Quick Start
 
 ### Option A: Windows Installer (`.exe` via GitHub Releases)
-Download the Windows installer (`Dev-Orchestrator-Setup-<version>.exe`), optional code-signing certificate (`LeTrungHieu-CodeSign.cer`), and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/trunghieudw/dev-orchestrator/releases)**:
+Download the Windows installer (`Dev-Orchestrator-Setup-<version>.exe`), optional code-signing certificate (`LeTrungHieu-CodeSign.cer`), and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/trunghieudw/dev-orchestrator/releases)** (see the 1-page Vietnamese onboarding walkthrough in [docs/install-guide.md](./docs/install-guide.md)):
 
 | Artifact | Purpose | Notes |
 |---|---|---|
@@ -131,6 +131,7 @@ On first launch, **Welcome Onboarding** walks you through connecting Jira Data C
 
 | Document | Audience | Purpose |
 |---|---|---|
+| [docs/install-guide.md](./docs/install-guide.md) | End Users & Colleagues | 1-page installation & onboarding guide (Windows `.exe`, `.cer`, PAT, SSO API Test, macOS) |
 | [docs/documentation-map.md](./docs/documentation-map.md) | Everyone | Documentation map & source-of-truth hierarchy |
 | [docs/architecture.md](./docs/architecture.md) | Developers & Maintainers | Single-Server Mode, `%USERPROFILE%\.dev-orchestrator\`, services & build stamp |
 | [docs/development.md](./docs/development.md) | Contributors | Prerequisites, dev/prod modes, Clean Machine Testing, signing scripts |

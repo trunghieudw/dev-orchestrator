@@ -30,5 +30,8 @@ jobs:
       - name: Build server, client & build stamp
         run: npm run build
 
+      - name: Build Electron desktop shell & embedded server bundle
+        run: npm run desktop:build
+
       - name: Verify Zero-Leak compliance
         run: npm run verify:zero-leak
