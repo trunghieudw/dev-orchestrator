@@ -6,7 +6,7 @@ This document tracks what is **verified and shipped** versus what is **planned**
 
 ## Verified on `feat/desktop-electron` (`v1.0.0` Desktop + Auto-Update)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, and `scripts/`, and verified by `npm test` (**133/133 tests passing across 53 suites**: 127 server + 6 desktop), `npm run desktop:build`, and `npm run verify:zero-leak`:
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, and `scripts/`, and verified by `npm test` (**141/141 tests passing across 55 suites**: 135 server + 6 desktop), `npm run desktop:build`, and `npm run verify:zero-leak`:
 
 | Area | Status | Notes |
 |---|---|---|

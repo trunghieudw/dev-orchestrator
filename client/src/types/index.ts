@@ -949,6 +949,25 @@ export type KeyValueEntry = {
   enabled: boolean
 }
 
+export type JwtStatus = 'empty' | 'opaque' | 'valid' | 'expiring_soon' | 'expired'
+
+export type JwtMeta = {
+  status: JwtStatus
+  exp?: number
+  iat?: number
+  sub?: string
+  remainingSeconds?: number
+}
+
+export type AuthMode = 'refresh_token' | 'credentials' | 'manual'
+
+export type AuthMeta = {
+  tokenRefreshed: boolean
+  refreshRotated: boolean
+  retriedAfter401: boolean
+  jwtMeta: JwtMeta
+}
+
 export type ApiTestLastRun = {
   executedAt: string
   environmentId: string
@@ -964,6 +983,8 @@ export type ApiTestLastRun = {
   truncated?: boolean
   error?: string | null
   requestBodyPreview?: string
+  authMeta?: AuthMeta
+  unresolvedVariables?: string[]
 }
 
 export type ApiTestCase = {
@@ -993,7 +1014,13 @@ export type ApiEnvironment = {
   loginBodyTemplate: string
   tokenPath: string
   accessToken: string
-  variables: KeyValueEntry[]
+  variables: Record<string, string> | KeyValueEntry[]
+  authMode?: AuthMode
+  refreshToken?: string
+  refreshBodyTemplate?: string
+  refreshTokenPath?: string
+  autoRefresh?: boolean
+  consoleCopySnippet?: string
 }
 
 export type TaskApiSuite = {

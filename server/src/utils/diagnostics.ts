@@ -1,4 +1,6 @@
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import { getConfig, resolveAppHomeDir } from '../config'
 import { getBuildInfo, type BuildInfo } from './build-info'
 import { redactSecrets } from './http'
@@ -62,6 +64,30 @@ function collectRuntimeSecrets(): string[] {
     for (const repo of config.repos) {
       if (repo.name) secrets.push(repo.name)
       if (repo.path) secrets.push(repo.path)
+    }
+
+    const apiEnvPath = path.join(config.dataDir, 'api-environments.json')
+    if (fs.existsSync(apiEnvPath)) {
+      const parsed = JSON.parse(fs.readFileSync(apiEnvPath, 'utf8').replace(/^\uFEFF/, '')) as {
+        environments?: Array<{
+          accessToken?: unknown
+          refreshToken?: unknown
+          variables?: unknown
+        }>
+      }
+      const envs = Array.isArray(parsed?.environments) ? parsed.environments : Array.isArray(parsed) ? parsed : []
+      for (const env of envs) {
+        if (!env || typeof env !== 'object') continue
+        if (typeof env.accessToken === 'string' && env.accessToken.trim()) secrets.push(env.accessToken.trim())
+        if (typeof env.refreshToken === 'string' && env.refreshToken.trim()) secrets.push(env.refreshToken.trim())
+        if (env.variables && typeof env.variables === 'object' && !Array.isArray(env.variables)) {
+          for (const [k, v] of Object.entries(env.variables as Record<string, unknown>)) {
+            if (typeof v === 'string' && v.trim() && /(?:token|secret|password|apikey|api_key|cookie|auth)/i.test(k)) {
+              secrets.push(v.trim())
+            }
+          }
+        }
+      }
     }
   } catch {
     // Config might be unreadable in storage-guard mode; ignore safely.

@@ -5,6 +5,7 @@ import type {
   ApiTestLastRun,
   AppAboutInfo,
   AuditRange,
+  AuthMeta,
   ConflictCheckResponse,
   DailyConfig,
   DailyHistoryRun,
@@ -18,6 +19,7 @@ import type {
   HealthResponse,
   HttpMethod,
   KeyValueEntry,
+  JwtMeta,
   LogWorkBody,
   LogWorkResult,
   MorningReportResponse,
@@ -414,10 +416,22 @@ export function fetchApiEnvironmentToken(envId: string): Promise<{
   environment: ApiEnvironment
   tokenPreview: string
   durationMs: number
+  rotated?: boolean
+  jwtMeta?: JwtMeta
 }> {
   return request(`/api/api-test/environments/${encodeURIComponent(envId)}/fetch-token`, {
     method: 'POST',
     body: JSON.stringify({}),
+  })
+}
+
+export function patchApiEnvironmentVariables(
+  envId: string,
+  variables: Record<string, string | null>,
+): Promise<{ environment: ApiEnvironment; environments: ApiEnvironment[] }> {
+  return request(`/api/api-test/environments/${encodeURIComponent(envId)}/variables`, {
+    method: 'PATCH',
+    body: JSON.stringify({ variables }),
   })
 }
 
@@ -491,7 +505,14 @@ export function executeApiTest(body: {
   headers: KeyValueEntry[]
   queryParams: KeyValueEntry[]
   body: string
-}): Promise<{ run: ApiTestLastRun; suite?: TaskApiSuite }> {
+  taskVariables?: Record<string, string>
+}): Promise<{
+  run: ApiTestLastRun
+  suite?: TaskApiSuite
+  environment?: ApiEnvironment
+  authMeta?: AuthMeta
+  unresolvedVariables?: string[]
+}> {
   return request('/api/api-test/execute', {
     method: 'POST',
     body: JSON.stringify(body),

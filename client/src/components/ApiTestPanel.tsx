@@ -1,10 +1,13 @@
 import {
   AlertTriangle,
   Check,
+  ClipboardPaste,
   CloudUpload,
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileJson,
   KeyRound,
   Link2,
@@ -12,6 +15,7 @@ import {
   Play,
   Plus,
   Radar,
+  RefreshCw,
   Save,
   Settings2,
   Terminal,
@@ -19,7 +23,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
 import {
   discoverTaskSwagger,
   errorText,
@@ -30,12 +34,20 @@ import {
   getTaskApiSuite,
   importCurlToTask,
   importPostmanToTask,
+  patchApiEnvironmentVariables,
   saveApiEnvironments,
   saveTaskApiSuite,
   syncTaskPostmanCloud,
 } from '../api/client'
-import type { ApiEnvironment, ApiTestCase, HttpMethod, KeyValueEntry, TaskApiSuite } from '../types'
-import { buildCurlCommand, isWriteMethod } from '../../../server/src/utils/api-test'
+import type { ApiEnvironment, ApiTestCase, AuthMode, HttpMethod, JwtMeta, KeyValueEntry, TaskApiSuite } from '../types'
+import {
+  buildCurlCommand,
+  decodeJwtMeta,
+  extractTemplateVariables,
+  isWriteMethod,
+  normalizeEnvVariablesRecord,
+  parseSmartTokenInput,
+} from '../../../server/src/utils/api-test'
 import { ConfirmModal } from './ConfirmModal'
 import { StatusBadge } from './StatusBadge'
 
@@ -50,11 +62,27 @@ type Props = {
 
 const METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
 
-function methodBadgeTone(method: HttpMethod): 'info' | 'success' | 'warning' | 'danger' | 'neutral' {
+function methodBadgeTone(method: HttpMethod): 'info' | 'success' | 'warning' | 'review' | 'danger' {
   if (method === 'GET') return 'info'
   if (method === 'POST') return 'success'
-  if (method === 'PUT' || method === 'PATCH') return 'warning'
+  if (method === 'PUT') return 'warning'
+  if (method === 'PATCH') return 'review'
   return 'danger'
+}
+
+function methodControlClass(method: HttpMethod): string {
+  switch (method) {
+    case 'GET':
+      return '!border-[var(--badge-info-border)] !bg-[var(--badge-info-bg)] !text-[var(--badge-info-text)]'
+    case 'POST':
+      return '!border-[var(--badge-success-border)] !bg-[var(--badge-success-bg)] !text-[var(--badge-success-text)]'
+    case 'PUT':
+      return '!border-[var(--badge-warning-border)] !bg-[var(--badge-warning-bg)] !text-[var(--badge-warning-text)]'
+    case 'PATCH':
+      return '!border-[var(--badge-review-border)] !bg-[var(--badge-review-bg)] !text-[var(--badge-review-text)]'
+    default:
+      return '!border-[var(--badge-danger-border)] !bg-[var(--badge-danger-bg)] !text-[var(--badge-danger-text)]'
+  }
 }
 
 function createEmptyCase(): ApiTestCase {
@@ -86,6 +114,45 @@ function downloadJsonFile(filename: string, data: unknown) {
   URL.revokeObjectURL(url)
 }
 
+function formatJwtRemaining(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  if (safe < 60) return `${safe}s`
+  const mins = Math.floor(safe / 60)
+  if (mins < 60) return `${mins}p`
+  const hours = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return remMins > 0 ? `${hours}g ${remMins}p` : `${hours}g`
+}
+
+function jwtBadgeDisplay(meta: JwtMeta): { tone: 'success' | 'warning' | 'danger' | 'neutral'; label: string } {
+  switch (meta.status) {
+    case 'valid':
+      return {
+        tone: 'success',
+        label: meta.remainingSeconds !== undefined ? `JWT còn ${formatJwtRemaining(meta.remainingSeconds)}` : 'JWT sẵn sàng',
+      }
+    case 'expiring_soon':
+      return {
+        tone: 'warning',
+        label: `JWT sắp hết hạn · ${meta.remainingSeconds ?? 0}s`,
+      }
+    case 'expired':
+      return { tone: 'danger', label: 'JWT đã hết hạn' }
+    case 'opaque':
+      return { tone: 'success', label: 'Token sẵn sàng' }
+    default:
+      return { tone: 'neutral', label: 'Chưa có Token' }
+  }
+}
+
+function effectiveAuthMode(env: ApiEnvironment | null): AuthMode {
+  if (!env) return 'manual'
+  if (env.authMode === 'refresh_token' || env.authMode === 'credentials' || env.authMode === 'manual') {
+    return env.authMode
+  }
+  return env.loginUrl?.trim() ? 'credentials' : 'manual'
+}
+
 export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = null, onNotify, onCopy }: Props) {
   const [environments, setEnvironments] = useState<ApiEnvironment[]>([])
   const [postmanSyncConfigured, setPostmanSyncConfigured] = useState(false)
@@ -100,6 +167,14 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
   const [envDrawerOpen, setEnvDrawerOpen] = useState(false)
   const [envSaving, setEnvSaving] = useState(false)
   const [tokenBusy, setTokenBusy] = useState(false)
+  const [showAccessToken, setShowAccessToken] = useState(false)
+  const [showRefreshToken, setShowRefreshToken] = useState(false)
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [quickFillOpen, setQuickFillOpen] = useState(false)
+  const [quickVarDrafts, setQuickVarDrafts] = useState<Record<string, string>>({})
+  const [quickVarSaving, setQuickVarSaving] = useState(false)
+  const [newVarKey, setNewVarKey] = useState('')
+  const [newVarValue, setNewVarValue] = useState('')
 
   const [discoverBusy, setDiscoverBusy] = useState(false)
   const [browseOpen, setBrowseOpen] = useState(false)
@@ -154,6 +229,11 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
   }, [loadAll])
 
   useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 15_000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  useEffect(() => {
     if (!preferredEnvKind || environments.length === 0) return
     const match = environments.find((env) => env.kind === preferredEnvKind)
     if (match) setActiveEnvId(match.id)
@@ -171,6 +251,31 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
   )
 
   const stagingWriteWarning = Boolean(activeEnv?.kind === 'staging' && activeCase && isWriteMethod(activeCase.method))
+  const activeAuthMode = effectiveAuthMode(activeEnv)
+  const jwtMeta = useMemo(() => decodeJwtMeta(activeEnv?.accessToken, nowTick), [activeEnv?.accessToken, nowTick])
+  const jwtBadge = useMemo(() => jwtBadgeDisplay(jwtMeta), [jwtMeta])
+  const activeEnvVarMap = useMemo(() => normalizeEnvVariablesRecord(activeEnv?.variables), [activeEnv?.variables])
+
+  const missingCustomVars = useMemo(() => {
+    if (!activeCase) return []
+    const used = extractTemplateVariables({
+      url: activeCase.url,
+      headers: activeCase.headers,
+      queryParams: activeCase.queryParams,
+      body: activeCase.body,
+    })
+    return used.filter((name) => {
+      if (name === 'baseUrl' || name === 'accessToken' || name === 'refreshToken') return false
+      const val = activeEnvVarMap[name]
+      return typeof val !== 'string' || val.trim() === ''
+    })
+  }, [activeCase, activeEnvVarMap])
+
+  useEffect(() => {
+    if (missingCustomVars.length === 0) {
+      setQuickFillOpen(false)
+    }
+  }, [missingCustomVars.length])
 
   function updateLocalCase(caseId: string, patch: Partial<ApiTestCase>) {
     setSuite((current) => {
@@ -227,12 +332,117 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
       setEnvironments((current) =>
         current.map((env) => (env.id === res.environment.id ? res.environment : env)),
       )
-      onNotify(`Đã nạp token cho ${res.environment.name} (${res.tokenPreview} · ${res.durationMs}ms)`, 'ok')
+      setNowTick(Date.now())
+      const rotatedSuffix = res.rotated ? ' · Đã xoay vòng Refresh Token' : ''
+      onNotify(
+        `Đã nạp token cho ${res.environment.name} (${res.tokenPreview} · ${res.durationMs}ms)${rotatedSuffix}`,
+        'ok',
+      )
     } catch (error) {
       onNotify(errorText(error), 'err')
     } finally {
       setTokenBusy(false)
     }
+  }
+
+  function applySmartTokenText(raw: string, fallbackTarget: 'access' | 'refresh' = 'access'): boolean {
+    if (!activeEnv) return false
+    const parsed = parseSmartTokenInput(raw)
+    if (parsed.accessToken || parsed.refreshToken) {
+      updateActiveEnv({
+        ...(parsed.accessToken ? { accessToken: parsed.accessToken } : {}),
+        ...(parsed.refreshToken ? { refreshToken: parsed.refreshToken } : {}),
+      })
+      setNowTick(Date.now())
+      if (parsed.accessToken && parsed.refreshToken) {
+        onNotify('Đã nhận diện Access Token + Refresh Token', 'ok')
+      } else if (parsed.accessToken) {
+        onNotify('Đã nạp Access Token từ Smart Paste', 'ok')
+      } else {
+        onNotify('Đã nạp Refresh Token từ Smart Paste', 'ok')
+      }
+      return true
+    }
+    if (parsed.raw !== undefined) {
+      if (fallbackTarget === 'refresh') {
+        updateActiveEnv({ refreshToken: parsed.raw })
+      } else {
+        updateActiveEnv({ accessToken: parsed.raw })
+        setNowTick(Date.now())
+      }
+    }
+    return false
+  }
+
+  async function handleSmartPasteButton() {
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text.trim()) {
+        onNotify('Clipboard đang trống', 'err')
+        return
+      }
+      const detected = applySmartTokenText(text, 'access')
+      if (!detected) {
+        onNotify('Không nhận diện được JWT hoặc JSON token, đã nạp nguyên văn vào Access Token', 'ok')
+      }
+    } catch {
+      onNotify('Trình duyệt chặn đọc clipboard. Hãy dán trực tiếp vào ô Token (Ctrl+V).', 'err')
+    }
+  }
+
+  function handleTokenFieldPaste(event: ClipboardEvent<HTMLInputElement>, target: 'access' | 'refresh') {
+    const raw = event.clipboardData.getData('text')
+    if (!raw) return
+    const parsed = parseSmartTokenInput(raw)
+    if (parsed.accessToken || parsed.refreshToken) {
+      event.preventDefault()
+      applySmartTokenText(raw, target)
+    }
+  }
+
+  async function handleQuickSaveVariables() {
+    if (!activeEnv) return
+    const updates: Record<string, string> = {}
+    for (const key of missingCustomVars) {
+      const val = (quickVarDrafts[key] ?? '').trim()
+      if (val) updates[key] = val
+    }
+    if (Object.keys(updates).length === 0) {
+      onNotify('Nhập ít nhất 1 giá trị biến trước khi lưu', 'err')
+      return
+    }
+    setQuickVarSaving(true)
+    try {
+      const res = await patchApiEnvironmentVariables(activeEnv.id, updates)
+      setEnvironments(res.environments)
+      setQuickVarDrafts({})
+      setQuickFillOpen(false)
+      onNotify(`Đã lưu ${Object.keys(updates).length} biến vào ${activeEnv.name}`, 'ok')
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setQuickVarSaving(false)
+    }
+  }
+
+  function updateCustomEnvVar(key: string, value: string) {
+    const next = { ...activeEnvVarMap, [key]: value }
+    updateActiveEnv({ variables: next })
+  }
+
+  function removeCustomEnvVar(key: string) {
+    const next = { ...activeEnvVarMap }
+    delete next[key]
+    updateActiveEnv({ variables: next })
+  }
+
+  function addCustomEnvVar() {
+    const key = newVarKey.trim()
+    if (!key) return
+    const next = { ...activeEnvVarMap, [key]: newVarValue }
+    updateActiveEnv({ variables: next })
+    setNewVarKey('')
+    setNewVarValue('')
   }
 
   async function handleDiscoverFromDiff() {
@@ -346,6 +556,11 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
         queryParams: activeCase.queryParams,
         body: activeCase.body,
       })
+      if (res.environment) {
+        const refreshedEnv = res.environment
+        setEnvironments((current) => current.map((env) => (env.id === refreshedEnv.id ? refreshedEnv : env)))
+        setNowTick(Date.now())
+      }
       if (res.suite) {
         setSuite(res.suite)
       } else {
@@ -468,11 +683,16 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
               </select>
               <StatusBadge
                 tier="neutral"
-                tone={activeEnv?.accessToken ? 'success' : 'neutral'}
+                tone={jwtBadge.tone}
                 dot={true}
               >
-                {activeEnv?.accessToken ? 'Token sẵn sàng' : 'Chưa có token'}
+                <span className="tabular-nums">{jwtBadge.label}</span>
               </StatusBadge>
+              {activeAuthMode === 'refresh_token' && activeEnv?.autoRefresh !== false ? (
+                <span className="inline-flex items-center rounded-full border border-[#E4E4E7] bg-[#F5F5F5] px-2 py-0.5 text-[11px] font-medium text-[#71717A]">
+                  Tự gia hạn
+                </span>
+              ) : null}
               {cases.length > 0 ? (
                 <StatusBadge tier="neutral" tone={passedCount === cases.length ? 'success' : 'info'} dot={false}>
                   {passedCount}/{cases.length} pass
@@ -481,21 +701,33 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={tokenBusy || !activeEnv}
-                onClick={() => void handleFetchToken()}
-                className="btn btn-xs btn-soft"
-                title="Gọi endpoint đăng nhập của môi trường để tự nạp {{accessToken}}"
-              >
-                {tokenBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <KeyRound size={13} strokeWidth={1.5} />}
-                <span>Lấy Token nhanh</span>
-              </button>
+              {activeAuthMode !== 'manual' ? (
+                <button
+                  type="button"
+                  disabled={tokenBusy || !activeEnv}
+                  onClick={() => void handleFetchToken()}
+                  className="btn btn-xs btn-soft"
+                  title={
+                    activeAuthMode === 'refresh_token'
+                      ? 'Gọi endpoint Refresh Token để gia hạn {{accessToken}} (tự xoay vòng nếu trả Refresh Token mới)'
+                      : 'Gọi endpoint đăng nhập của môi trường để tự nạp {{accessToken}}'
+                  }
+                >
+                  {tokenBusy ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : activeAuthMode === 'refresh_token' ? (
+                    <RefreshCw size={13} strokeWidth={1.5} />
+                  ) : (
+                    <KeyRound size={13} strokeWidth={1.5} />
+                  )}
+                  <span>{activeAuthMode === 'refresh_token' ? 'Gia hạn Token' : 'Lấy Token nhanh'}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setEnvDrawerOpen((open) => !open)}
                 className="btn btn-xs"
-                title="Chỉnh sửa URL, Swagger, và tài khoản đăng nhập cho Local / Staging"
+                title="Chỉnh sửa URL, Swagger, chế độ Auth SSO / JWT và Custom Variables"
               >
                 <Settings2 size={13} strokeWidth={1.5} />
                 <span>Cấu hình Env</span>
@@ -504,15 +736,41 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
           </div>
 
           {envDrawerOpen && activeEnv ? (
-            <div className="inset space-y-2.5 p-3">
-              <div className="flex items-center justify-between">
+            <div className="inset space-y-3 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#18181B]">
-                  Cấu hình {activeEnv.name} (lưu local tại data/api-environments.json — không push Git)
+                  Cấu hình {activeEnv.name} (lưu cục bộ — không push Git)
                 </span>
-                <button type="button" onClick={() => setEnvDrawerOpen(false)} className="icon-btn icon-btn-sm">
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="seg">
+                    <button
+                      type="button"
+                      aria-pressed={activeAuthMode === 'refresh_token'}
+                      onClick={() => updateActiveEnv({ authMode: 'refresh_token', autoRefresh: activeEnv.autoRefresh ?? true })}
+                    >
+                      Refresh Token (SSO)
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={activeAuthMode === 'credentials'}
+                      onClick={() => updateActiveEnv({ authMode: 'credentials' })}
+                    >
+                      Đăng nhập (Credentials)
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={activeAuthMode === 'manual'}
+                      onClick={() => updateActiveEnv({ authMode: 'manual' })}
+                    >
+                      Thủ công (Manual)
+                    </button>
+                  </div>
+                  <button type="button" onClick={() => setEnvDrawerOpen(false)} className="icon-btn icon-btn-sm">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
+
               <div className="grid gap-2 md:grid-cols-2">
                 <label className="label">
                   Base URL (<code>{'{{baseUrl}}'}</code>)
@@ -532,61 +790,288 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                     className="field mt-1 font-mono text-xs"
                   />
                 </label>
-                <label className="label">
-                  Login / Token URL
-                  <input
-                    value={activeEnv.loginUrl}
-                    onChange={(event) => updateActiveEnv({ loginUrl: event.target.value })}
-                    placeholder="https://localhost:44300/connect/token"
-                    className="field mt-1 font-mono text-xs"
-                  />
-                </label>
-                <div className="grid grid-cols-2 gap-2">
+              </div>
+
+              {activeAuthMode === 'refresh_token' ? (
+                <div className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
+                  <div className="grid gap-2 md:grid-cols-2">
+                    <label className="label">
+                      Refresh URL
+                      <input
+                        value={activeEnv.loginUrl}
+                        onChange={(event) => updateActiveEnv({ loginUrl: event.target.value })}
+                        placeholder="https://api.example.com/api/auth/refresh"
+                        className="field mt-1 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="label">
+                      Content-Type
+                      <select
+                        value={activeEnv.loginContentType}
+                        onChange={(event) =>
+                          updateActiveEnv({
+                            loginContentType: event.target.value as ApiEnvironment['loginContentType'],
+                          })
+                        }
+                        className="field mt-1 text-xs"
+                      >
+                        <option value="application/json">application/json</option>
+                        <option value="application/x-www-form-urlencoded">application/x-www-form-urlencoded</option>
+                      </select>
+                    </label>
+                    <label className="label">
+                      Access Token Path (ngăn cách bằng dấu phẩy)
+                      <input
+                        value={activeEnv.tokenPath}
+                        onChange={(event) => updateActiveEnv({ tokenPath: event.target.value })}
+                        placeholder="accessToken, data.accessToken, access_token"
+                        className="field mt-1 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="label">
+                      Refresh Token Path
+                      <input
+                        value={activeEnv.refreshTokenPath ?? 'refreshToken, data.refreshToken, refresh_token'}
+                        onChange={(event) => updateActiveEnv({ refreshTokenPath: event.target.value })}
+                        placeholder="refreshToken, data.refreshToken, refresh_token"
+                        className="field mt-1 font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+
                   <label className="label">
-                    Content-Type
-                    <select
-                      value={activeEnv.loginContentType}
-                      onChange={(event) =>
-                        updateActiveEnv({
-                          loginContentType: event.target.value as ApiEnvironment['loginContentType'],
-                        })
-                      }
-                      className="field mt-1 text-xs"
-                    >
-                      <option value="application/x-www-form-urlencoded">form-urlencoded</option>
-                      <option value="application/json">application/json</option>
-                    </select>
+                    Body mẫu (<code>{'{{refreshToken}}'}</code>)
+                    <textarea
+                      value={activeEnv.refreshBodyTemplate ?? '{"refreshToken":"{{refreshToken}}"}'}
+                      onChange={(event) => updateActiveEnv({ refreshBodyTemplate: event.target.value })}
+                      rows={2}
+                      placeholder='{"refreshToken":"{{refreshToken}}"}'
+                      className="field mt-1 font-mono text-xs"
+                    />
                   </label>
-                  <label className="label">
-                    Trường JSON lấy Token
+
+                  <div className="label">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Refresh Token</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSmartPasteButton()}
+                        className="btn btn-xs btn-ghost"
+                        title="Tự tách Bearer hoặc JSON {accessToken, refreshToken} từ clipboard"
+                      >
+                        <ClipboardPaste size={12} strokeWidth={1.5} />
+                        <span>Dán Token / JSON</span>
+                      </button>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <input
+                        type={showRefreshToken ? 'text' : 'password'}
+                        value={activeEnv.refreshToken ?? ''}
+                        onChange={(event) => updateActiveEnv({ refreshToken: event.target.value })}
+                        onPaste={(event) => handleTokenFieldPaste(event, 'refresh')}
+                        placeholder="Dán Refresh Token hoặc JSON chứa accessToken + refreshToken..."
+                        className="field flex-1 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRefreshToken((v) => !v)}
+                        className="icon-btn icon-btn-sm"
+                        title={showRefreshToken ? 'Ẩn Refresh Token' : 'Hiện Refresh Token'}
+                      >
+                        {showRefreshToken ? <EyeOff size={14} strokeWidth={1.5} /> : <Eye size={14} strokeWidth={1.5} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg bg-[#F5F5F5] px-3 py-2 text-xs text-[#27272A]">
+                    <span>Tự gia hạn khi sắp hết hạn / gặp 401</span>
                     <input
-                      value={activeEnv.tokenPath}
-                      onChange={(event) => updateActiveEnv({ tokenPath: event.target.value })}
-                      placeholder="access_token"
+                      type="checkbox"
+                      checked={activeEnv.autoRefresh !== false}
+                      onChange={(event) => updateActiveEnv({ autoRefresh: event.target.checked })}
+                    />
+                  </label>
+                </div>
+              ) : activeAuthMode === 'credentials' ? (
+                <div className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
+                  <div className="grid gap-2 md:grid-cols-2">
+                    <label className="label">
+                      Login / Token URL
+                      <input
+                        value={activeEnv.loginUrl}
+                        onChange={(event) => updateActiveEnv({ loginUrl: event.target.value })}
+                        placeholder="https://localhost:44300/connect/token"
+                        className="field mt-1 font-mono text-xs"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="label">
+                        Content-Type
+                        <select
+                          value={activeEnv.loginContentType}
+                          onChange={(event) =>
+                            updateActiveEnv({
+                              loginContentType: event.target.value as ApiEnvironment['loginContentType'],
+                            })
+                          }
+                          className="field mt-1 text-xs"
+                        >
+                          <option value="application/x-www-form-urlencoded">form-urlencoded</option>
+                          <option value="application/json">application/json</option>
+                        </select>
+                      </label>
+                      <label className="label">
+                        Token Path
+                        <input
+                          value={activeEnv.tokenPath}
+                          onChange={(event) => updateActiveEnv({ tokenPath: event.target.value })}
+                          placeholder="access_token, data.accessToken"
+                          className="field mt-1 font-mono text-xs"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <label className="label">
+                    Body đăng nhập (JSON hoặc form urlencoded)
+                    <textarea
+                      value={activeEnv.loginBodyTemplate}
+                      onChange={(event) => updateActiveEnv({ loginBodyTemplate: event.target.value })}
+                      rows={2}
                       className="field mt-1 font-mono text-xs"
                     />
                   </label>
                 </div>
+              ) : null}
+
+              {/* Access Token + Smart Paste + Optional FE Console Snippet */}
+              <div className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#18181B]">
+                    Access Token (<code>{'{{accessToken}}'}</code>)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeEnv.consoleCopySnippet?.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => onCopy(activeEnv.consoleCopySnippet!.trim())}
+                        className="btn btn-xs"
+                        title="Sao chép lệnh Console cục bộ để lấy token từ trình duyệt FE"
+                      >
+                        <Copy size={12} strokeWidth={1.5} />
+                        <span>Copy lệnh lấy từ FE</span>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void handleSmartPasteButton()}
+                      className="btn btn-xs btn-soft"
+                      title="Tự nhận diện Bearer token hoặc JSON {accessToken, refreshToken} từ clipboard"
+                    >
+                      <ClipboardPaste size={12} strokeWidth={1.5} />
+                      <span>Dán Token / JSON</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type={showAccessToken ? 'text' : 'password'}
+                    value={activeEnv.accessToken}
+                    onChange={(event) => {
+                      updateActiveEnv({ accessToken: event.target.value })
+                      setNowTick(Date.now())
+                    }}
+                    onPaste={(event) => handleTokenFieldPaste(event, 'access')}
+                    placeholder="Dán JWT Bearer token hoặc JSON chứa token (hỗ trợ Smart Paste)..."
+                    className="field flex-1 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAccessToken((v) => !v)}
+                    className="icon-btn icon-btn-sm"
+                    title={showAccessToken ? 'Ẩn Token' : 'Hiện Token'}
+                  >
+                    {showAccessToken ? <EyeOff size={14} strokeWidth={1.5} /> : <Eye size={14} strokeWidth={1.5} />}
+                  </button>
+                </div>
+                <label className="label">
+                  Lệnh Console lấy token từ FE (tùy chọn, chỉ lưu cục bộ)
+                  <input
+                    value={activeEnv.consoleCopySnippet ?? ''}
+                    onChange={(event) => updateActiveEnv({ consoleCopySnippet: event.target.value })}
+                    placeholder="Ví dụ: copy(localStorage.getItem('...')) — bỏ trống nếu không dùng"
+                    className="field mt-1 font-mono text-xs"
+                  />
+                </label>
               </div>
-              <label className="label">
-                Body đăng nhập (JSON hoặc form urlencoded)
-                <textarea
-                  value={activeEnv.loginBodyTemplate}
-                  onChange={(event) => updateActiveEnv({ loginBodyTemplate: event.target.value })}
-                  rows={2}
-                  className="field mt-1 font-mono text-xs"
-                />
-              </label>
-              <label className="label">
-                Access Token thủ công (<code>{'{{accessToken}}'}</code> — tự điền khi bấm Lấy Token nhanh)
-                <input
-                  type="password"
-                  value={activeEnv.accessToken}
-                  onChange={(event) => updateActiveEnv({ accessToken: event.target.value })}
-                  placeholder="Dán JWT Bearer token hoặc bấm Lấy Token nhanh"
-                  className="field mt-1 font-mono text-xs"
-                />
-              </label>
+
+              {/* Custom Variables Table */}
+              <div className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#18181B]">
+                    Custom Variables (<code>{'{{tenBien}}'}</code> · ví dụ <code>subWarehouseId</code>, <code>tenantId</code>)
+                  </span>
+                  <span className="text-[11px] tabular-nums text-[#71717A]">
+                    {Object.keys(activeEnvVarMap).length} biến
+                  </span>
+                </div>
+                {Object.entries(activeEnvVarMap).length > 0 ? (
+                  <div className="space-y-1.5">
+                    {Object.entries(activeEnvVarMap).map(([key, val]) => (
+                      <div key={key} className="flex items-center gap-1.5">
+                        <input
+                          value={key}
+                          readOnly
+                          className="field !w-44 bg-[#F5F5F5] font-mono text-xs text-[#52525B]"
+                        />
+                        <input
+                          value={val}
+                          onChange={(event) => updateCustomEnvVar(key, event.target.value)}
+                          placeholder="Giá trị..."
+                          className="field flex-1 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeCustomEnvVar(key)}
+                          className="icon-btn icon-btn-sm"
+                          title={`Xóa biến ${key}`}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={newVarKey}
+                    onChange={(event) => setNewVarKey(event.target.value)}
+                    placeholder="Tên biến mới (vd: subWarehouseId)"
+                    className="field !w-44 font-mono text-xs"
+                  />
+                  <input
+                    value={newVarValue}
+                    onChange={(event) => setNewVarValue(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        addCustomEnvVar()
+                      }
+                    }}
+                    placeholder="Giá trị biến..."
+                    className="field flex-1 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newVarKey.trim()}
+                    onClick={addCustomEnvVar}
+                    className="btn btn-xs shrink-0"
+                  >
+                    <Plus size={12} strokeWidth={1.5} />
+                    <span>Thêm biến</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setEnvDrawerOpen(false)} className="btn btn-xs">
                   Đóng
@@ -689,7 +1174,12 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                         className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs"
                       >
                         <div className="flex min-w-0 items-center gap-2">
-                          <StatusBadge tier="neutral" tone={methodBadgeTone(item.method)} dot={false}>
+                          <StatusBadge
+                            tier="tinted"
+                            tone={methodBadgeTone(item.method)}
+                            dot={false}
+                            className="font-mono font-semibold"
+                          >
                             {item.method}
                           </StatusBadge>
                           <span className="truncate font-mono text-[11.5px] text-[#18181B]" title={item.url}>
@@ -838,7 +1328,12 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <StatusBadge tier="neutral" tone={methodBadgeTone(item.method)} dot={false}>
+                        <StatusBadge
+                          tier="tinted"
+                          tone={methodBadgeTone(item.method)}
+                          dot={false}
+                          className="font-mono font-semibold"
+                        >
                           {item.method}
                         </StatusBadge>
                         {run ? (
@@ -906,10 +1401,10 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       onChange={(event) =>
                         updateLocalCase(activeCase.id, { method: event.target.value as HttpMethod })
                       }
-                      className="field !w-28 font-mono text-xs font-semibold"
+                      className={`field !w-28 font-mono text-xs font-semibold ${methodControlClass(activeCase.method)}`}
                     >
                       {METHODS.map((m) => (
-                        <option key={m} value={m}>
+                        <option key={m} value={m} className="bg-white text-[#18181B]">
                           {m}
                         </option>
                       ))}
@@ -941,6 +1436,64 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       <span>
                         Cảnh báo Staging: thao tác <strong>{activeCase.method}</strong> sẽ ghi/xóa dữ liệu trên môi trường dùng chung.
                       </span>
+                    </div>
+                  ) : null}
+
+                  {missingCustomVars.length > 0 && activeEnv ? (
+                    <div className="space-y-2 rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <AlertTriangle size={14} strokeWidth={1.5} className="shrink-0" />
+                          <span>Thiếu biến:</span>
+                          {missingCustomVars.map((name) => (
+                            <code
+                              key={name}
+                              className="rounded border border-[#FDE68A] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#92400E]"
+                            >
+                              {`{{${name}}}`}
+                            </code>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setQuickFillOpen((open) => !open)}
+                          className="rounded-full border border-[#F59E0B]/50 bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#92400E] hover:bg-[#FEF3C7]"
+                        >
+                          {quickFillOpen ? 'Đóng' : '+ Điền nhanh'}
+                        </button>
+                      </div>
+
+                      {quickFillOpen ? (
+                        <div className="space-y-1.5 border-t border-[#FDE68A] pt-2">
+                          <div className="grid gap-1.5 sm:grid-cols-2">
+                            {missingCustomVars.map((name) => (
+                              <label key={name} className="flex items-center gap-1.5">
+                                <span className="w-32 truncate font-mono text-[11px] font-medium text-[#78350F]" title={name}>
+                                  {name}
+                                </span>
+                                <input
+                                  value={quickVarDrafts[name] ?? ''}
+                                  onChange={(event) =>
+                                    setQuickVarDrafts((prev) => ({ ...prev, [name]: event.target.value }))
+                                  }
+                                  placeholder={`Giá trị cho {{${name}}}...`}
+                                  className="field flex-1 bg-white font-mono text-xs text-[#18181B]"
+                                />
+                              </label>
+                            ))}
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={quickVarSaving}
+                              onClick={() => void handleQuickSaveVariables()}
+                              className="btn btn-xs btn-primary"
+                            >
+                              {quickVarSaving ? 'Đang lưu...' : `Lưu vào ${activeEnv.name}`}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -1050,6 +1603,17 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                           <StatusBadge tier="neutral" tone="neutral" dot={false}>
                             {activeCase.lastRun.environmentName}
                           </StatusBadge>
+                          {activeCase.lastRun.authMeta?.tokenRefreshed ? (
+                            <StatusBadge tier="neutral" tone="info" dot={false}>
+                              {activeCase.lastRun.authMeta.refreshRotated && activeCase.lastRun.authMeta.retriedAfter401
+                                ? 'Đã xoay vòng Refresh Token · Thử lại sau 401'
+                                : activeCase.lastRun.authMeta.retriedAfter401
+                                  ? 'Đã tự gia hạn JWT · Thử lại sau 401'
+                                  : activeCase.lastRun.authMeta.refreshRotated
+                                    ? 'Đã xoay vòng Refresh Token'
+                                    : 'Đã tự gia hạn JWT'}
+                            </StatusBadge>
+                          ) : null}
                         </>
                       ) : (
                         <span className="meta">Chưa chạy request này</span>

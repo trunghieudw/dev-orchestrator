@@ -6,6 +6,31 @@ export type KeyValueEntry = {
   enabled: boolean
 }
 
+export type JwtStatus = 'empty' | 'opaque' | 'valid' | 'expiring_soon' | 'expired'
+
+export type JwtMeta = {
+  status: JwtStatus
+  exp?: number
+  iat?: number
+  sub?: string
+  remainingSeconds?: number
+}
+
+export type SmartTokenParseResult = {
+  accessToken?: string
+  refreshToken?: string
+  raw?: string
+}
+
+export type AuthMode = 'refresh_token' | 'credentials' | 'manual'
+
+export type AuthMeta = {
+  tokenRefreshed: boolean
+  refreshRotated: boolean
+  retriedAfter401: boolean
+  jwtMeta: JwtMeta
+}
+
 export type ApiTestLastRun = {
   executedAt: string
   environmentId: string
@@ -21,6 +46,8 @@ export type ApiTestLastRun = {
   truncated?: boolean
   error?: string | null
   requestBodyPreview?: string
+  authMeta?: AuthMeta
+  unresolvedVariables?: string[]
 }
 
 export type ApiTestCase = {
@@ -50,7 +77,13 @@ export type ApiEnvironment = {
   loginBodyTemplate: string
   tokenPath: string
   accessToken: string
-  variables: KeyValueEntry[]
+  variables: Record<string, string> | KeyValueEntry[]
+  authMode?: AuthMode
+  refreshToken?: string
+  refreshBodyTemplate?: string
+  refreshTokenPath?: string
+  autoRefresh?: boolean
+  consoleCopySnippet?: string
 }
 
 export type TaskApiSuite = {
@@ -83,6 +116,36 @@ export type QaApiTestEvidence = {
 const HTTP_METHODS = new Set<HttpMethod>(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 const SENSITIVE_HEADER_RE = /^(authorization|cookie|set-cookie|x-api-key|x-auth-token|proxy-authorization)$/i
 const SENSITIVE_FIELD_RE = /^(password|pass|pwd|secret|client_?secret|token|access_?token|refresh_?token|id_?token|api_?key|authorization)$/i
+const SENSITIVE_VAR_NAME_RE = /(?:token|secret|password|apikey|api_key|cookie|auth)/i
+const TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g
+
+export function isSensitiveVariableName(name: string): boolean {
+  return SENSITIVE_VAR_NAME_RE.test(name.trim())
+}
+
+export function normalizeEnvVariablesRecord(
+  variables?: Record<string, string> | readonly KeyValueEntry[] | null,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!variables) return out
+  if (Array.isArray(variables)) {
+    for (const item of variables) {
+      if (!item || typeof item !== 'object') continue
+      const key = typeof item.key === 'string' ? item.key.trim() : ''
+      if (!key || item.enabled === false) continue
+      out[key] = typeof item.value === 'string' ? item.value : String(item.value ?? '')
+    }
+    return out
+  }
+  if (typeof variables === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(variables)) {
+      const key = rawKey.trim()
+      if (!key) continue
+      out[key] = typeof rawVal === 'string' ? rawVal : String(rawVal ?? '')
+    }
+  }
+  return out
+}
 
 export function normalizeHttpMethod(raw: string | undefined): HttpMethod {
   const upper = (raw ?? 'GET').trim().toUpperCase()
@@ -109,54 +172,312 @@ export function buildEnvVarMap(env: ApiEnvironment): Record<string, string> {
     baseUrl: stripTrailingSlash(env.baseUrl),
     accessToken: env.accessToken ?? '',
   }
-  for (const item of env.variables ?? []) {
-    if (item.enabled && item.key.trim()) {
-      map[item.key.trim()] = item.value
-    }
+  if (env.refreshToken) {
+    map.refreshToken = env.refreshToken
+  }
+  const custom = normalizeEnvVariablesRecord(env.variables)
+  for (const [key, value] of Object.entries(custom)) {
+    map[key] = value
   }
   return map
 }
 
-export function extractJsonPath(data: unknown, rawPath: string): string | null {
-  const path = rawPath.trim()
-  if (path && data && typeof data === 'object') {
-    let cursor: unknown = data
-    for (const part of path.split('.').filter(Boolean)) {
-      if (cursor && typeof cursor === 'object' && part in (cursor as Record<string, unknown>)) {
-        cursor = (cursor as Record<string, unknown>)[part]
-      } else {
-        cursor = undefined
-        break
-      }
-    }
-    if (typeof cursor === 'string' && cursor.trim()) return cursor.trim()
+function decodeBase64UrlUtf8(segment: string): string {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/')
+  const padLen = (4 - (normalized.length % 4)) % 4
+  const padded = normalized + '='.repeat(padLen)
+  if (typeof atob === 'function') {
+    const binary = atob(padded)
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+    return new TextDecoder().decode(bytes)
+  }
+  return Buffer.from(padded, 'base64').toString('utf8')
+}
+
+export function decodeJwtMeta(token?: string, nowMs = Date.now()): JwtMeta {
+  const cleaned = (token ?? '').trim().replace(/^bearer\s+/i, '').trim()
+  if (!cleaned) return { status: 'empty' }
+
+  const parts = cleaned.split('.')
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return { status: 'opaque' }
   }
 
-  // Fallback probe common JWT token shapes (ABP IdentityServer / standard REST)
-  const fallbackPaths = [
-    'access_token',
-    'accessToken',
-    'token',
-    'data.accessToken',
-    'data.access_token',
-    'data.token',
-    'result.accessToken',
-    'result.token',
-  ]
-  for (const candidate of fallbackPaths) {
-    if (candidate === path) continue
-    let cursor: unknown = data
-    for (const part of candidate.split('.')) {
-      if (cursor && typeof cursor === 'object' && part in (cursor as Record<string, unknown>)) {
-        cursor = (cursor as Record<string, unknown>)[part]
-      } else {
-        cursor = undefined
-        break
+  try {
+    const header = JSON.parse(decodeBase64UrlUtf8(parts[0])) as unknown
+    const payload = JSON.parse(decodeBase64UrlUtf8(parts[1])) as unknown
+    if (!header || typeof header !== 'object' || Array.isArray(header)) {
+      return { status: 'opaque' }
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { status: 'opaque' }
+    }
+
+    const record = payload as Record<string, unknown>
+    const exp = typeof record.exp === 'number' && Number.isFinite(record.exp) ? record.exp : undefined
+    const iat = typeof record.iat === 'number' && Number.isFinite(record.iat) ? record.iat : undefined
+    const sub =
+      typeof record.sub === 'string' && record.sub.trim()
+        ? record.sub.trim()
+        : typeof record.sub === 'number'
+          ? String(record.sub)
+          : undefined
+
+    if (exp === undefined) {
+      return {
+        status: 'valid',
+        ...(iat !== undefined ? { iat } : {}),
+        ...(sub !== undefined ? { sub } : {}),
       }
     }
-    if (typeof cursor === 'string' && cursor.trim()) return cursor.trim()
+
+    const remainingSeconds = Math.floor(exp - nowMs / 1000)
+    const status: JwtStatus =
+      remainingSeconds <= 0 ? 'expired' : remainingSeconds <= 60 ? 'expiring_soon' : 'valid'
+
+    return {
+      status,
+      exp,
+      ...(iat !== undefined ? { iat } : {}),
+      ...(sub !== undefined ? { sub } : {}),
+      remainingSeconds,
+    }
+  } catch {
+    return { status: 'opaque' }
+  }
+}
+
+function readDotPath(data: unknown, dotPath: string): string | undefined {
+  const parts = dotPath.split('.').map((p) => p.trim()).filter(Boolean)
+  if (parts.length === 0) return undefined
+  let cursor: unknown = data
+  for (const part of parts) {
+    if (cursor && typeof cursor === 'object') {
+      if (Array.isArray(cursor) && /^\d+$/.test(part)) {
+        cursor = cursor[Number.parseInt(part, 10)]
+        continue
+      }
+      if (part in (cursor as Record<string, unknown>)) {
+        cursor = (cursor as Record<string, unknown>)[part]
+        continue
+      }
+    }
+    cursor = undefined
+    break
+  }
+  return typeof cursor === 'string' && cursor.trim() ? cursor.trim() : undefined
+}
+
+export function extractByPaths(payload: unknown, pathsSpec: string): string | undefined {
+  if (!payload || typeof payload !== 'object' || !pathsSpec.trim()) return undefined
+  const candidates = pathsSpec
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  for (const candidate of candidates) {
+    const value = readDotPath(payload, candidate)
+    if (value) return value
+  }
+  return undefined
+}
+
+function unwrapJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    let parsed: unknown = JSON.parse(raw)
+    if (typeof parsed === 'string') {
+      parsed = JSON.parse(parsed)
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    // Not valid JSON
   }
   return null
+}
+
+function extractTokensFromObject(obj: Record<string, unknown>): { accessToken?: string; refreshToken?: string } {
+  const accessPaths =
+    'accessToken, access_token, token, jwt, idToken, id_token, data.accessToken, data.access_token, data.token, result.accessToken, result.token'
+  const refreshPaths =
+    'refreshToken, refresh_token, data.refreshToken, data.refresh_token, result.refreshToken, result.refresh_token'
+
+  let accessToken = extractByPaths(obj, accessPaths)
+  let refreshToken = extractByPaths(obj, refreshPaths)
+
+  if (!accessToken || !refreshToken) {
+    // Support Redux Persist / nested JSON string fields
+    for (const val of Object.values(obj)) {
+      if (typeof val !== 'string') continue
+      const trimmed = val.trim()
+      if (!trimmed.startsWith('{') && !trimmed.startsWith('"')) continue
+      const nested = unwrapJsonObject(trimmed)
+      if (!nested) continue
+      if (!accessToken) accessToken = extractByPaths(nested, accessPaths)
+      if (!refreshToken) refreshToken = extractByPaths(nested, refreshPaths)
+      if (accessToken && refreshToken) break
+    }
+  }
+
+  return {
+    ...(accessToken ? { accessToken } : {}),
+    ...(refreshToken ? { refreshToken } : {}),
+  }
+}
+
+export function parseSmartTokenInput(rawInput: string): SmartTokenParseResult {
+  const trimmed = rawInput.trim()
+  if (!trimmed) return { raw: '' }
+
+  const jsonObj = unwrapJsonObject(trimmed)
+  if (jsonObj) {
+    const tokens = extractTokensFromObject(jsonObj)
+    if (tokens.accessToken || tokens.refreshToken) {
+      return tokens
+    }
+  }
+
+  if (/^bearer\s+/i.test(trimmed)) {
+    const stripped = trimmed.replace(/^bearer\s+/i, '').trim()
+    return stripped ? { accessToken: stripped } : { raw: '' }
+  }
+
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(trimmed)) {
+    return { accessToken: trimmed }
+  }
+
+  return { raw: trimmed }
+}
+
+function collectKvEntries(
+  input?: Record<string, string> | readonly KeyValueEntry[] | null,
+): Array<[string, string]> {
+  if (!input) return []
+  if (Array.isArray(input)) {
+    return input
+      .filter((entry) => entry && entry.enabled !== false && entry.key.trim())
+      .map((entry) => [entry.key.trim(), entry.value])
+  }
+  return Object.entries(input).map(([key, value]) => [key, value])
+}
+
+export function extractTemplateVariables(input: {
+  url: string
+  headers?: Record<string, string> | readonly KeyValueEntry[]
+  queryParams?: Record<string, string> | readonly KeyValueEntry[]
+  body?: string
+}): string[] {
+  const seen = new Set<string>()
+  const scan = (text: string) => {
+    if (!text) return
+    TEMPLATE_VAR_RE.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = TEMPLATE_VAR_RE.exec(text)) !== null) {
+      const name = match[1]?.trim()
+      if (name) seen.add(name)
+    }
+  }
+
+  scan(input.url)
+  for (const [, val] of collectKvEntries(input.headers)) scan(val)
+  for (const [, val] of collectKvEntries(input.queryParams)) scan(val)
+  if (input.body) scan(input.body)
+
+  return [...seen]
+}
+
+export type ResolveVariablesInput = {
+  url: string
+  headers?: Record<string, string>
+  queryParams?: Record<string, string>
+  body?: string
+}
+
+export function resolveRequestVariables(
+  input: ResolveVariablesInput,
+  context: {
+    baseUrl?: string
+    accessToken?: string
+    envVariables?: Record<string, string> | readonly KeyValueEntry[]
+    taskVariables?: Record<string, string>
+  },
+): {
+  resolved: {
+    url: string
+    headers: Record<string, string>
+    queryParams: Record<string, string>
+    body: string
+  }
+  unresolvedVariables: string[]
+} {
+  const envMap = normalizeEnvVariablesRecord(context.envVariables)
+  const taskMap = context.taskVariables ?? {}
+  const systemMap: Record<string, string> = {}
+  if (context.baseUrl !== undefined) systemMap.baseUrl = stripTrailingSlash(context.baseUrl)
+  if (context.accessToken !== undefined) systemMap.accessToken = context.accessToken
+
+  const lookup = (name: string): string | undefined => {
+    if (Object.prototype.hasOwnProperty.call(taskMap, name)) {
+      const v = taskMap[name]
+      if (typeof v === 'string' && v.trim() !== '') return v
+    }
+    if (Object.prototype.hasOwnProperty.call(envMap, name)) {
+      const v = envMap[name]
+      if (typeof v === 'string' && v.trim() !== '') return v
+    }
+    if (Object.prototype.hasOwnProperty.call(systemMap, name)) {
+      const v = systemMap[name]
+      if (typeof v === 'string' && v.trim() !== '') return v
+    }
+    return undefined
+  }
+
+  const missingSet = new Set<string>()
+  const replaceText = (text: string): string => {
+    if (!text) return ''
+    return text.replace(TEMPLATE_VAR_RE, (fullMatch, rawName: string) => {
+      const name = rawName.trim()
+      const val = lookup(name)
+      if (val === undefined) {
+        missingSet.add(name)
+        return fullMatch
+      }
+      return val
+    })
+  }
+
+  const resolvedUrl = replaceText(input.url)
+  const resolvedQueryParams: Record<string, string> = {}
+  for (const [k, v] of Object.entries(input.queryParams ?? {})) {
+    resolvedQueryParams[k] = replaceText(v)
+  }
+  const resolvedHeaders: Record<string, string> = {}
+  for (const [k, v] of Object.entries(input.headers ?? {})) {
+    resolvedHeaders[k] = replaceText(v)
+  }
+  const resolvedBody = input.body ? replaceText(input.body) : ''
+
+  return {
+    resolved: {
+      url: resolvedUrl,
+      headers: resolvedHeaders,
+      queryParams: resolvedQueryParams,
+      body: resolvedBody,
+    },
+    unresolvedVariables: [...missingSet],
+  }
+}
+
+export function extractJsonPath(data: unknown, rawPath: string): string | null {
+  const direct = extractByPaths(data, rawPath)
+  if (direct) return direct
+
+  // Fallback probe common JWT token shapes (ABP IdentityServer / standard REST)
+  const fallback = extractByPaths(
+    data,
+    'access_token, accessToken, token, data.accessToken, data.access_token, data.token, result.accessToken, result.token',
+  )
+  return fallback ?? null
 }
 
 function redactJsonValue(value: unknown, depth = 0): unknown {
@@ -703,7 +1024,13 @@ export function buildCurlCommand(
   const maskToken = options.maskToken !== false
   const vars = env ? buildEnvVarMap(env) : { baseUrl: '{{baseUrl}}', accessToken: '{{accessToken}}' }
   if (maskToken) {
+    for (const key of Object.keys(vars)) {
+      if (isSensitiveVariableName(key)) {
+        vars[key] = `{{${key}}}`
+      }
+    }
     vars.accessToken = '{{accessToken}}'
+    vars.refreshToken = '{{refreshToken}}'
   }
 
   let url = interpolateVariables(testCase.url, vars)
@@ -786,11 +1113,29 @@ export function exportPostmanCollectionV21(input: {
   summary?: string
   cases: readonly ApiTestCase[]
   baseUrls?: readonly string[]
+  envVariables?: Record<string, string>
 }): PostmanCollectionV21 {
   const baseUrls = input.baseUrls ?? []
   const title = input.summary ? `${input.taskKey} - ${input.summary}` : `${input.taskKey} API Tests`
+  const discoveredVarKeys = new Set<string>(['baseUrl', 'accessToken'])
+  if (input.envVariables) {
+    for (const key of Object.keys(input.envVariables)) {
+      if (key.trim() && !isSensitiveVariableName(key)) {
+        discoveredVarKeys.add(key.trim())
+      }
+    }
+  }
 
   const items = input.cases.map((testCase) => {
+    for (const varName of extractTemplateVariables({
+      url: testCase.url,
+      headers: testCase.headers,
+      queryParams: testCase.queryParams,
+      body: testCase.body,
+    })) {
+      discoveredVarKeys.add(varName)
+    }
+
     const sanitizedUrl = templatizeUrlBase(testCase.url, baseUrls)
     const sanitizedHeaders = testCase.headers
       .filter((h) => h.key.trim())
@@ -845,16 +1190,24 @@ export function exportPostmanCollectionV21(input: {
     }
   })
 
+  const variableEntries = [...discoveredVarKeys].map((key) => {
+    const customVal = input.envVariables?.[key]
+    const safeValue =
+      key === 'baseUrl' || key === 'accessToken' || isSensitiveVariableName(key)
+        ? ''
+        : typeof customVal === 'string'
+          ? customVal
+          : ''
+    return { key, value: safeValue, type: 'string' as const }
+  })
+
   return {
     info: {
       name: title,
       description: `Generated by Dev Orchestrator for ${input.taskKey}. Uses {{baseUrl}} and {{accessToken}} variables (no hardcoded credentials).`,
       schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
     },
-    variable: [
-      { key: 'baseUrl', value: '', type: 'string' },
-      { key: 'accessToken', value: '', type: 'string' },
-    ],
+    variable: variableEntries,
     item: items,
   }
 }

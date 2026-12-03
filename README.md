@@ -17,7 +17,7 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-18181B.svg" alt="License: MIT" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-133%20passing-166534.svg" alt="Tests: 133 passing" />
+  <img src="https://img.shields.io/badge/Tests-141%20passing-166534.svg" alt="Tests: 141 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
