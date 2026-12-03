@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { CURRENT_SCHEMA_VERSION, getConfig, reloadConfig, workspaceSchema, type AppConfig, type RepoConfig } from '../config'
+import { assertSchemaNotNewer } from '../utils/storage-guard'
 import { invalidateActivityCache } from './activity.service'
 import { probeConfluencePat, type ConfluenceSelfInfo } from './confluence.service'
 import { validateRepoPath } from './git.service'
@@ -192,8 +193,10 @@ export async function validateSetupRepo(repoPath: string) {
 export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
   return withFileLock('setup-save', async () => {
     const rootDir = activeRootDir()
-    const currentWorkspaceRaw = await fs.readFile(path.join(rootDir, 'workspace.config.json'), 'utf8')
-    const currentWorkspace = workspaceSchema.parse(JSON.parse(currentWorkspaceRaw))
+    const currentWorkspaceRaw = (await fs.readFile(path.join(rootDir, 'workspace.config.json'), 'utf8')).replace(/^\uFEFF/, '')
+    const parsedWorkspace = JSON.parse(currentWorkspaceRaw) as unknown
+    assertSchemaNotNewer(parsedWorkspace, 'workspace.config.json')
+    const currentWorkspace = workspaceSchema.parse(parsedWorkspace)
 
     const nextWorkspace = workspaceSchema.parse({
       schemaVersion: CURRENT_SCHEMA_VERSION,

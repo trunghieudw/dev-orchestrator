@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import dotenv from 'dotenv'
 import { z } from 'zod'
+import { assertSchemaNotNewer } from './utils/storage-guard'
 
 export const CURRENT_SCHEMA_VERSION = 1
 
@@ -186,8 +187,10 @@ export function loadConfig(options?: {
   const allowRaw = (process.env.ALLOW_SELF_SIGNED_SSL ?? 'true').trim().toLowerCase()
   const allowSelfSignedSsl = allowRaw === 'true' || allowRaw === '1' || allowRaw === 'yes'
 
-  const raw = fs.readFileSync(path.join(homeDir, 'workspace.config.json'), 'utf8')
-  const workspace = workspaceSchema.parse(JSON.parse(raw))
+  const raw = fs.readFileSync(path.join(homeDir, 'workspace.config.json'), 'utf8').replace(/^\uFEFF/, '')
+  const parsedWorkspace = JSON.parse(raw) as unknown
+  assertSchemaNotNewer(parsedWorkspace, 'workspace.config.json')
+  const workspace = workspaceSchema.parse(parsedWorkspace)
 
   return {
     ...workspace,

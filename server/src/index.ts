@@ -1,26 +1,54 @@
 import { createApp } from './app'
-import { getConfig } from './config'
+import { getConfig, resolveAppHomeDir } from './config'
 import { startScheduler } from './services/scheduler.service'
 import { getBuildInfo } from './utils/build-info'
+import { recordDiagnosticLog } from './utils/diagnostics'
+import { auditStorageSchemas, SchemaVersionTooNewError } from './utils/storage-guard'
 
-const config = getConfig()
+let port = Number.parseInt(process.env.PORT ?? '', 10)
+if (!Number.isFinite(port) || port <= 0) port = 3001
+let homeDir = resolveAppHomeDir()
+
+try {
+  const config = getConfig()
+  port = config.port
+  homeDir = config.homeDir
+} catch (error) {
+  if (error instanceof SchemaVersionTooNewError) {
+    recordDiagnosticLog('warn', 'startup', error.message)
+    console.warn(`[Storage Guard] ${error.message}`)
+  } else {
+    throw error
+  }
+}
+
 const buildInfo = getBuildInfo()
 const { app, runtimeMode } = createApp({ buildInfo })
+const storageGuard = auditStorageSchemas(homeDir)
 
-startScheduler()
+if (storageGuard.ok) {
+  startScheduler()
+} else {
+  recordDiagnosticLog(
+    'warn',
+    'scheduler',
+    `Tạm dừng scheduler do Storage Guard phát hiện ${storageGuard.conflicts.length} file có schemaVersion mới hơn.`,
+  )
+}
 
-const server = app.listen(config.port, '127.0.0.1', () => {
+const server = app.listen(port, '127.0.0.1', () => {
   const commitTag = buildInfo.commitSha && buildInfo.commitSha !== 'unknown' ? ` (#${buildInfo.commitSha})` : ''
   const modeLabel = runtimeMode === 'single-server' ? 'Single-Server' : 'Dev API'
   console.log(`${buildInfo.app} v${buildInfo.version}${commitTag} · by ${buildInfo.author} (@${buildInfo.handle})`)
-  console.log(`http://127.0.0.1:${config.port} [${modeLabel}] · Data: ${config.homeDir}`)
+  console.log(`http://127.0.0.1:${port} [${modeLabel}] · Data: ${homeDir}`)
 })
 
 server.on('error', (error: NodeJS.ErrnoException) => {
+  recordDiagnosticLog('error', 'server', `Startup failure (${error.code ?? 'UNKNOWN'}): ${error.message}`)
   if (error.code === 'EADDRINUSE') {
     console.error(
-      `[Dev Orchestrator] Cổng ${config.port} trên 127.0.0.1 đang bị chiếm dụng (EADDRINUSE). ` +
-        `Hãy kiểm tra tiến trình đang dùng cổng này hoặc đổi PORT trong ${config.homeDir}\\.env.`,
+      `[Dev Orchestrator] Cổng ${port} trên 127.0.0.1 đang bị chiếm dụng (EADDRINUSE). ` +
+        `Hãy kiểm tra tiến trình đang dùng cổng này hoặc đổi PORT trong ${homeDir}\\.env.`,
     )
     process.exit(1)
   }

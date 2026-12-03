@@ -82,6 +82,12 @@ fs.mkdirSync(outDir, { recursive: true })
 const outPath = path.join(outDir, 'build-info.json')
 fs.writeFileSync(outPath, `${JSON.stringify(buildInfo, null, 2)}\n`, 'utf8')
 
+const versionFloorSrc = path.join(repoRoot, 'desktop-version-floor.json')
+if (fs.existsSync(versionFloorSrc)) {
+  const versionFloorDest = path.join(outDir, 'desktop-version-floor.json')
+  fs.copyFileSync(versionFloorSrc, versionFloorDest)
+}
+
 console.log(
   `[build-info] ${buildInfo.app} v${buildInfo.version} (#${buildInfo.commitSha}, ${buildInfo.branch}) -> server/dist/build-info.json`,
 )

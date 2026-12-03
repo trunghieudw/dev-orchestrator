@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, ExternalLink, X } from 'lucide-react'
+import { AlertTriangle, Check, Copy, Download, ExternalLink, ShieldCheck, X } from 'lucide-react'
+import { errorText, getDiagnosticsBundle } from '../api/client'
 import type { AppAboutInfo } from '../types'
 
 type Props = {
@@ -39,9 +40,16 @@ function formatBuiltAt(raw: string): string {
 export function AboutModal({ open, info, onClose, onNotify }: Props) {
   const [copiedPath, setCopiedPath] = useState(false)
   const [copiedSupport, setCopiedSupport] = useState(false)
+  const [diagOpen, setDiagOpen] = useState(false)
+  const [diagLoading, setDiagLoading] = useState(false)
+  const [diagMarkdown, setDiagMarkdown] = useState<string | null>(null)
+  const [copiedDiag, setCopiedDiag] = useState(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setDiagOpen(false)
+      return
+    }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose()
     }
@@ -55,6 +63,52 @@ export function AboutModal({ open, info, onClose, onNotify }: Props) {
   const releasesUrl = `${about.repositoryUrl.replace(/\/+$/, '')}/releases`
   const shortCommit = about.commitSha && about.commitSha !== 'unknown' ? `#${about.commitSha}` : null
   const modeLabel = about.runtimeMode === 'single-server' ? 'Single-Server (API + UI)' : 'Dev Mode'
+  const versionFloor = about.versionFloor
+
+  async function handleToggleDiagnostics() {
+    if (diagOpen && diagMarkdown) {
+      setDiagOpen(false)
+      return
+    }
+    setDiagOpen(true)
+    setDiagLoading(true)
+    try {
+      const res = await getDiagnosticsBundle()
+      setDiagMarkdown(res.markdown)
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+      setDiagOpen(false)
+    } finally {
+      setDiagLoading(false)
+    }
+  }
+
+  async function handleCopyDiagnostics() {
+    if (!diagMarkdown) return
+    try {
+      await navigator.clipboard.writeText(diagMarkdown)
+      setCopiedDiag(true)
+      onNotify('Đã sao chép gói chẩn đoán lỗi (đã lọc PAT & URL nội bộ)', 'ok')
+      window.setTimeout(() => setCopiedDiag(false), 1800)
+    } catch {
+      onNotify('Không sao chép được clipboard', 'err')
+    }
+  }
+
+  function handleDownloadDiagnostics() {
+    if (!diagMarkdown) return
+    const blob = new Blob([diagMarkdown], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    const stamp = new Date().toISOString().slice(0, 10)
+    link.href = url
+    link.download = `dev-orchestrator-diagnostics-v${about.version}-${stamp}.md`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    onNotify('Đã tải file diagnostics Markdown', 'ok')
+  }
 
   async function handleCopyPath() {
     try {
@@ -132,7 +186,35 @@ export function AboutModal({ open, info, onClose, onNotify }: Props) {
           </button>
         </div>
 
-        <div className="px-5 pb-4">
+        <div className="space-y-3 px-5 pb-4">
+          {versionFloor && versionFloor.status !== 'ok' ? (
+            <div
+              className={`flex items-start gap-2.5 rounded-[14px] border p-3 text-[12px] ${
+                versionFloor.status === 'unsupported'
+                  ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                  : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+              }`}
+            >
+              <AlertTriangle size={15} strokeWidth={1.6} className="mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">
+                  {versionFloor.status === 'unsupported'
+                    ? `Phiên bản v${versionFloor.currentVersion} đã dưới sàn hỗ trợ (tối thiểu v${versionFloor.minSupportedVersion})`
+                    : `Cần cập nhật thủ công lên tối thiểu v${versionFloor.minAutoUpdateVersion}`}
+                </p>
+                {versionFloor.reason ? <p className="mt-0.5 opacity-90">{versionFloor.reason}</p> : null}
+              </div>
+              <a
+                href={versionFloor.downloadUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 rounded-full border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-medium hover:bg-white"
+              >
+                Tải bản mới
+              </a>
+            </div>
+          ) : null}
+
           <div className="rounded-[14px] border border-[#EBEBEB] bg-[#F5F5F5] p-3.5">
             <dl className="grid grid-cols-[118px_minmax(0,1fr)] gap-x-3 gap-y-2.5 text-[12px] tabular-nums">
               <dt className="text-[#71717A]">Phiên bản</dt>
@@ -186,18 +268,62 @@ export function AboutModal({ open, info, onClose, onNotify }: Props) {
               </dd>
             </dl>
           </div>
+
+          {diagOpen ? (
+            <div className="rounded-[14px] border border-[#EBEBEB] bg-[#FAFAFA] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[12px] font-medium text-[#111111]">
+                  <ShieldCheck size={14} strokeWidth={1.6} className="text-[#16A34A]" />
+                  <span>Gói chẩn đoán sạch (đã ẩn PAT, cookie &amp; email)</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={diagLoading || !diagMarkdown}
+                    onClick={() => void handleCopyDiagnostics()}
+                    className="inline-flex h-7 items-center gap-1 rounded-full border border-[#E4E4E7] bg-white px-2.5 text-[11px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5] disabled:opacity-50"
+                  >
+                    {copiedDiag ? <Check size={12} strokeWidth={2} className="text-[#16A34A]" /> : <Copy size={12} strokeWidth={1.5} />}
+                    <span>{copiedDiag ? 'Đã copy' : 'Copy Markdown'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={diagLoading || !diagMarkdown}
+                    onClick={handleDownloadDiagnostics}
+                    className="inline-flex h-7 items-center gap-1 rounded-full border border-[#E4E4E7] bg-white px-2.5 text-[11px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5] disabled:opacity-50"
+                  >
+                    <Download size={12} strokeWidth={1.5} />
+                    <span>Tải .md</span>
+                  </button>
+                </div>
+              </div>
+              <pre className="max-h-44 overflow-auto rounded-[10px] border border-[#E4E4E7] bg-white p-2.5 font-mono text-[11px] leading-relaxed text-[#27272A]">
+                {diagLoading ? 'Đang tạo gói chẩn đoán...' : diagMarkdown || 'Không có dữ liệu'}
+              </pre>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#F4F4F5] px-5 py-3.5">
-          <a
-            href={releasesUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#E4E4E7] bg-white px-3.5 text-[12px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5]"
-          >
-            <span>GitHub Releases</span>
-            <ExternalLink size={12.5} strokeWidth={1.6} />
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={releasesUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#E4E4E7] bg-white px-3.5 text-[12px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5]"
+            >
+              <span>GitHub Releases</span>
+              <ExternalLink size={12.5} strokeWidth={1.6} />
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleToggleDiagnostics()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#E4E4E7] bg-white px-3.5 text-[12px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5]"
+            >
+              <ShieldCheck size={13} strokeWidth={1.6} className="text-[#52525B]" />
+              <span>{diagOpen ? 'Ẩn chẩn đoán' : 'Gói chẩn đoán lỗi'}</span>
+            </button>
+          </div>
 
           <div className="flex items-center gap-2">
             <button

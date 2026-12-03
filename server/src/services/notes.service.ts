@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { CURRENT_SCHEMA_VERSION, getConfig, ISSUE_KEY_RE } from '../config'
 import { ApiError } from '../utils/http'
 import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
+import { SchemaVersionTooNewError } from '../utils/storage-guard'
 import { formatJiraDcTimestamp, localDateString, parseJiraStarted, roundUpToQuarterSeconds } from '../utils/jira-time'
 import { nextWorkDayIso } from '../utils/jira-sprint'
 import { parseSmartNoteCapture } from '../utils/note-parser'
@@ -195,7 +196,8 @@ async function readAll(): Promise<DevNote[]> {
   let raw: unknown
   try {
     raw = await readJsonFile(notesPath())
-  } catch {
+  } catch (error) {
+    if (error instanceof SchemaVersionTooNewError) throw error
     return []
   }
   const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && Array.isArray((raw as { notes?: unknown }).notes) ? (raw as { notes: unknown[] }).notes : []

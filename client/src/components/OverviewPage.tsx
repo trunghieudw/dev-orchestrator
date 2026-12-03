@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   Archive,
   ArrowUpRight,
   Ban,
@@ -35,7 +36,7 @@ import {
 import { shortDayLabel } from '../../../server/src/utils/daily-report-format'
 import { formatHoursMinutes, formatNoteClock, liveNoteSeconds, localDay } from '../notes'
 import { dailyBarSegments } from '../semantic'
-import type { ActivityReport, DevNote, HealthRepo, MorningReportResponse, SchedulerStatus, SprintReport, WipSnapshot } from '../types'
+import type { ActivityReport, DevNote, HealthRepo, MorningReportResponse, SchedulerStatus, SprintReport, VersionFloorEvaluation, WipSnapshot } from '../types'
 import { ActivityHeatmapCard } from './ActivityHeatmapCard'
 import { dailyReportCopiedStorageKey } from './DailyReportPage'
 import { todayIso } from './DailyLogworkPage'
@@ -52,6 +53,7 @@ type Props = {
   savedWipSnapshots?: WipSnapshot[]
   scheduler: SchedulerStatus | null
   healthRepos: HealthRepo[]
+  versionFloor?: VersionFloorEvaluation | null
   onNotesChanged: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onNavigate: (view: AppView) => void
@@ -110,6 +112,7 @@ export function OverviewPage({
   savedWipSnapshots = [],
   scheduler,
   healthRepos,
+  versionFloor = null,
   onNotesChanged,
   onNotify,
   onNavigate,
@@ -422,6 +425,34 @@ export function OverviewPage({
         <h1 className="text-[24px] font-medium tracking-tight text-[#111]">
           Xin chào, {shortName(displayName)}. <span className="text-[#71717a]">{dateLabel}</span>
         </h1>
+
+        {versionFloor && versionFloor.status !== 'ok' ? (
+          <div
+            className={`flex flex-wrap items-center gap-3 rounded-[14px] border px-4 py-3 ${
+              versionFloor.status === 'unsupported'
+                ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+            }`}
+          >
+            <AlertTriangle size={18} strokeWidth={1.6} className="shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-medium">
+                {versionFloor.status === 'unsupported'
+                  ? `Phiên bản v${versionFloor.currentVersion} không còn được hỗ trợ (tối thiểu v${versionFloor.minSupportedVersion})`
+                  : `Phiên bản v${versionFloor.currentVersion} cần nâng cấp thủ công lên v${versionFloor.minAutoUpdateVersion}`}
+              </p>
+              <p className="truncate text-[12px] opacity-90">{versionFloor.reason}</p>
+            </div>
+            <a
+              href={versionFloor.downloadUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 shrink-0 items-center rounded-full border border-current/25 bg-white px-3.5 text-[12px] font-medium hover:bg-white/80"
+            >
+              Tải bản mới
+            </a>
+          </div>
+        ) : null}
 
         <div className="grid gap-4 md:grid-cols-2">
           <section className="rounded-[14px] bg-[#f5f5f5] p-5">

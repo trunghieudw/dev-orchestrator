@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { assertSchemaNotNewer } from './storage-guard'
 
 const queues = new Map<string, Promise<unknown>>()
 
@@ -16,10 +17,15 @@ export function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 
-export async function readJsonFile(filePath: string): Promise<unknown | null> {
+export async function readJsonFile(
+  filePath: string,
+  options?: { supportedVersion?: number },
+): Promise<unknown | null> {
   try {
     const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw) as unknown
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as unknown
+    assertSchemaNotNewer(parsed, path.basename(filePath), options?.supportedVersion)
+    return parsed
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error

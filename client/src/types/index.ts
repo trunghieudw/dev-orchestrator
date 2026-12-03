@@ -1,3 +1,66 @@
+export type StorageSchemaConflict = {
+  relativePath: string
+  foundVersion: number
+  supportedVersion: number
+}
+
+export type StorageGuardStatus = {
+  ok: boolean
+  supportedVersion: number
+  conflicts: StorageSchemaConflict[]
+}
+
+export type VersionFloorStatus = 'ok' | 'manual_upgrade_required' | 'unsupported'
+
+export type VersionFloorEvaluation = {
+  status: VersionFloorStatus
+  currentVersion: string
+  minSupportedVersion: string
+  minAutoUpdateVersion: string
+  enforcedAt: string
+  reason: string
+  downloadUrl: string
+}
+
+export type DiagnosticLogEntry = {
+  id: number
+  timestamp: string
+  level: 'info' | 'warn' | 'error'
+  source: string
+  message: string
+}
+
+export type DiagnosticsBundle = {
+  generatedAt: string
+  app: {
+    name: string
+    version: string
+    commitSha: string
+    channel: string
+    runtimeMode: 'single-server' | 'dev'
+  }
+  environment: {
+    platform: string
+    arch: string
+    nodeVersion: string
+  }
+  storageGuard: StorageGuardStatus
+  versionFloor: VersionFloorEvaluation
+  configSummary: {
+    port: number | null
+    repoCount: number
+    hasJiraBaseUrl: boolean
+    hasConfluenceBaseUrl: boolean
+    allowSelfSignedSsl: boolean
+  }
+  recentLogs: DiagnosticLogEntry[]
+}
+
+export type DiagnosticsResponse = {
+  bundle: DiagnosticsBundle
+  markdown: string
+}
+
 export type AppAboutInfo = {
   app: string
   version: string
@@ -10,6 +73,8 @@ export type AppAboutInfo = {
   runtimeMode: 'single-server' | 'dev'
   nodeVersion: string
   appHomeDir: string
+  storageGuard?: StorageGuardStatus
+  versionFloor?: VersionFloorEvaluation
 }
 
 export type HealthRepo = {
@@ -42,6 +107,8 @@ export type HealthResponse = {
   }
   aiTasksRoot: { ok: boolean; path: string; message: string | null }
   repos: HealthRepo[]
+  storageGuard?: StorageGuardStatus
+  versionFloor?: VersionFloorEvaluation
 }
 
 export type SetupRepoConfig = {

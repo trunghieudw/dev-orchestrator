@@ -12,6 +12,7 @@ import type {
   DailyReportConfig,
   DailyReportDraft,
   DevNote,
+  DiagnosticsResponse,
   DirectHandoffResult,
   GitResponse,
   HealthResponse,
@@ -83,6 +84,10 @@ export function getHealth(): Promise<HealthResponse> {
 
 export function getAboutInfo(): Promise<AppAboutInfo> {
   return request('/api/about')
+}
+
+export function getDiagnosticsBundle(): Promise<DiagnosticsResponse> {
+  return request('/api/diagnostics')
 }
 
 export function getMyTasks(query?: { key?: string; q?: string }): Promise<{ issues: TaskSummary[]; total: number; jql: string }> {

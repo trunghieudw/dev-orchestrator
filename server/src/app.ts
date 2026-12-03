@@ -4,10 +4,13 @@ import express from 'express'
 import cors from 'cors'
 import { ZodError } from 'zod'
 import axios from 'axios'
-import { getConfig } from './config'
+import { findProjectRoot, getConfig, resolveAppHomeDir } from './config'
 import { createDemoMiddleware } from './demo/demo.middleware'
 import { getBuildInfo, type BuildInfo } from './utils/build-info'
+import { buildDiagnosticsBundle, recordDiagnosticLog } from './utils/diagnostics'
 import { ApiError, axiosFailure, redactSecrets } from './utils/http'
+import { auditStorageSchemas, SchemaVersionTooNewError } from './utils/storage-guard'
+import { evaluateVersionFloor } from './utils/version-floor'
 import { healthRouter } from './routes/health.route'
 import { jiraRouter } from './routes/jira.route'
 import { confluenceRouter, taskpackRouter } from './routes/taskpack.route'
@@ -38,17 +41,29 @@ export function resolveRuntimeMode(clientDistDir: string): 'single-server' | 'de
   return 'dev'
 }
 
+function resolveSafeRuntimePaths(): { rootDir: string; homeDir: string } {
+  try {
+    const config = getConfig()
+    return { rootDir: config.rootDir, homeDir: config.homeDir }
+  } catch (error) {
+    if (error instanceof SchemaVersionTooNewError) {
+      return { rootDir: findProjectRoot(process.cwd()), homeDir: resolveAppHomeDir() }
+    }
+    throw error
+  }
+}
+
 export function createApp(options?: CreateAppOptions): {
   app: express.Express
   singleServerEnabled: boolean
   runtimeMode: 'single-server' | 'dev'
 } {
-  const config = getConfig()
+  const safePaths = resolveSafeRuntimePaths()
   const clientDistDir = options?.clientDistDir
     ? path.resolve(options.clientDistDir)
     : process.env.CLIENT_DIST_DIR?.trim()
       ? path.resolve(process.env.CLIENT_DIST_DIR.trim())
-      : path.join(config.rootDir, 'client', 'dist')
+      : path.join(safePaths.rootDir, 'client', 'dist')
   const clientIndexHtml = path.join(clientDistDir, 'index.html')
   const singleServerEnabled = fs.existsSync(clientIndexHtml)
   const runtimeMode = options?.clientDistDir
@@ -56,6 +71,17 @@ export function createApp(options?: CreateAppOptions): {
       ? 'single-server'
       : 'dev'
     : resolveRuntimeMode(clientDistDir)
+
+  const initialGuard = auditStorageSchemas(safePaths.homeDir)
+  if (!initialGuard.ok) {
+    recordDiagnosticLog(
+      'warn',
+      'storage-guard',
+      `Detected ${initialGuard.conflicts.length} newer schema file(s); write routes locked.`,
+    )
+  } else {
+    recordDiagnosticLog('info', 'app', `Server initialized in ${runtimeMode} mode.`)
+  }
 
   const app = express()
   app.use(cors())
@@ -69,12 +95,14 @@ export function createApp(options?: CreateAppOptions): {
 
   // Chỉ bật Demo Showcase Middleware khi DEV_ORCHESTRATOR_DEMO_MODE=true
   if (process.env.DEV_ORCHESTRATOR_DEMO_MODE === 'true') {
-    app.use('/api', createDemoMiddleware({ runtimeMode, appHomeDir: config.homeDir }))
+    app.use('/api', createDemoMiddleware({ runtimeMode, appHomeDir: safePaths.homeDir }))
   }
 
   app.get('/api/about', (_req, res) => {
     const info = options?.buildInfo ?? getBuildInfo()
-    const currentConfig = getConfig()
+    const currentHomeDir = resolveSafeRuntimePaths().homeDir
+    const storageGuard = auditStorageSchemas(currentHomeDir)
+    const versionFloor = evaluateVersionFloor(info.version)
     res.json({
       app: info.app,
       version: info.version,
@@ -86,11 +114,49 @@ export function createApp(options?: CreateAppOptions): {
       channel: info.channel,
       runtimeMode,
       nodeVersion: process.version,
-      appHomeDir: currentConfig.homeDir,
+      appHomeDir: currentHomeDir,
+      storageGuard,
+      versionFloor,
     })
   })
 
+  app.get('/api/diagnostics', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    const info = options?.buildInfo ?? getBuildInfo()
+    const currentHomeDir = resolveSafeRuntimePaths().homeDir
+    const result = buildDiagnosticsBundle({
+      runtimeMode,
+      buildInfo: info,
+      homeDir: currentHomeDir,
+    })
+    res.json(result)
+  })
+
   app.use('/api/health', healthRouter)
+
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase()
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || req.path === '/shutdown') {
+      next()
+      return
+    }
+    const guard = auditStorageSchemas(resolveSafeRuntimePaths().homeDir)
+    if (!guard.ok) {
+      const conflictSummary = guard.conflicts
+        .map((c) => `${c.relativePath} (v${c.foundVersion} > v${c.supportedVersion})`)
+        .join(', ')
+      recordDiagnosticLog('warn', 'storage-guard', `Blocked ${method} ${req.originalUrl}: ${conflictSummary}`)
+      res.status(409).json({
+        error:
+          'Phát hiện dữ liệu cục bộ từ phiên bản Dev Orchestrator mới hơn. Hệ thống đã chuyển sang chế độ chỉ đọc để tránh ghi đè.',
+        code: 'SCHEMA_VERSION_TOO_NEW',
+        conflicts: guard.conflicts,
+        status: 409,
+      })
+      return
+    }
+    next()
+  })
   app.use('/api/jira', jiraRouter)
   app.use('/api/confluence', confluenceRouter)
   app.use('/api/task-pack', taskpackRouter)
@@ -121,8 +187,25 @@ export function createApp(options?: CreateAppOptions): {
   }
 
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (error instanceof SchemaVersionTooNewError) {
+      recordDiagnosticLog('warn', 'storage-guard', error.message)
+      res.status(409).json({
+        error: error.message,
+        code: error.code,
+        detail: {
+          fileName: error.fileName,
+          foundVersion: error.foundVersion,
+          supportedVersion: error.supportedVersion,
+        },
+        status: 409,
+      })
+      return
+    }
     if (error instanceof ApiError) {
       const detail = typeof error.detail === 'string' ? redactSecrets(error.detail) : error.detail
+      if (error.status >= 500) {
+        recordDiagnosticLog('error', 'api', `HTTP ${error.status}: ${error.message}`)
+      }
       res.status(error.status).json({ error: error.message, detail, status: error.status })
       return
     }
@@ -132,10 +215,14 @@ export function createApp(options?: CreateAppOptions): {
     }
     if (axios.isAxiosError(error)) {
       const mapped = axiosFailure(error.response?.status ?? 502, error.response?.data ?? error.message, error.code)
+      if (mapped.status >= 500) {
+        recordDiagnosticLog('error', 'upstream', `HTTP ${mapped.status}: ${mapped.message}`)
+      }
       res.status(mapped.status).json({ error: mapped.message, detail: mapped.detail, status: mapped.status })
       return
     }
     const message = error instanceof Error ? redactSecrets(error.message) : 'Lỗi không xác định'
+    recordDiagnosticLog('error', 'server', message)
     res.status(500).json({ error: message, detail: null, status: 500 })
   })
 

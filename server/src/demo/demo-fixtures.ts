@@ -81,6 +81,22 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     ],
   }
 
+  const storageGuard = {
+    ok: true,
+    supportedVersion: 1,
+    conflicts: [],
+  }
+
+  const versionFloor = {
+    status: 'ok' as const,
+    currentVersion: buildInfo.version,
+    minSupportedVersion: '1.0.0',
+    minAutoUpdateVersion: '1.0.0',
+    enforcedAt: '2026-12-03',
+    reason: 'Chuẩn dữ liệu v1.0.0.',
+    downloadUrl: 'https://github.com/trunghieudw/dev-orchestrator/releases/latest',
+  }
+
   const health = {
     jira: {
       ok: true,
@@ -97,6 +113,8 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     },
     aiTasksRoot: { ok: true, path: 'C:/Workspace/.ai/tasks', message: null },
     repos,
+    storageGuard,
+    versionFloor,
   }
 
   const about = {
@@ -111,6 +129,8 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     runtimeMode: options?.runtimeMode ?? 'single-server',
     nodeVersion: process.version,
     appHomeDir: options?.appHomeDir ?? 'C:/Workspace/.dev-orchestrator-demo',
+    storageGuard,
+    versionFloor,
   }
 
   // Build 52-week realistic Activity Heatmap

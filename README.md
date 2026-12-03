@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/public/brand/logo-full-light.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/brand/public/brand/logo-full-dark.svg" />
-  <img alt="Dev Orchestrator" src="./assets/brand/public/brand/logo-full-dark.svg" height="52" />
+  <img alt="Dev Orchestrator" src="./assets/brand/public/brand/logo-full-light.svg" height="52" />
 </picture>
 
 <h1>Dev Orchestrator</h1>

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { CURRENT_SCHEMA_VERSION, getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
+import { assertSchemaNotNewer } from '../utils/storage-guard'
 
 export type TimerState = {
   elapsedSeconds: number
@@ -43,7 +44,8 @@ function sanitize(value: unknown): TimerState | null {
 async function readStore(): Promise<Store> {
   try {
     const raw = await fs.readFile(filePath(), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
+    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''))
+    assertSchemaNotNewer(parsed, 'timers.json')
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     const source =
       'timers' in parsed && (parsed as { timers?: unknown }).timers && typeof (parsed as { timers?: unknown }).timers === 'object'

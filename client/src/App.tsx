@@ -21,6 +21,7 @@ import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
 import { StatusBadge } from './components/StatusBadge'
+import { StorageGuardScreen } from './components/StorageGuardScreen'
 import { TaskAuditPanel } from './components/TaskAuditPanel'
 import { TaskInbox, type InboxMode } from './components/TaskInbox'
 import { TaskNotesBox } from './components/TaskNotesBox'
@@ -481,6 +482,16 @@ export function App() {
     notify(`Đã hoãn nhắc ${minutes >= 60 ? `${Math.round(minutes / 60)} giờ` : `${minutes} phút`}`, 'ok')
   }
 
+  const activeStorageGuard = aboutInfo?.storageGuard ?? health?.storageGuard ?? null
+  if (activeStorageGuard && !activeStorageGuard.ok) {
+    return (
+      <>
+        <StorageGuardScreen guard={activeStorageGuard} about={aboutInfo} onNotify={notify} />
+        {toast ? <div className={toast.tone === 'ok' ? 'toast toast-ok' : 'toast toast-err'}>{toast.message}</div> : null}
+      </>
+    )
+  }
+
   if (setupChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-white text-[#71717A]">
@@ -607,6 +618,7 @@ export function App() {
             savedWipSnapshots={wipSnapshots}
             scheduler={scheduler}
             healthRepos={health?.repos ?? []}
+            versionFloor={aboutInfo?.versionFloor ?? health?.versionFloor ?? null}
             onNotesChanged={bumpNotes}
             onNotify={notify}
             onNavigate={(next) => {

@@ -1,7 +1,10 @@
 import { Router } from 'express'
 import fs from 'node:fs'
-import { getConfig } from '../config'
+import { getConfig, resolveAppHomeDir } from '../config'
+import { getBuildInfo } from '../utils/build-info'
 import { ApiError } from '../utils/http'
+import { auditStorageSchemas, SchemaVersionTooNewError } from '../utils/storage-guard'
+import { evaluateVersionFloor } from '../utils/version-floor'
 import * as confluenceService from '../services/confluence.service'
 import * as jiraService from '../services/jira.service'
 import { inspectRepos } from '../services/git.service'
@@ -21,7 +24,29 @@ async function settle<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } 
 
 healthRouter.get('/', async (_req, res, next) => {
   try {
-    const config = getConfig()
+    const buildInfo = getBuildInfo()
+    const versionFloor = evaluateVersionFloor(buildInfo.version)
+    const homeDir = resolveAppHomeDir()
+    const storageGuard = auditStorageSchemas(homeDir)
+
+    let config
+    try {
+      config = getConfig()
+    } catch (error) {
+      if (error instanceof SchemaVersionTooNewError) {
+        res.json({
+          jira: { ok: false, displayName: null, name: null, emailAddress: null, message: 'Đang khóa bởi Storage Guard' },
+          confluence: { ok: false, displayName: null, username: null, message: 'Đang khóa bởi Storage Guard' },
+          aiTasksRoot: { ok: false, path: '', message: 'Đang khóa bởi Storage Guard' },
+          repos: [],
+          storageGuard,
+          versionFloor,
+        })
+        return
+      }
+      throw error
+    }
+
     const [jira, confluence, repos] = await Promise.all([
       settle(() => jiraService.testConnection()),
       settle(() => confluenceService.testConnection()),
@@ -46,6 +71,8 @@ healthRouter.get('/', async (_req, res, next) => {
         : { ok: false, displayName: null, username: null, message: confluence.message },
       aiTasksRoot: { ok: aiTasksOk, path: config.aiTasksRoot, message: aiTasksMessage },
       repos,
+      storageGuard,
+      versionFloor,
     })
   } catch (error) {
     next(error)

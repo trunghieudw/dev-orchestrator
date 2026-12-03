@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "minSupportedVersion": "1.0.0",
+  "minAutoUpdateVersion": "1.0.0",
+  "enforcedAt": "2026-12-03",
+  "reason": "Chuẩn dữ liệu v1.0.0 cách ly tại ~/.dev-orchestrator/ và cơ chế tự động cập nhật.",
+  "downloadUrl": "https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+}
