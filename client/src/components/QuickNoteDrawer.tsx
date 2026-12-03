@@ -96,7 +96,7 @@ export function QuickNoteDrawer({ open, notesTick, onClose, onNotesChanged, onNo
               void save()
             }}
           >
-            <input ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="! Gọi #ERP-8194 @14:30" className="field" autoComplete="off" />
+            <input ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="! Gọi #ACME-1042 @14:30" className="field" autoComplete="off" />
           </form>
           {preview ? (
             <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[#52525B]">
@@ -114,7 +114,7 @@ export function QuickNoteDrawer({ open, notesTick, onClose, onNotesChanged, onNo
               <span className="min-w-0 truncate text-[#111]">{preview.title || '…'}</span>
             </div>
           ) : (
-            <p className="text-[12px] text-[#71717a]">! gấp · #ERP-8194 gắn task · @14:30 nhắc hôm nay. Enter để lưu.</p>
+            <p className="text-[12px] text-[#71717a]">! gấp · #ACME-1042 gắn task · @14:30 nhắc hôm nay. Enter để lưu.</p>
           )}
           <h3 className="text-[14px] font-medium text-[#111]">Hôm nay</h3>
           {items.length === 0 ? <p className="text-[12px] text-[#71717a]">Chưa có việc mở cho hôm nay.</p> : null}

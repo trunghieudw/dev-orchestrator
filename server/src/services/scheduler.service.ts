@@ -5,6 +5,7 @@ import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
 import { localDateString } from '../utils/jira-time'
 import { readDailyConfig } from './daily-config.service'
 import { formatHoursMinutes, decideAutoAction, evaluateSchedulerGate } from './daily-allocate'
+import { invalidateActivityCache } from './activity.service'
 import { buildDailyPlan, executeBatchLogwork, getActiveLogworkSubmissions, savePendingNoActivity, type HistoryRun } from './daily-logwork.service'
 import { peekDueReminders, type DueNote } from './notes.service'
 
@@ -190,9 +191,13 @@ export async function runSchedulerTick(now = new Date()): Promise<void> {
           started: entry.started,
           comment: entry.comment,
           adjustEstimate: entry.adjustEstimate,
+          sourceNoteId: entry.sourceNoteId,
         })),
         { allowOverTarget: false, mode: 'auto_submit' },
       )
+      if (run.entries.some((item) => item.ok)) {
+        invalidateActivityCache()
+      }
       await writeState({
         ...state,
         ...base,

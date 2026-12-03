@@ -23,12 +23,26 @@ async function settle<T>(run: () => Promise<T>): Promise<{ ok: true; value: T } 
   }
 }
 
-healthRouter.get('/', async (_req, res, next) => {
+healthRouter.get('/', async (req, res, next) => {
   try {
     const buildInfo = getBuildInfo()
     const versionFloor = evaluateVersionFloor(buildInfo.version)
     const homeDir = resolveAppHomeDir()
     const storageGuard = auditStorageSchemas(homeDir)
+
+    const fastRaw = typeof req.query.fast === 'string' ? req.query.fast.trim().toLowerCase() : ''
+    if (fastRaw === '1' || fastRaw === 'true') {
+      res.json({
+        ok: true,
+        fast: true,
+        status: 'ok',
+        activeSubmissions: getActiveLogworkSubmissions(),
+        storageGuard,
+        versionFloor,
+        uptimeSeconds: Math.floor(process.uptime()),
+      })
+      return
+    }
 
     let config
     try {

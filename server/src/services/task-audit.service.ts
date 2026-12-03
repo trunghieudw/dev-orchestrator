@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getConfig, normalizeIssueKey } from '../config'
+import { mapPool } from '../utils/async-pool'
 import { ApiError } from '../utils/http'
 import {
   canSafelyDeleteBranch,
@@ -137,37 +138,35 @@ export async function listDoneTasksAudit(
 ): Promise<{ range: AuditRange; total: number; items: TaskAuditSummary[] }> {
   const { issues, currentUser } = await getDoneTasksForAudit(range, q)
 
-  const items: TaskAuditSummary[] = await Promise.all(
-    issues.map(async (issue): Promise<TaskAuditSummary> => {
-      const [staging, apiSuite] = await Promise.all([
-        inspectTaskInStaging(issue.key, { fetch: false, includeFiles: false }),
-        getTaskApiSuite(issue.key).catch(() => ({
-          taskKey: issue.key,
-          updatedAt: new Date().toISOString(),
-          postmanUrl: '',
-          exportedCollectionPath: null,
-          cases: [],
-        })),
-      ])
+  const items: TaskAuditSummary[] = await mapPool(issues, 4, async (issue): Promise<TaskAuditSummary> => {
+    const [staging, apiSuite] = await Promise.all([
+      inspectTaskInStaging(issue.key, { fetch: false, includeFiles: false }),
+      getTaskApiSuite(issue.key).catch(() => ({
+        taskKey: issue.key,
+        updatedAt: new Date().toISOString(),
+        postmanUrl: '',
+        exportedCollectionPath: null,
+        cases: [],
+      })),
+    ])
 
-      return {
-        key: issue.key,
-        summary: issue.summary,
-        statusName: issue.statusName,
-        statusCategory: issue.statusCategory,
-        issueType: issue.issueType,
-        updated: issue.updated,
-        url: issue.url,
-        parentKey: issue.parentKey,
-        parentSummary: issue.parentSummary,
-        assigneeDisplayName: issue.assigneeDisplayName,
-        timeSpentSeconds: issue.timeSpentSeconds,
-        originalEstimateSeconds: issue.originalEstimateSeconds,
-        estimateLabel: issue.estimateLabel,
-        checks: buildChecksFromParts(issue, currentUser, staging, apiSuite),
-      }
-    }),
-  )
+    return {
+      key: issue.key,
+      summary: issue.summary,
+      statusName: issue.statusName,
+      statusCategory: issue.statusCategory,
+      issueType: issue.issueType,
+      updated: issue.updated,
+      url: issue.url,
+      parentKey: issue.parentKey,
+      parentSummary: issue.parentSummary,
+      assigneeDisplayName: issue.assigneeDisplayName,
+      timeSpentSeconds: issue.timeSpentSeconds,
+      originalEstimateSeconds: issue.originalEstimateSeconds,
+      estimateLabel: issue.estimateLabel,
+      checks: buildChecksFromParts(issue, currentUser, staging, apiSuite),
+    }
+  })
 
   return {
     range,

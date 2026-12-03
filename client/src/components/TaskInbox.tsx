@@ -192,7 +192,7 @@ export function TaskInbox({
               id="open-task"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder={mode === 'done' ? 'Lọc ERP-xxxx hoặc tiêu đề...' : 'ERP-xxxx rồi Enter'}
+              placeholder={mode === 'done' ? 'Lọc ACME-1042 hoặc tiêu đề...' : 'ACME-1042 rồi Enter'}
               className="w-full bg-transparent text-[13px] outline-none"
             />
           </div>

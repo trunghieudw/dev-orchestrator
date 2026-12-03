@@ -245,7 +245,7 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
   function addManual() {
     const key = manualKey.trim().toUpperCase()
     if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) {
-      onNotify('Mã issue không hợp lệ. Ví dụ: ERP-8173', 'err')
+      onNotify('Mã issue không hợp lệ. Ví dụ: ACME-1042', 'err')
       return
     }
     setRows((current) => [
@@ -274,7 +274,7 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
     const typed = (adhocKeys[note.id] ?? '').trim().toUpperCase()
     const issueKey = /^[A-Z][A-Z0-9]+-\d+$/.test(preset) ? preset : typed
     if (!/^[A-Z][A-Z0-9]+-\d+$/.test(issueKey)) {
-      onNotify('Nhập mã issue trước khi đưa vào bản nháp. Ví dụ: ERP-8173', 'err')
+      onNotify('Nhập mã issue trước khi đưa vào bản nháp. Ví dụ: ACME-1042', 'err')
       return
     }
     const nextRow: EditableRow = {
@@ -546,7 +546,7 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
                         <input
                           value={adhocKeys[note.id] ?? ''}
                           onChange={(event) => setAdhocKeys((current) => ({ ...current, [note.id]: event.target.value.toUpperCase() }))}
-                          placeholder="ERP-xxxx"
+                          placeholder="ACME-1042"
                           className="field w-28 font-mono uppercase"
                         />
                       ) : null}
@@ -576,7 +576,7 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') addManual()
                   }}
-                  placeholder="ERP-xxxx"
+                  placeholder="ACME-1042"
                   className="field mt-1 w-36 font-mono uppercase"
                 />
               </label>

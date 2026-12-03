@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { createApp } from '../app'
-import { reloadConfig } from '../config'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { resetBuildInfoCache } from './build-info'
 import { readJsonFile } from './json-file'
 import {
@@ -34,7 +34,7 @@ afterEach(() => {
   else process.env.DEV_ORCHESTRATOR_SKIP_LEGACY_MIGRATION = prevSkip
 
   resetBuildInfoCache()
-  reloadConfig({ migrateLegacy: false })
+  resetConfigCacheForTests()
 
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!

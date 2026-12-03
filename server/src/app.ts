@@ -29,6 +29,51 @@ import { taskAuditRouter } from './routes/task-audit.route'
 export type CreateAppOptions = {
   clientDistDir?: string
   buildInfo?: BuildInfo
+  port?: number
+}
+
+const DEV_UI_PORTS = [5173]
+
+function parseLoopbackHostPort(hostHeader: string | undefined): number | null {
+  if (!hostHeader) return null
+  const trimmed = hostHeader.trim().toLowerCase()
+  const match = trimmed.match(/^(?:127\.0\.0\.1|localhost):(\d{1,5})$/)
+  if (!match?.[1]) return null
+  const parsed = Number.parseInt(match[1], 10)
+  return Number.isFinite(parsed) && parsed > 0 && parsed < 65536 ? parsed : null
+}
+
+function resolveAllowedLoopbackPorts(
+  req: Pick<express.Request, 'headers'>,
+  configuredPort: number,
+  allowDevOrigins: boolean,
+): Set<number> {
+  const ports = new Set<number>([configuredPort])
+  const hostPort = parseLoopbackHostPort(typeof req.headers.host === 'string' ? req.headers.host : undefined)
+  if (hostPort) ports.add(hostPort)
+  if (allowDevOrigins) {
+    for (const devPort of DEV_UI_PORTS) ports.add(devPort)
+  }
+  return ports
+}
+
+export function isAllowedLoopbackOrigin(origin: string, allowedPorts: Iterable<number>): boolean {
+  const trimmed = origin.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:') return false
+    const host = parsed.hostname.toLowerCase()
+    if (host !== '127.0.0.1' && host !== 'localhost') return false
+    const port = parsed.port ? Number.parseInt(parsed.port, 10) : 80
+    if (!Number.isFinite(port)) return false
+    for (const allowed of allowedPorts) {
+      if (allowed === port) return true
+    }
+    return false
+  } catch {
+    return false
+  }
 }
 
 export function resolveRuntimeMode(clientDistDir: string): 'single-server' | 'dev' {
@@ -41,13 +86,18 @@ export function resolveRuntimeMode(clientDistDir: string): 'single-server' | 'de
   return 'dev'
 }
 
-function resolveSafeRuntimePaths(): { rootDir: string; homeDir: string } {
+function resolveSafeRuntimePaths(): { rootDir: string; homeDir: string; port: number } {
   try {
     const config = getConfig()
-    return { rootDir: config.rootDir, homeDir: config.homeDir }
+    return { rootDir: config.rootDir, homeDir: config.homeDir, port: config.port }
   } catch (error) {
     if (error instanceof SchemaVersionTooNewError) {
-      return { rootDir: findProjectRoot(process.cwd()), homeDir: resolveAppHomeDir() }
+      const envPort = Number.parseInt(process.env.PORT ?? '', 10)
+      return {
+        rootDir: findProjectRoot(process.cwd()),
+        homeDir: resolveAppHomeDir(),
+        port: Number.isFinite(envPort) && envPort > 0 && envPort < 65536 ? envPort : 3456,
+      }
     }
     throw error
   }
@@ -84,8 +134,39 @@ export function createApp(options?: CreateAppOptions): {
   }
 
   const app = express()
-  app.use(cors())
+  const effectivePort = options?.port ?? safePaths.port
+  const allowDevOrigins = process.env.NODE_ENV !== 'production'
+
+  app.use(
+    cors((req, callback) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : ''
+      if (!origin) {
+        callback(null, { origin: false })
+        return
+      }
+      const allowedPorts = resolveAllowedLoopbackPorts(req, effectivePort, allowDevOrigins)
+      callback(null, { origin: isAllowedLoopbackOrigin(origin, allowedPorts) })
+    }),
+  )
   app.use(express.json({ limit: '25mb' }))
+
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase()
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      next()
+      return
+    }
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : ''
+    if (origin) {
+      const allowedPorts = resolveAllowedLoopbackPorts(req, effectivePort, allowDevOrigins)
+      if (!isAllowedLoopbackOrigin(origin, allowedPorts)) {
+        recordDiagnosticLog('warn', 'security', `Blocked cross-origin ${method} ${req.originalUrl}`)
+        res.status(403).json({ error: 'Origin không được phép.', detail: null, status: 403 })
+        return
+      }
+    }
+    next()
+  })
 
   app.use('/api', (_req, res, next) => {
     const info = options?.buildInfo ?? getBuildInfo()
@@ -136,7 +217,7 @@ export function createApp(options?: CreateAppOptions): {
 
   app.use('/api', (req, res, next) => {
     const method = req.method.toUpperCase()
-    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || req.path === '/shutdown') {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || req.path === '/shutdown' || req.path === '/shutdown/complete') {
       next()
       return
     }

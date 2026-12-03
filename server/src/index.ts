@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { createApp } from './app'
 import { getConfig, resolveAppHomeDir } from './config'
 import { startScheduler } from './services/scheduler.service'
@@ -6,7 +7,7 @@ import { recordDiagnosticLog } from './utils/diagnostics'
 import { auditStorageSchemas, SchemaVersionTooNewError } from './utils/storage-guard'
 
 let port = Number.parseInt(process.env.PORT ?? '', 10)
-if (!Number.isFinite(port) || port <= 0) port = 3001
+if (!Number.isFinite(port) || port <= 0) port = 3456
 let homeDir = resolveAppHomeDir()
 
 try {
@@ -23,7 +24,7 @@ try {
 }
 
 const buildInfo = getBuildInfo()
-const { app, runtimeMode } = createApp({ buildInfo })
+const { app, runtimeMode } = createApp({ buildInfo, port })
 const storageGuard = auditStorageSchemas(homeDir)
 
 if (storageGuard.ok) {
@@ -48,7 +49,7 @@ server.on('error', (error: NodeJS.ErrnoException) => {
   if (error.code === 'EADDRINUSE') {
     console.error(
       `[Dev Orchestrator] Cổng ${port} trên 127.0.0.1 đang bị chiếm dụng (EADDRINUSE). ` +
-        `Hãy kiểm tra tiến trình đang dùng cổng này hoặc đổi PORT trong ${homeDir}\\.env.`,
+        `Hãy kiểm tra tiến trình đang dùng cổng này hoặc đổi PORT trong ${path.join(homeDir, '.env')}.`,
     )
     process.exit(1)
   }

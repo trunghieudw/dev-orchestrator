@@ -27,35 +27,35 @@ describe('qa-handoff analyzer', () => {
 
   it('detects BE+FE scope, migrations, config/permission flags, impacted areas, and formats Jira handoff', () => {
     const report = analyzeQaHandoff({
-      taskKey: 'ERP-8194',
-      summary: 'Nhập đá MOP từ sản xuất',
+      taskKey: 'ACME-1042',
+      summary: 'Đồng bộ inventory batch từ sản xuất',
       repos: [
         {
           repoId: 'be',
           repoName: 'backend-repo',
-          branch: 'feature/ERP-8194-nhap-da-mop',
+          branch: 'feature/ACME-1042-inventory-batch',
           via: 'branch',
           commits: [
-            { hash: 'aaa1111', date: '2026-12-02', subject: '[ERP-8194] - Validate trọng lượng đá MOP' },
+            { hash: 'aaa1111', date: '2026-12-02', subject: '[ACME-1042] - Validate trọng lượng inventory batch' },
           ],
           files: [
-            { path: 'src/Application/StoneImportAppService.cs', added: 80, deleted: 12, binary: false },
-            { path: 'src/EntityFrameworkCore/Migrations/20261202_AddMopColumn.cs', added: 40, deleted: 0, binary: false },
+            { path: 'src/Application/InventoryImportAppService.cs', added: 80, deleted: 12, binary: false },
+            { path: 'src/EntityFrameworkCore/Migrations/20261202_AddBatchColumn.cs', added: 40, deleted: 0, binary: false },
             { path: 'src/HttpApi.Host/appsettings.Staging.json', added: 4, deleted: 1, binary: false },
-            { path: 'src/Domain/Permissions/WarehousePermissionDefinitionProvider.cs', added: 6, deleted: 0, binary: false },
+            { path: 'src/Domain/Permissions/InventoryPermissionDefinitionProvider.cs', added: 6, deleted: 0, binary: false },
           ],
-          dirtyFiles: [' M src/Application/StoneImportAppService.cs'],
+          dirtyFiles: [' M src/Application/InventoryImportAppService.cs'],
         },
         {
           repoId: 'admin',
           repoName: 'frontend-repo',
-          branch: 'feature/ERP-8194-nhap-da-mop',
+          branch: 'feature/ACME-1042-inventory-batch',
           via: 'branch',
           commits: [
-            { hash: 'bbb2222', date: '2026-12-02', subject: '[ERP-8194] - Hiển thị cột đá MOP trên màn hình phiếu nhập' },
+            { hash: 'bbb2222', date: '2026-12-02', subject: '[ACME-1042] - Hiển thị cột inventory batch trên màn hình phiếu nhập' },
           ],
           files: [
-            { path: 'src/pages/StoneImport/CreateModal.tsx', added: 65, deleted: 8, binary: false },
+            { path: 'src/pages/InventoryImport/CreateModal.tsx', added: 65, deleted: 8, binary: false },
           ],
           dirtyFiles: [],
         },
@@ -70,11 +70,11 @@ describe('qa-handoff analyzer', () => {
     assert.equal(report.flags.hasConfigOrEnv, true)
     assert.equal(report.flags.hasPermissionsOrAuth, true)
     assert.equal(report.flags.hasUncommittedChanges, true)
-    assert.ok(report.impactedAreas.includes('API/Service: StoneImportAppService'))
-    assert.ok(report.impactedAreas.includes('Màn hình FE: StoneImport/CreateModal'))
-    assert.match(report.renderedComment, /\[QA Handoff\] ERP-8194 - Nhập đá MOP từ sản xuất/)
+    assert.ok(report.impactedAreas.includes('API/Service: InventoryImportAppService'))
+    assert.ok(report.impactedAreas.includes('Màn hình FE: InventoryImport/CreateModal'))
+    assert.match(report.renderedComment, /\[QA Handoff\] ACME-1042 - Đồng bộ inventory batch từ sản xuất/)
     assert.match(report.renderedComment, /Có thay đổi DB Migration \/ SQL/)
-    assert.match(report.renderedComment, /Validate trọng lượng đá MOP/)
+    assert.match(report.renderedComment, /Validate trọng lượng inventory batch/)
     assert.match(report.renderedComment, /- \[ \] Kiểm tra chạy DB Migration/)
   })
 })

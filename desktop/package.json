@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit --pretty false",
     "build": "tsc --noEmit --pretty false && tsc",
     "dev": "npm run build && electron .",
-    "test": "tsx --test src/backup.test.ts src/settings.test.ts"
+    "test": "tsx --test src/backup.test.ts src/settings.test.ts src/version-floor.test.ts"
   },
   "dependencies": {
     "electron-updater": "^6.6.2"

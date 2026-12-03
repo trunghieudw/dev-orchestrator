@@ -86,7 +86,7 @@ describe('daily-report.service', () => {
       }),
       noteView({
         id: 'n-wait',
-        title: 'Chờ QC confirm case tách đá',
+        title: 'Chờ QC confirm case inventory batch',
         category: 'waiting',
         linkedIssueKey: 'ERP-8065',
         targetDate: '2026-12-02',
@@ -136,13 +136,13 @@ describe('daily-report.service', () => {
         getYesterdayJiraIssues: async () => [
           jiraIssue({
             key: 'ERP-8194',
-            summary: 'Nhập đá MOP',
+            summary: 'Đồng bộ inventory batch',
             statusName: 'Done',
             statusCategory: 'done',
           }),
           jiraIssue({
             key: 'ERP-7727',
-            summary: 'Fix xuất kho',
+            summary: 'Fix export inventory',
             statusName: 'CHỜ KIỂM',
             statusCategory: 'indeterminate',
           }),
@@ -157,9 +157,9 @@ describe('daily-report.service', () => {
               summary: 'Support meeting',
               remainingEstimateSeconds: null,
               author: {
-                name: 'hieu',
-                key: 'hieu',
-                displayName: 'Hiếu',
+                name: 'alex',
+                key: 'alex',
+                displayName: 'Alex',
                 emailAddress: 'dev@example.com',
                 accountId: null,
               },
@@ -269,6 +269,35 @@ describe('daily-report.service', () => {
     assert.equal(oldDraft, null)
     assert.deepEqual(currentDraft?.yesterdayKeys, ['ERP-8194'])
     assert.deepEqual(currentDraft?.todayKeys, ['ERP-8065'])
+
+    const rawFile = JSON.parse(await fs.readFile(path.join(tempDir, 'daily-report-drafts.json'), 'utf8')) as {
+      schemaVersion?: number
+      drafts?: Record<string, unknown>
+    }
+    assert.equal(rawFile.schemaVersion, 1)
+    assert.ok(rawFile.drafts?.['2026-12-02'])
+
+    // Backward-compatible read of legacy { version: 1, drafts }
+    await fs.writeFile(
+      path.join(tempDir, 'daily-report-drafts.json'),
+      JSON.stringify({
+        version: 1,
+        drafts: {
+          '2026-12-02': {
+            reportDate: '2026-12-02',
+            yesterdayKeys: ['ACME-1042'],
+            yesterdayCustomLines: [],
+            todayKeys: [],
+            todayCustomLines: [],
+            blockerText: '',
+            updatedAt: '2026-12-02T01:00:00.000Z',
+          },
+        },
+      }),
+      'utf8',
+    )
+    const legacyDraft = await readDailyReportDraft('2026-12-02', new Date('2026-12-02T08:10:00+07:00'))
+    assert.deepEqual(legacyDraft?.yesterdayKeys, ['ACME-1042'])
   })
 
   it('auto-picks Start Progress / In Progress transition or returns availableTransitions when missing', async () => {

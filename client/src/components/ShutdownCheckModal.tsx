@@ -408,7 +408,7 @@ export function ShutdownCheckModal({
                 <input
                   value={nextTitle}
                   onChange={(event) => setNextTitle(event.target.value)}
-                  placeholder="vd: Tiếp tục fix validate nhập kho & gửi MR cho anh Nam..."
+                  placeholder="vd: Tiếp tục fix validate inventory & gửi MR cho Sam..."
                   className="field text-[12.5px]"
                 />
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#71717A]">

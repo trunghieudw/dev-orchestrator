@@ -211,9 +211,11 @@ if (!fs.existsSync(workspaceExamplePath)) {
 // 3. Validate tracked Git files (git ls-files)
 const gitStats = checkTrackedGitFiles()
 
-// 4. Scan compiled dist outputs if present
+// 4. Scan compiled dist & desktop bundle outputs if present
 const serverDistStats = scanDistDirectory('server/dist', localSecrets)
 const clientDistStats = scanDistDirectory('client/dist', localSecrets)
+const desktopDistStats = scanDistDirectory('desktop/dist', localSecrets)
+const desktopResStats = scanDistDirectory('desktop/resources', localSecrets)
 
 if (violations.length > 0) {
   console.error(`[verify-zero-leak] FAILED — ${violations.length} violation(s) detected:`)
@@ -227,6 +229,8 @@ console.log(
   `[verify-zero-leak] PASS — templates clean` +
     `, git tracked (${gitStats.checked ? `${gitStats.count} files` : 'git unavailable'})` +
     `, server/dist (${serverDistStats.existed ? `${serverDistStats.scannedFiles} files` : 'not built'})` +
-    `, client/dist (${clientDistStats.existed ? `${clientDistStats.scannedFiles} files` : 'not built'}).`,
+    `, client/dist (${clientDistStats.existed ? `${clientDistStats.scannedFiles} files` : 'not built'})` +
+    `, desktop/dist (${desktopDistStats.existed ? `${desktopDistStats.scannedFiles} files` : 'not built'})` +
+    `, desktop/resources (${desktopResStats.existed ? `${desktopResStats.scannedFiles} files` : 'not built'}).`,
 )
 process.exit(0)

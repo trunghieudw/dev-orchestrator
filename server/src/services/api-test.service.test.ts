@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { reloadConfig, resetConfigCacheForTests } from '../config.js'
 import {
   buildTaskApiEvidence,
   discoverTaskSwaggerEndpoints,
@@ -22,7 +23,7 @@ const SWAGGER_BODY = JSON.stringify({
     '/api/app/goods-receipt': {
       post: {
         tags: ['GoodsReceipt'],
-        summary: 'Tạo phiếu nhập kho',
+        summary: 'Tạo phiếu inventory receipt',
         requestBody: {
           content: {
             'application/json': {
@@ -45,14 +46,18 @@ const SWAGGER_BODY = JSON.stringify({
 
 describe('api-test.service end-to-end flow (isolated temp workspace)', () => {
   let tmpRoot: string
+  let prevHome: string | undefined
   let io: ApiTestIo
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'dev-orch-api-test-'))
+    prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    process.env.DEV_ORCHESTRATOR_HOME = tmpRoot
+    reloadConfig({ homeDir: tmpRoot, migrateLegacy: false })
     io = {
       dataDirOverride: path.join(tmpRoot, 'data'),
       tasksRootOverride: path.join(tmpRoot, 'tasks'),
-      getTaskChangedFiles: async () => ['src/Warehouse.HttpApi/Controllers/GoodsReceiptController.cs'],
+      getTaskChangedFiles: async () => ['src/Inventory.HttpApi/Controllers/GoodsReceiptController.cs'],
       httpRequest: async (req): Promise<HttpProxyResponse> => {
         if (req.url.endsWith('/swagger.json')) {
           return { status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, bodyText: SWAGGER_BODY, durationMs: 12 }
@@ -79,6 +84,9 @@ describe('api-test.service end-to-end flow (isolated temp workspace)', () => {
   })
 
   afterEach(async () => {
+    if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+    else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+    resetConfigCacheForTests()
     await fs.rm(tmpRoot, { recursive: true, force: true })
   })
 
@@ -134,13 +142,20 @@ function makeTestJwt(expOffsetSeconds: number): string {
 
 describe('SSO / JWT refresh rotation, proactive/reactive auto-refresh & concurrent lock', () => {
   let tmpRoot: string
+  let prevHome: string | undefined
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'dev-orch-sso-'))
+    prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    process.env.DEV_ORCHESTRATOR_HOME = tmpRoot
+    reloadConfig({ homeDir: tmpRoot, migrateLegacy: false })
     await fs.mkdir(path.join(tmpRoot, 'data'), { recursive: true })
   })
 
   afterEach(async () => {
+    if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+    else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+    resetConfigCacheForTests()
     await fs.rm(tmpRoot, { recursive: true, force: true })
   })
 

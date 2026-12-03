@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { localDateString } from '../utils/jira-time'
 import {
   ackReminder,
@@ -24,14 +25,21 @@ import {
 
 describe('notes service', { concurrency: false }, () => {
   let dir = ''
+  let prevHome: string | undefined
 
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dev-notes-'))
-    setNotesFileForTests(path.join(dir, 'dev-notes.json'))
+    prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    process.env.DEV_ORCHESTRATOR_HOME = dir
+    reloadConfig({ homeDir: dir, migrateLegacy: false })
+    setNotesFileForTests(path.join(dir, 'data', 'dev-notes.json'))
   })
 
   afterEach(async () => {
     setNotesFileForTests(null)
+    if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+    else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+    resetConfigCacheForTests()
     if (dir) await fs.rm(dir, { recursive: true, force: true })
   })
 
@@ -57,7 +65,7 @@ describe('notes service', { concurrency: false }, () => {
   })
 
   it('migrates snippet notes and does not crash on old or broken files', async () => {
-    const file = path.join(dir, 'dev-notes.json')
+    const file = path.join(dir, 'data', 'dev-notes.json')
     await fs.writeFile(
       file,
       JSON.stringify([
@@ -82,6 +90,11 @@ describe('notes service', { concurrency: false }, () => {
     await fs.writeFile(file, '{not json', 'utf8')
     const empty = await listNotes()
     assert.deepEqual(empty.notes, [])
+    const entries = await fs.readdir(path.dirname(file))
+    assert.equal(
+      entries.some((name) => name.startsWith('dev-notes.json.corrupt.') && name.endsWith('.bak')),
+      true,
+    )
   })
 
   it('recomputes overdueDays when the calendar day changes', async () => {
@@ -153,20 +166,29 @@ describe('notes service', { concurrency: false }, () => {
       [a.id, b.id, c.id],
     )
 
-    const queued = await queueNoteForWorklog(b.id, null, 'ERP-9000', friday)
-    assert.equal(queued.issueKey, 'ERP-9000')
+    const queued = await queueNoteForWorklog(b.id, null, 'ACME-9000', friday)
+    assert.equal(queued.issueKey, 'ACME-9000')
     assert.equal(queued.note.queuedForWorklog, true)
-    const adhoc = await listAdhocPlanNotes('2026-12-04', 'ERP-9000', friday)
+    assert.equal(queued.note.linkedIssueKey, 'ACME-9000')
+
+    // Explicit issueKeyOverride must overwrite previous linkedIssueKey and persist to disk
+    const overridden = await queueNoteForWorklog(b.id, 'ACME-1042', 'ACME-9000', friday)
+    assert.equal(overridden.issueKey, 'ACME-1042')
+    assert.equal(overridden.note.linkedIssueKey, 'ACME-1042')
+    const reloadedAfterOverride = await listNotes({}, friday)
+    assert.equal(reloadedAfterOverride.notes.find((n) => n.id === b.id)?.linkedIssueKey, 'ACME-1042')
+
+    const adhoc = await listAdhocPlanNotes('2026-12-04', 'ACME-9000', friday)
     assert.equal(adhoc.find((item) => item.id === b.id)?.queuedForWorklog, true)
 
     // Friday checkpoint skips weekend Sat Dec 5 & Sun Dec 6, and skips holiday Mon Dec 7 -> Tue Dec 8
     const checkpoint = await createCheckpointNote(
-      { title: 'Tiếp tục debug API kho #ERP-8065' },
+      { title: 'Tiếp tục debug API inventory #ACME-1048' },
       { workDays: [1, 2, 3, 4, 5], skipDates: ['2026-12-07'] },
       friday,
     )
     assert.equal(checkpoint.pinned, true)
-    assert.equal(checkpoint.linkedIssueKey, 'ERP-8065')
+    assert.equal(checkpoint.linkedIssueKey, 'ACME-1048')
     assert.equal(checkpoint.targetDate, '2026-12-08')
   })
 })

@@ -141,7 +141,8 @@ export type DailyReportSources = {
 }
 
 type DraftStoreFile = {
-  version: number
+  schemaVersion: number
+  version?: number
   drafts: Record<string, DailyReportDraft>
 }
 
@@ -269,7 +270,7 @@ export async function writeDailyReportDraft(input: unknown, now = new Date()): P
     const current = await readDraftStore(todayStr)
     current[normalized.reportDate] = normalized
     const nextStore: DraftStoreFile = {
-      version: 1,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       drafts: pruneOldDrafts(current, todayStr),
     }
     await writeJsonAtomic(reportDraftsPath(), nextStore)

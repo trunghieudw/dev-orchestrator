@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { formatJiraDcTimestamp } from '../utils/jira-time'
 import { buildDailyPlan, executeBatchLogwork } from './daily-logwork.service'
 import { applyNoteTimer, createNote, listNotes, setNotesFileForTests, updateNote } from './notes.service'
@@ -17,14 +18,21 @@ const emptyWorklogs = {
 
 describe('daily plan adhoc notes', { concurrency: false }, () => {
   let dir = ''
+  let prevHome: string | undefined
 
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dev-adhoc-'))
-    setNotesFileForTests(path.join(dir, 'dev-notes.json'))
+    prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    process.env.DEV_ORCHESTRATOR_HOME = dir
+    reloadConfig({ homeDir: dir, migrateLegacy: false })
+    setNotesFileForTests(path.join(dir, 'data', 'dev-notes.json'))
   })
 
   afterEach(async () => {
     setNotesFileForTests(null)
+    if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+    else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+    resetConfigCacheForTests()
     if (dir) await fs.rm(dir, { recursive: true, force: true })
   })
 

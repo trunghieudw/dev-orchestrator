@@ -468,7 +468,7 @@ export function TaskPackBuilder({
 
   useEffect(() => {
     if (!/^[A-Z][A-Z0-9]+-\d+$/.test(previewPayload.folderKey)) {
-      setPreviewError('folderKey cần dạng ERP-8173')
+      setPreviewError('folderKey cần dạng ACME-1042')
       return
     }
     let cancelled = false

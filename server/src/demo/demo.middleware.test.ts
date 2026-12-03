@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { createApp } from '../app'
-import { reloadConfig } from '../config'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
 
 describe('Demo Showcase Mode guard', { concurrency: false }, () => {
   let tmpRoot = ''
@@ -29,7 +29,7 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
     if (prevHomeEnv === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
     else process.env.DEV_ORCHESTRATOR_HOME = prevHomeEnv
 
-    reloadConfig()
+    resetConfigCacheForTests()
     if (tmpRoot) {
       await fs.rm(tmpRoot, { recursive: true, force: true })
     }
@@ -87,6 +87,50 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       const activityJson = (await activityRes.json()) as { summary: { currentStreakDays: number }; todayBreakdown: { totalLoggedSeconds: number } }
       assert.equal(activityJson.summary.currentStreakDays, 12)
       assert.equal(activityJson.todayBreakdown.totalLoggedSeconds, 27000)
+
+      const fastHealthRes = await fetch(`${baseUrl}/api/health?fast=1`)
+      assert.equal(fastHealthRes.status, 200)
+      const fastHealthJson = (await fastHealthRes.json()) as { ok: boolean; fast: boolean }
+      assert.equal(fastHealthJson.ok, true)
+      assert.equal(fastHealthJson.fast, true)
+
+      const diagRes = await fetch(`${baseUrl}/api/diagnostics`)
+      assert.equal(diagRes.status, 200)
+      const diagJson = (await diagRes.json()) as { bundle: { recentLogs: Array<{ source: string }> } }
+      assert.equal(diagJson.bundle.recentLogs[0]?.source, 'demo')
+
+      const commitsRes = await fetch(`${baseUrl}/api/git/tasks/ACME-1042/commits`)
+      assert.equal(commitsRes.status, 200)
+      const commitsJson = (await commitsRes.json()) as { taskKey: string; repos: unknown[] }
+      assert.equal(commitsJson.taskKey, 'ACME-1042')
+      assert.ok(commitsJson.repos.length > 0)
+
+      const qaRes = await fetch(`${baseUrl}/api/git/tasks/ACME-1042/qa-handoff`)
+      assert.equal(qaRes.status, 200)
+      const qaJson = (await qaRes.json()) as { taskKey: string; renderedComment: string }
+      assert.equal(qaJson.taskKey, 'ACME-1042')
+      assert.ok(qaJson.renderedComment.includes('ACME-1042'))
+
+      // Unmatched mutating requests MUST be blocked with 403 and NEVER touch disk storage
+      const blockedMutation = await fetch(`${baseUrl}/api/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Should not write in demo mode' }),
+      })
+      assert.equal(blockedMutation.status, 403)
+      const blockedJson = (await blockedMutation.json()) as { code: string }
+      assert.equal(blockedJson.code, 'DEMO_MODE_READ_ONLY')
+
+      let notesExists = true
+      try {
+        await fs.access(path.join(tmpRoot, 'data', 'dev-notes.json'))
+      } catch {
+        notesExists = false
+      }
+      assert.equal(notesExists, false)
+
+      const unknownGet = await fetch(`${baseUrl}/api/non-existent-demo-endpoint`)
+      assert.equal(unknownGet.status, 404)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

@@ -226,6 +226,10 @@ export function reloadConfig(options?: {
   return cached
 }
 
+export function resetConfigCacheForTests(): void {
+  cached = null
+}
+
 export const ISSUE_KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/
 
 export function normalizeIssueKey(input: string): string {

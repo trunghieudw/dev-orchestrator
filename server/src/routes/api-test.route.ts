@@ -26,6 +26,21 @@ const keyValueSchema = z.object({
 
 const methodSchema = z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 
+const jwtMetaSchema = z.object({
+  status: z.enum(['empty', 'opaque', 'valid', 'expiring_soon', 'expired']),
+  exp: z.number().optional(),
+  iat: z.number().optional(),
+  sub: z.string().optional(),
+  remainingSeconds: z.number().optional(),
+})
+
+const authMetaSchema = z.object({
+  tokenRefreshed: z.boolean(),
+  refreshRotated: z.boolean(),
+  retriedAfter401: z.boolean(),
+  jwtMeta: jwtMetaSchema,
+})
+
 const lastRunSchema = z
   .object({
     executedAt: z.string(),
@@ -42,6 +57,8 @@ const lastRunSchema = z
     truncated: z.boolean().optional(),
     error: z.string().nullable().optional(),
     requestBodyPreview: z.string().optional(),
+    authMeta: authMetaSchema.optional(),
+    unresolvedVariables: z.array(z.string()).optional(),
   })
   .nullable()
   .optional()

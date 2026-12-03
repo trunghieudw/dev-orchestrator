@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { UpdateChannel } from './settings'
+import { fetchEffectiveVersionFloor } from './version-floor'
 
 export type UpdateStatus =
   | 'idle'
@@ -184,8 +185,10 @@ export class DesktopUpdater {
     releaseNotes: string | null
     releaseDate: string | null
   }): Promise<void> {
-    const about = await this.fetchAbout()
-    const floor = about?.versionFloor
+    const [about, floor] = await Promise.all([
+      this.fetchAbout(),
+      fetchEffectiveVersionFloor(this.getPort(), this.state.currentVersion),
+    ])
     const fallbackUrl = `${(about?.repositoryUrl || 'https://github.com/trunghieudw/dev-orchestrator').replace(/\/+$/, '')}/releases/latest`
 
     if (floor && (floor.status === 'manual_upgrade_required' || floor.status === 'unsupported')) {
@@ -263,8 +266,7 @@ export class DesktopUpdater {
     if (!app.isPackaged) {
       return this.getState()
     }
-    const about = await this.fetchAbout()
-    const floor = about?.versionFloor
+    const floor = await fetchEffectiveVersionFloor(this.getPort(), this.state.currentVersion)
     if (floor && (floor.status === 'manual_upgrade_required' || floor.status === 'unsupported')) {
       return this.emit({
         status: 'floor-blocked',
@@ -280,7 +282,9 @@ export class DesktopUpdater {
 
   async safeQuitAndInstall(): Promise<{ blocked: boolean; reason: string | null }> {
     try {
-      const res = await fetch(`http://127.0.0.1:${this.getPort()}/api/health`)
+      const res = await fetch(`http://127.0.0.1:${this.getPort()}/api/health?fast=1`, {
+        signal: AbortSignal.timeout(3000),
+      })
       if (res.ok) {
         const health = (await res.json()) as { activeSubmissions?: number }
         if ((health.activeSubmissions ?? 0) > 0) {

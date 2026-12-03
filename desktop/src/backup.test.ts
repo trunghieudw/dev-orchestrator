@@ -14,7 +14,7 @@ function makeTempHome(): string {
   fs.writeFileSync(path.join(dir, 'data', 'dev-notes.json'), JSON.stringify({ schemaVersion: 1, notes: [] }), 'utf8')
   fs.writeFileSync(path.join(dir, 'data', 'timers.json.tmp'), '{"temp":true}', 'utf8')
   fs.writeFileSync(
-    path.join(dir, 'data', 'api-tests', 'ERP-101.json'),
+    path.join(dir, 'data', 'api-tests', 'ACME-101.json'),
     JSON.stringify({ schemaVersion: 1, cases: [] }),
     'utf8',
   )
@@ -45,7 +45,7 @@ describe('desktop backupDataBeforeUpgrade', () => {
     assert.equal(result.reason, 'backed_up')
     assert.ok(result.backupDir)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'dev-notes.json')), true)
-    assert.equal(fs.existsSync(path.join(result.backupDir!, 'api-tests', 'ERP-101.json')), true)
+    assert.equal(fs.existsSync(path.join(result.backupDir!, 'api-tests', 'ACME-101.json')), true)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'timers.json.tmp')), false)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'backup-meta.json')), true)
   })
