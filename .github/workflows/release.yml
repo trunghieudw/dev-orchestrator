@@ -189,8 +189,15 @@ jobs:
             Write-Host '[release] Attached LeTrungHieu-CodeSign.cer and install-cert.ps1 to release/'
           }
 
+          # Chỉ băm các artifact thực sự được upload; bỏ qua builder-debug.yml và các *.yml nội bộ khác của electron-builder.
+          $updaterManifests = @('latest.yml', 'beta.yml')
           $hashTargets = Get-ChildItem -Path $releaseDir -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' -and $_.Extension -in @('.exe', '.yml', '.blockmap', '.cer') } |
+            Where-Object {
+              $_.Name -ne 'SHA256SUMS.txt' -and (
+                $_.Extension -in @('.exe', '.blockmap', '.cer') -or
+                ($_.Extension -eq '.yml' -and $_.Name -in $updaterManifests)
+              )
+            } |
             Sort-Object Name
 
           if ($hashTargets.Count -eq 0) {
@@ -217,9 +224,12 @@ jobs:
           draft: false
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           generate_release_notes: true
+          # Chỉ đính kèm manifest electron-updater (latest.yml cho stable, beta.yml cho prerelease);
+          # pattern không khớp file chỉ cảnh báo vì fail_on_unmatched_files mặc định là false.
           files: |
             release/*.exe
-            release/*.yml
+            release/latest.yml
+            release/beta.yml
             release/*.blockmap
             release/*.cer
             release/install-cert.ps1

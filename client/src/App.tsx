@@ -98,6 +98,8 @@ export function App() {
   const exportLock = useRef(false)
   const toastTimerRef = useRef<number | null>(null)
   const openTaskSeqRef = useRef(0)
+  const contextKeyRef = useRef<string | null>(null)
+  contextKeyRef.current = context?.issue.key ?? null
 
   useEffect(() => {
     return () => {
@@ -245,6 +247,21 @@ export function App() {
     },
     [notify],
   )
+
+  // Tải lại ngầm context của task đang mở (vd. sau khi thêm/xoá repo) mà không đổi pane hay báo loading toàn màn.
+  const refreshOpenContext = useCallback(async () => {
+    const key = contextKeyRef.current
+    if (!key) return
+    // Không tăng openTaskSeqRef để khỏi huỷ một openTask đang chạy; chỉ bỏ kết quả nếu user đã mở task khác.
+    const seqAtStart = openTaskSeqRef.current
+    try {
+      const data = await getTaskContext(key)
+      if (openTaskSeqRef.current !== seqAtStart) return
+      setContext((current) => (current?.issue.key === data.issue.key ? data : current))
+    } catch {
+      // Giữ context cũ nếu Jira tạm thời lỗi.
+    }
+  }, [])
 
   const refreshTimers = useCallback(async () => {
     try {
@@ -461,6 +478,7 @@ export function App() {
       setView('overview')
       setReloadKey((current) => current + 1)
       void refreshHealth()
+      void refreshOpenContext()
       void refreshInbox()
       void refreshTimers()
       void refreshScheduler()
@@ -468,7 +486,7 @@ export function App() {
       void refreshSprintBadge()
       notify(message, 'ok')
     },
-    [notify, refreshDailyBadge, refreshHealth, refreshInbox, refreshScheduler, refreshSprintBadge, refreshTimers],
+    [notify, refreshDailyBadge, refreshHealth, refreshInbox, refreshOpenContext, refreshScheduler, refreshSprintBadge, refreshTimers],
   )
 
   const contextKeys = useMemo(() => {
@@ -613,6 +631,7 @@ export function App() {
             onRefresh={() => {
               setReloadKey((current) => current + 1)
               void refreshHealth()
+              void refreshOpenContext()
               void refreshInbox()
               void refreshTimers()
               void refreshScheduler()

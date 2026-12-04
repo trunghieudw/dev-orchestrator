@@ -21,20 +21,10 @@ import { createPortal } from 'react-dom'
 import { createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
 import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
 import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
+import { branchTypeOf, mergeRepoForms, toRepoForm, withBranchType, type RepoForm } from '../utils/repo-form'
 import { StatusBadge } from './StatusBadge'
 
 type Doc = { url: string; title: string; markdown: string; selected: boolean; error: string | null }
-
-type RepoForm = {
-  id: string
-  name: string
-  path: string
-  selected: boolean
-  branchType: BranchType
-  branchName: string
-  commitPrefix: string
-  allowDirty: boolean
-}
 
 type PastedImageItem = {
   localId: string
@@ -71,16 +61,6 @@ type Props = {
 }
 
 const BRANCH_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
-
-function branchTypeOf(name: string, fallback: BranchType): BranchType {
-  const match = name.match(/^(feature|bugfix|hotfix)\//)
-  return (match?.[1] as BranchType | undefined) ?? fallback
-}
-
-function withBranchType(name: string, type: BranchType): string {
-  if (/^(feature|bugfix|hotfix)\//.test(name)) return name.replace(/^(feature|bugfix|hotfix)\//, `${type}/`)
-  return `${type}/${name}`
-}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return ''
@@ -258,19 +238,7 @@ export function TaskPackBuilder({
   const [notes, setNotes] = useState('')
   const [folderKey, setFolderKey] = useState(context.folderKey)
   const [repos, setRepos] = useState<RepoForm[]>(() =>
-    context.suggestedRepos.map((repo) => {
-      const nextType = suggestedBranchType ?? branchTypeOf(repo.branchName, context.branchType)
-      return {
-        id: repo.id,
-        name: repo.name,
-        path: repo.path,
-        selected: repo.selected,
-        branchType: nextType,
-        branchName: suggestedBranchType ? withBranchType(repo.branchName, suggestedBranchType) : repo.branchName,
-        commitPrefix: repo.commitPrefix,
-        allowDirty: false,
-      }
-    }),
+    context.suggestedRepos.map((repo) => toRepoForm(repo, context.branchType, suggestedBranchType)),
   )
   const [tab, setTab] = useState<'spec' | 'kickoff'>('spec')
   const [specDraft, setSpecDraft] = useState('')
@@ -284,6 +252,11 @@ export function TaskPackBuilder({
   const pasteSeqRef = useRef(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const exportPackRef = useRef<(withGit: boolean) => void>(() => {})
+
+  // Đồng bộ khi workspace repos thay đổi (thêm/xoá repo trong wizard) mà vẫn giữ chỉnh sửa của user cho repo cũ.
+  useEffect(() => {
+    setRepos((current) => mergeRepoForms(current, context.suggestedRepos, context.branchType, suggestedBranchType))
+  }, [context.suggestedRepos, context.branchType, suggestedBranchType])
 
   useEffect(() => {
     if (!suggestedBranchType) return
