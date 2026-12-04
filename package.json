@@ -1,7 +1,7 @@
 {
   "name": "dev-orchestrator",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1-beta.1",
   "description": "Local-first Dev Orchestrator — Jira, Confluence, Git, Daily Logwork, API Test & Quick Task Audit",
   "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
   "license": "MIT",

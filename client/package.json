@@ -1,7 +1,7 @@
 {
   "name": "client",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1-beta.1",
   "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
   "license": "MIT",
   "homepage": "https://github.com/trunghieudw/dev-orchestrator",
@@ -14,7 +14,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/utils/safe-url.test.ts src/notes.test.ts"
+    "test": "tsx --test src/utils/safe-url.test.ts src/utils/repo-form.test.ts src/notes.test.ts"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

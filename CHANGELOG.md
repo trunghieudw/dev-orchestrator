@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _No unreleased changes._
 
+## [1.0.1-beta.1] - 2026-12-04
+
+### Added
+
+- `client/src/utils/repo-form.test.ts` covers the repo merge logic (add, remove, keep user edits on rename/move, branch-type suggestion, server order).
+
+### Fixed
+
+- **Task Pack & Git repo list:** Repos added or removed in the setup wizard now show up right away in the open task's `Cấu hình Task Pack & Git` section, without reopening the task. Saving the wizard or pressing sidebar Refresh reloads the open task context in the background. Branch name, commit prefix, selection, and `allowDirty` edits are kept for existing repos (matched by `id`).
+
+### Changed
+
+- **Release assets:** `.github/workflows/release.yml` now uploads only `release/latest.yml` and `release/beta.yml` instead of `release/*.yml`, so electron-builder's internal `builder-debug.yml` is no longer published or listed in `SHA256SUMS.txt`.
+- **Lockfile:** `package-lock.json` now records the pinned `electron` `35.7.5` spec from `desktop/package.json`.
+
 ## [1.0.0] - 2026-12-03
 
 ### Added
