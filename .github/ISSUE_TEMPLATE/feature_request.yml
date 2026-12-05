@@ -19,6 +19,22 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Jira Live Sync / Windows notifications
+        - Task Pack & Git
+        - API Test & Postman
+        - Daily Report / Daily Logwork
+        - Dev Notes (Sổ nhớ) / Floating Note
+        - Onboarding / Settings
+        - Desktop shell (tray, auto-launch, auto-update)
+        - New area
+    validations:
+      required: true
+
   - type: textarea
     id: alternatives
     attributes:
@@ -26,3 +42,11 @@ body:
       description: Optional notes on workarounds or alternative designs.
     validations:
       required: false
+
+  - type: checkboxes
+    id: local-first
+    attributes:
+      label: Local-First Check
+      options:
+        - label: This proposal works without a cloud backend or telemetry, and examples use placeholder data only (ACME-1042, jira.example.com).
+          required: true
