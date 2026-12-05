@@ -18,6 +18,10 @@ import type {
   GitResponse,
   HealthResponse,
   HttpMethod,
+  JiraSyncConfig,
+  JiraSyncConfigPatch,
+  JiraSyncStatus,
+  JiraSyncTriggerResult,
   KeyValueEntry,
   JwtMeta,
   LogWorkBody,
@@ -584,6 +588,26 @@ export function saveSetup(body: {
   repos?: SetupRepoConfig[]
 }): Promise<SetupStatus> {
   return request('/api/setup/save', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function getJiraSyncStatus(): Promise<JiraSyncStatus> {
+  return request('/api/sync/jira/status')
+}
+
+export function getJiraSyncConfig(): Promise<JiraSyncConfig> {
+  return request('/api/sync/jira/config')
+}
+
+export function putJiraSyncConfig(patch: JiraSyncConfigPatch): Promise<JiraSyncConfig> {
+  return request('/api/sync/jira/config', { method: 'PUT', body: JSON.stringify(patch) })
+}
+
+export function triggerJiraSync(): Promise<JiraSyncTriggerResult> {
+  return request('/api/sync/jira/trigger', { method: 'POST', body: '{}' })
+}
+
+export function postJiraSyncVisibility(visible: boolean): Promise<JiraSyncStatus> {
+  return request('/api/sync/jira/visibility', { method: 'POST', body: JSON.stringify({ visible }) })
 }
 
 export function errorText(error: unknown): string {

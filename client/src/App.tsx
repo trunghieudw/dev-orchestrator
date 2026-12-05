@@ -14,6 +14,7 @@ import { DailyReportPage } from './components/DailyReportPage'
 import { DevNotesPage } from './components/DevNotesPage'
 import { FloatingNoteAssistant } from './components/FloatingNoteAssistant'
 import { GitResultModal } from './components/GitResultModal'
+import { LiveSyncBanner } from './components/LiveSyncBanner'
 import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
 import { QuickNoteDrawer } from './components/QuickNoteDrawer'
@@ -30,10 +31,12 @@ import { UpdateChangelogModal } from './components/UpdateChangelogModal'
 import { WelcomeOnboardingView } from './components/WelcomeOnboardingView'
 import { WorklogPanel } from './components/WorklogPanel'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
+import { useJiraLiveSync } from './hooks/useJiraLiveSync'
+import { SILENT_REFRESH_DEBOUNCE_MS, computeOpenIssueBanner, createRefreshCoalescer, mergeSilentInbox, type OpenIssueBanner } from './live-sync'
 import { isTypingTarget } from './notes'
 import { jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
-import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
+import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraSyncEventsPayload, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
 type Toast = { message: string; tone: 'ok' | 'err' }
 type GitModal = {
@@ -93,13 +96,27 @@ export function App() {
   const [welcomeOpen, setWelcomeOpen] = useState(false)
   const [welcomeInitialPhase, setWelcomeInitialPhase] = useState<'intro' | 'wizard'>('intro')
   const [noteCounts, setNoteCounts] = useState({ open: 0, urgent: 0, running: false })
-  const desktop = useDesktopBridge({ onQuickNote: () => setNotesOpen(true) })
+  const [syncBanner, setSyncBanner] = useState<OpenIssueBanner | null>(null)
+  const [syncBannerReloading, setSyncBannerReloading] = useState(false)
+  const [auditReloadNonce, setAuditReloadNonce] = useState(0)
+  // openTask được khai báo phía dưới; ref giúp deep-link từ Windows Notification luôn gọi bản mới nhất.
+  const openTaskRef = useRef<(key: string) => void>(() => undefined)
+  const desktop = useDesktopBridge({
+    onQuickNote: () => setNotesOpen(true),
+    onOpenIssue: (issueKey) => openTaskRef.current(issueKey),
+  })
   const consumedExports = useRef(new Set<number>())
   const exportLock = useRef(false)
   const toastTimerRef = useRef<number | null>(null)
   const openTaskSeqRef = useRef(0)
   const contextKeyRef = useRef<string | null>(null)
   contextKeyRef.current = context?.issue.key ?? null
+  // Task đang mở trong pane chi tiết (pane Soát nhanh dùng selectedKey, các pane khác dùng context).
+  const openIssueKey = pane === 'audit' && selectedKey ? selectedKey : context?.issue.key ?? null
+  const openIssueKeyRef = useRef<string | null>(openIssueKey)
+  openIssueKeyRef.current = openIssueKey
+  const doneRangeRef = useRef(doneRange)
+  doneRangeRef.current = doneRange
 
   useEffect(() => {
     return () => {
@@ -181,6 +198,26 @@ export function App() {
     }
   }, [])
 
+  // Làm mới ngầm khi Jira Live Sync báo thay đổi: không bật loading, không xoá danh sách, bỏ qua lỗi tạm thời.
+  const refreshInboxSilently = useCallback(async () => {
+    try {
+      const next = (await getMyTasks()).issues
+      setIssues((current) => mergeSilentInbox(current, next, contextKeyRef.current))
+      setInboxError(null)
+    } catch {
+      // Giữ danh sách hiện tại.
+    }
+  }, [])
+
+  const refreshDoneAuditSilently = useCallback(async (range: AuditRange) => {
+    try {
+      const res = await getDoneTasksAudit(range)
+      if (doneRangeRef.current === range) setDoneItems(res.items)
+    } catch {
+      // Giữ danh sách hiện tại.
+    }
+  }, [])
+
   const refreshDoneAudit = useCallback(async (range: AuditRange) => {
     setDoneLoading(true)
     setDoneError(null)
@@ -247,19 +284,23 @@ export function App() {
     },
     [notify],
   )
+  openTaskRef.current = (key) => void openTask(key)
 
   // Tải lại ngầm context của task đang mở (vd. sau khi thêm/xoá repo) mà không đổi pane hay báo loading toàn màn.
-  const refreshOpenContext = useCallback(async () => {
+  // Trả `true` khi đã áp context mới cho đúng task đang mở.
+  const refreshOpenContext = useCallback(async (): Promise<boolean> => {
     const key = contextKeyRef.current
-    if (!key) return
+    if (!key) return false
     // Không tăng openTaskSeqRef để khỏi huỷ một openTask đang chạy; chỉ bỏ kết quả nếu user đã mở task khác.
     const seqAtStart = openTaskSeqRef.current
     try {
       const data = await getTaskContext(key)
-      if (openTaskSeqRef.current !== seqAtStart) return
+      if (openTaskSeqRef.current !== seqAtStart) return false
       setContext((current) => (current?.issue.key === data.issue.key ? data : current))
+      return contextKeyRef.current === data.issue.key
     } catch {
       // Giữ context cũ nếu Jira tạm thời lỗi.
+      return false
     }
   }, [])
 
@@ -306,6 +347,73 @@ export function App() {
       // Badge sprint chỉ hiện khi Jira đọc được.
     }
   }, [])
+
+  // Gộp nhiều payload sync liên tiếp thành một lần làm mới ngầm inbox + badge sidebar.
+  const runSilentRefreshRef = useRef<() => void>(() => undefined)
+  runSilentRefreshRef.current = () => {
+    void refreshInboxSilently()
+    void refreshSprintBadge()
+    void refreshDailyBadge()
+    if (inboxMode === 'done' && health?.jira.ok) void refreshDoneAuditSilently(doneRange)
+  }
+  const silentRefreshRef = useRef<ReturnType<typeof createRefreshCoalescer> | null>(null)
+  useEffect(() => {
+    const coalescer = createRefreshCoalescer(
+      {
+        setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+        clearTimeout: (handle) => window.clearTimeout(handle as number),
+      },
+      SILENT_REFRESH_DEBOUNCE_MS,
+      () => runSilentRefreshRef.current(),
+    )
+    silentRefreshRef.current = coalescer
+    return () => {
+      coalescer.cancel()
+      if (silentRefreshRef.current === coalescer) silentRefreshRef.current = null
+    }
+  }, [])
+
+  const handleSyncEvents = useCallback((payload: JiraSyncEventsPayload) => {
+    if (payload.issueKeys.length === 0) return
+    // Chỉ hiện banner; tuyệt đối không tự gọi refreshOpenContext để giữ draft đang nhập.
+    setSyncBanner((prev) => computeOpenIssueBanner(prev, payload, openIssueKeyRef.current))
+    silentRefreshRef.current?.schedule()
+  }, [])
+
+  useJiraLiveSync({
+    onSyncEvents: handleSyncEvents,
+    notifyDesktop: desktop.isDesktop ? desktop.notifyJiraSync : undefined,
+  })
+
+  // Mở task khác / rời workspace thì bỏ banner của task cũ.
+  useEffect(() => {
+    setSyncBanner((prev) => computeOpenIssueBanner(prev, null, openIssueKey))
+  }, [openIssueKey])
+
+  const reloadFromSyncBanner = useCallback(async () => {
+    const banner = syncBanner
+    if (!banner || syncBannerReloading) return
+    setSyncBannerReloading(true)
+    try {
+      let ok = false
+      if (pane === 'audit' && selectedKey === banner.issueKey) {
+        // TaskAuditPanel không giữ draft người dùng; mount lại để tải detail mới.
+        setAuditReloadNonce((current) => current + 1)
+        ok = true
+      }
+      if (contextKeyRef.current === banner.issueKey) {
+        ok = (await refreshOpenContext()) || ok
+      }
+      if (ok) {
+        // Giữ banner nếu trong lúc tải lại có cập nhật mới hơn.
+        setSyncBanner((current) => (current && current.issueKey === banner.issueKey && current.cycleId === banner.cycleId ? null : current))
+      } else {
+        notify('Chưa tải lại được task từ Jira, thử lại sau', 'err')
+      }
+    } finally {
+      setSyncBannerReloading(false)
+    }
+  }, [notify, pane, refreshOpenContext, selectedKey, syncBanner, syncBannerReloading])
 
   const refreshNoteStats = useCallback(async () => {
     try {
@@ -756,6 +864,14 @@ export function App() {
               />
               {pane === 'audit' && selectedKey ? (
                 <main className="detail-pane">
+                  {syncBanner && syncBanner.issueKey === selectedKey ? (
+                    <LiveSyncBanner
+                      text={syncBanner.text}
+                      reloading={syncBannerReloading}
+                      onReload={() => void reloadFromSyncBanner()}
+                      onDismiss={() => setSyncBanner(null)}
+                    />
+                  ) : null}
                   <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
                     <span className="key" title={selectedKey}>{selectedKey}</span>
                     {(() => {
@@ -782,7 +898,7 @@ export function App() {
                     </div>
                   </div>
                   <TaskAuditPanel
-                    key={selectedKey}
+                    key={`${selectedKey}:${auditReloadNonce}`}
                     taskKey={selectedKey}
                     onNotify={notify}
                     onCopy={(text, message) => void copyText(text, message)}
@@ -802,6 +918,14 @@ export function App() {
                 </main>
               ) : context ? (
                 <main className="detail-pane">
+                  {syncBanner && syncBanner.issueKey === context.issue.key ? (
+                    <LiveSyncBanner
+                      text={syncBanner.text}
+                      reloading={syncBannerReloading}
+                      onReload={() => void reloadFromSyncBanner()}
+                      onDismiss={() => setSyncBanner(null)}
+                    />
+                  ) : null}
                   <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
                     <span className="key" title={context.issue.key}>{context.issue.key}</span>
                     <StatusBadge

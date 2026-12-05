@@ -1,6 +1,6 @@
 # Architecture
 
-**Dev Orchestrator** is a local-first TypeScript monorepo (`server/` + `client/`) designed to run on a single workstation with zero cloud backend and zero telemetry.
+**Dev Orchestrator** is a local-first TypeScript monorepo (`server/` + `client/`, plus the optional Electron shell in `desktop/`) designed to run on a single workstation with zero cloud backend and zero telemetry.
 
 ---
 
@@ -41,6 +41,7 @@ Configuration and runtime data are decoupled from the Git workspace via `resolve
     ├── daily-report.config.json   # Reporter prefix, team/module names, Confluence report URL
     ├── daily-report-drafts.json   # Per-date morning report drafts (pruned after 14 days)
     ├── dev-notes.json             # Floating & full Dev Notes, checklists, reminders, timers
+    ├── jira-sync.config.json      # Live Sync: enabled, intervalSec 60/180/300, desktopNotifications, dnd, notifyEventTypes
     ├── scheduler-state.json       # Daily auto-logwork scheduler state
     ├── setup-state.json           # Onboarding completion state
     ├── timers.json                # Task work timers
@@ -67,6 +68,8 @@ Configuration and runtime data are decoupled from the Git workspace via `resolve
 | Service | Responsibility |
 |---|---|
 | `jira.service.ts` | Jira Data Center REST client (`createPatClient`), task inbox JQL, issue context, attachments, worklogs, transitions, auto-estimate, reporter handoff |
+| `jira-sync.service.ts` & `jira-sync-config.service.ts` | Jira Live Sync poller (baseline + delta JQL, snapshot diff, backoff) and `jira-sync.config.json` read/patch (see section 5) |
+| `event-hub.ts` | In-process pub/sub for `jira:sync-events` / `jira:sync-status`, consumed by the SSE stream (`routes/sync.route.ts`) |
 | `confluence.service.ts` | Fetches Confluence `export_view` HTML and converts to Markdown via `turndown` + `turndown-plugin-gfm` (`utils/markdown.ts`) |
 | `taskpack.service.ts` | Renders `spec.md` & `kickoff-prompt.md` (with dynamic HTML build stamp), downloads Jira attachments & decodes `Ctrl+V` images into `assets/` |
 | `git.service.ts` | Argument-array `execFile('git', args)` wrapper: repo inspection, safe branch creation (`feature\|bugfix\|hotfix/<KEY>-<slug>`), daily commit scan, read-only conflict simulation (`git merge-tree`), safe branch deletion (`git branch -d`) |
@@ -80,6 +83,38 @@ Configuration and runtime data are decoupled from the Git workspace via `resolve
 
 ---
 
-## 5. Build Stamp Flow
+## 5. Jira Live Sync (Polling + SSE)
+
+```text
+JiraSyncService (poll loop) ──► Jira REST search (PAT)
+   │ snapshot diff → JiraSyncEventsPayload
+   ▼
+EventHub ──► GET /api/events/stream (SSE, ": ping" every 25s)
+               │
+               ▼
+client useJiraLiveSync ──► silent inbox/badge refresh + "updated on Jira" banner
+   │  window.devOrchestratorDesktop.notifyJiraSync()
+   ▼
+desktop main ──► Electron Notification ──click──► desktop:open-issue ──► renderer opens issueKey
+```
+
+**Server poller** (`jira-sync.service.ts`, started from `index.ts`):
+
+- The first poll loads a baseline (`assignee` or `watcher = currentUser()`) and sends no notifications. Later polls run a delta JQL `updated >= "-Nm"`, a relative window that covers the previous poll start plus a 60s clock-skew buffer, so Jira's profile time zone does not matter.
+- Each changed issue is diffed against its snapshot into 4 event types: `status_changed`, `assigned_to_me`, `comment_added`, `issue_updated`. Every changed key goes into `issueKeys` for a silent refresh. `notify` is set from `notifyEventTypes`.
+- Jira write paths in `jira.service.ts` call `recordLocalMutation()` so changes made from the app are not reported back to the user.
+- When there are more than 3 notifiable events, the payload sets `coalesced: true` with a single `summary`; the full `events` list is still sent.
+- 429 / network / 5xx errors trigger exponential backoff (max 10 min) that honors `Retry-After`. While the window is hidden the cadence slows to 180–300s.
+- Polling pauses in Demo Mode (state `demo`), when disabled, when `JIRA_PAT` is missing, or when the Storage Guard finds a newer `schemaVersion`. Status and logs pass through `redactSecrets()` and never contain the PAT or the Jira URL.
+
+**REST endpoints** (`routes/sync.route.ts`): `GET /api/sync/jira/status`, `GET`/`PUT /api/sync/jira/config` (partial patch, `intervalSec` only 60/180/300), `POST /api/sync/jira/trigger` (server throttle 1 per 15s), `POST /api/sync/jira/visibility` (`{ visible: boolean }`). The SSE stream first sends `retry: 5000` and the current `jira:sync-status`.
+
+**Client:** the `useJiraLiveSync` hook opens `EventSource('/api/events/stream')`, reconnects after drops and closes on unmount. On `focus` / `visibilitychange` it posts visibility (in the browser only; inside the desktop shell the main process owns the visibility POST) and, on regaining focus, a manual trigger throttled to 25s on the client. A `jira:sync-events` frame silently refreshes the inbox and sidebar badges. If the open issue changed, a slim banner offers **Tải lại** (`refreshOpenContext`), which never discards drafts in `TaskPackBuilder` or Dev Notes. Settings → **Đồng bộ Jira & Thông báo** edits the config (enabled, interval, Windows notifications, event types, DND) and broadcasts `dev-orchestrator:jira-sync-config` so the hook stays current. Demo Mode shows no false connection errors.
+
+**Desktop shell** (`contextIsolation: true`, `nodeIntegration: false`): the preload exposes a minimal bridge. `desktop:jira-sync-notify` (validated payload) shows an Electron `Notification` only when the window is unfocused or hidden in the tray and `desktopNotifications && !dnd`. Single events show as `<ISSUE_KEY> • <event type>` with the change message as the body (at most 3 toasts); coalesced payloads show one summary toast. Clicking a toast calls `show()` + `focus()` and sends `desktop:open-issue` (a coalesced toast for several issues only focuses the window). On tray hide/show and minimize/restore the main process sends `desktop:window-visibility` to the renderer and also POSTs `/api/sync/jira/visibility` itself (loopback, no `Origin` header, only after the embedded server passes its health check), so the server cadence stays accurate while the window is fully hidden.
+
+---
+
+## 6. Build Stamp Flow
 
 Running `npm run build` compiles TypeScript (`server/dist/`), builds the Vite bundle (`client/dist/`), and runs `scripts/generate-build-info.mjs` to emit `server/dist/build-info.json` (`app`, `version`, `author`, `handle`, `repositoryUrl`, `commitSha`, `commitFullSha`, `branch`, `builtAt`, `channel`). At runtime, `server/src/utils/build-info.ts` caches `build-info.json` or falls back cleanly to root `package.json` when running unbuilt in dev mode.

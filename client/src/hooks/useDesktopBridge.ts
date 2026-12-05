@@ -1,5 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { JiraSyncEventType } from '../types'
 import { toSafeHttpUrl } from '../utils/safe-url'
+
+/** Payload renderer → main (`desktop:jira-sync-notify`). Main process validate lại toàn bộ. */
+export type DesktopJiraNotifyPayload = {
+  desktopNotifications: boolean
+  dnd: boolean
+  coalesced: boolean
+  summary: string | null
+  /** Chỉ các event có `notify === true`, tối đa 20. */
+  events: Array<{ type: JiraSyncEventType; issueKey: string; issueSummary: string; message: string }>
+}
+
+export type DesktopJiraNotifyResult = {
+  shown: number
+  suppressed: null | 'disabled' | 'dnd' | 'focused' | 'unsupported' | 'empty'
+}
 
 export type DesktopUpdateChannel = 'stable' | 'beta'
 
@@ -55,6 +71,10 @@ type DesktopBridgeGlobal = {
   onUpdateState: (listener: (state: DesktopUpdateInfo) => void) => () => void
   onQuickNote: (listener: () => void) => () => void
   onOpenUpdateModal: (listener: () => void) => () => void
+  // Jira Live Sync — tuỳ chọn để tương thích bản desktop cũ chưa có bridge này.
+  notifyJiraSync?: (payload: DesktopJiraNotifyPayload) => Promise<DesktopJiraNotifyResult>
+  onOpenIssue?: (listener: (issueKey: string) => void) => () => void
+  onWindowVisibility?: (listener: (visible: boolean) => void) => () => void
 }
 
 declare global {
@@ -79,9 +99,13 @@ export type UseDesktopBridgeResult = {
     updateChannel?: DesktopUpdateChannel
   }) => Promise<DesktopSettings | null>
   openExternal: (url: string) => Promise<void>
+  /** Gửi thông báo Windows qua Electron; `null` khi không chạy trong desktop shell. */
+  notifyJiraSync: (payload: DesktopJiraNotifyPayload) => Promise<DesktopJiraNotifyResult | null>
 }
 
-export function useDesktopBridge(options?: { onQuickNote?: () => void }): UseDesktopBridgeResult {
+const ISSUE_KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/
+
+export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIssue?: (issueKey: string) => void }): UseDesktopBridgeResult {
   const api = typeof window !== 'undefined' ? window.devOrchestratorDesktop : undefined
   const isDesktop = Boolean(api?.isDesktop)
   const [settings, setSettings] = useState<DesktopSettings | null>(null)
@@ -89,6 +113,8 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void }): UseDes
   const [updateModalOpen, setUpdateModalOpen] = useState(false)
   const onQuickNoteRef = useRef(options?.onQuickNote)
   onQuickNoteRef.current = options?.onQuickNote
+  const onOpenIssueRef = useRef(options?.onOpenIssue)
+  onOpenIssueRef.current = options?.onOpenIssue
 
   useEffect(() => {
     if (!api) return
@@ -111,12 +137,18 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void }): UseDes
     const offOpenModal = api.onOpenUpdateModal(() => {
       if (active) setUpdateModalOpen(true)
     })
+    const offOpenIssue =
+      api.onOpenIssue?.((issueKey) => {
+        const key = typeof issueKey === 'string' ? issueKey.trim().toUpperCase() : ''
+        if (active && ISSUE_KEY_RE.test(key)) onOpenIssueRef.current?.(key)
+      }) ?? (() => undefined)
 
     return () => {
       active = false
       offUpdate()
       offQuickNote()
       offOpenModal()
+      offOpenIssue()
     }
   }, [api])
 
@@ -162,6 +194,18 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void }): UseDes
     [api],
   )
 
+  const notifyJiraSync = useCallback(
+    async (payload: DesktopJiraNotifyPayload) => {
+      if (!api?.notifyJiraSync) return null
+      try {
+        return await api.notifyJiraSync(payload)
+      } catch {
+        return null
+      }
+    },
+    [api],
+  )
+
   const hasBadge = Boolean(
     updateState &&
       (updateState.status === 'available' ||
@@ -182,5 +226,6 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void }): UseDes
     installUpdate,
     updateSettings,
     openExternal,
+    notifyJiraSync,
   }
 }

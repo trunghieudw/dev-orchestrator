@@ -26,6 +26,7 @@ import {
   type PostWorklogRule,
 } from '../utils/handoff-rules'
 import { isDoneOrQaStatus, type AuditRange, type QaCommentInput } from '../utils/task-audit'
+import { recordLocalMutation } from './jira-sync.service'
 
 const SEARCH_FIELDS = [
   'summary',
@@ -798,6 +799,7 @@ export async function addWorklog(rawKey: string, payload: AddWorklogPayload): Pr
   if (comment) body.comment = comment
   const res = await jiraClient().post<JiraWorklogJson>(`/rest/api/2/issue/${encodeURIComponent(key)}/worklog`, body, { params })
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  recordLocalMutation(key, { touched: true })
   return mapWorklog(res.data ?? {})
 }
 
@@ -829,6 +831,7 @@ export async function deleteWorklog(rawKey: string, worklogId: string): Promise<
   }
   const res = await client.delete(`/rest/api/2/issue/${encodeURIComponent(key)}/worklog/${encodeURIComponent(worklogId)}`)
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  recordLocalMutation(key, { touched: true })
 }
 
 function mapTransitionCategory(raw: string | undefined): 'todo' | 'inprogress' | 'done' | 'unknown' {
@@ -860,6 +863,8 @@ export async function transitionIssue(rawKey: string, transitionId: string): Pro
     transition: { id: transitionId },
   })
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  // Chỉ biết transitionId, không biết tên trạng thái đích: `null` = bỏ qua mọi đổi trạng thái của issue này ở chu kỳ kế tiếp.
+  recordLocalMutation(key, { status: null })
 }
 
 export async function setOriginalEstimate(rawKey: string, timeSpentSeconds: number): Promise<string> {
@@ -873,6 +878,7 @@ export async function setOriginalEstimate(rawKey: string, timeSpentSeconds: numb
     },
   })
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  recordLocalMutation(key, { touched: true })
   return estimate
 }
 
@@ -891,6 +897,7 @@ export async function assignIssueToUser(
   }
   const res = await jiraClient().put(`/rest/api/2/issue/${encodeURIComponent(key)}/assignee`, payload)
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  recordLocalMutation(key, { assignee: true })
 }
 
 export async function prepareAutoEstimate(
@@ -1111,6 +1118,7 @@ export async function addComment(rawKey: string, body: string): Promise<void> {
   if (!text) throw new ApiError(400, 'Nội dung comment trống')
   const res = await jiraClient().post(`/rest/api/2/issue/${encodeURIComponent(key)}/comment`, { body: text })
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  recordLocalMutation(key, { commentsAdded: 1 })
 }
 
 type BriefIssue = {

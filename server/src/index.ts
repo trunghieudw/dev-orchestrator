@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { createApp } from './app'
 import { getConfig, resolveAppHomeDir } from './config'
+import { jiraSyncService } from './services/jira-sync.service'
 import { startScheduler } from './services/scheduler.service'
 import { getBuildInfo } from './utils/build-info'
 import { recordDiagnosticLog } from './utils/diagnostics'
@@ -29,11 +30,13 @@ const storageGuard = auditStorageSchemas(homeDir)
 
 if (storageGuard.ok) {
   startScheduler()
+  // Tự bỏ qua khi Demo Mode, khi tắt trong cấu hình hoặc khi chưa có JIRA_PAT.
+  jiraSyncService.start()
 } else {
   recordDiagnosticLog(
     'warn',
     'scheduler',
-    `Tạm dừng scheduler do Storage Guard phát hiện ${storageGuard.conflicts.length} file có schemaVersion mới hơn.`,
+    `Tạm dừng scheduler và Jira Live Sync do Storage Guard phát hiện ${storageGuard.conflicts.length} file có schemaVersion mới hơn.`,
   )
 }
 
