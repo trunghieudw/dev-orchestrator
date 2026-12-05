@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes._
+### Added
+
+- **Per-repo base branch:** Each repo in the setup wizard can now set its own base branch (for example `origin/develop` for the backend and `origin/staging` for the frontend). Leaving it blank keeps the shared base branch. **Kiểm tra** on a repo now suggests the `origin/*` branches already on the machine, with `develop`, `staging`, and `main` listed first.
+- **Choose the base branch at checkout:** In `Cấu hình Task Pack & Git`, every repo has a **Tạo từ nhánh gốc** field, pre-filled from the repo setting, with `origin/*` suggestions and a **Mặc định** button to restore it. `kickoff-prompt.md` lists the base branch for each repo.
+
+### Changed
+
+- The "behind" warning in the Sidebar and Overview now names each repo's own base branch instead of always saying `origin/staging`. The Worklog commit note and the Quick Task Audit button no longer hard-code `origin/staging` either; they name the shared base branch they compare against.
+- Typing a base branch without the `origin/` prefix (for example `develop`) works when there is no local branch of that name: it resolves to `origin/develop`.
+- Creating a task branch from a base branch that does not exist after `git fetch origin` now reports `Không thấy nhánh gốc …` for that repo instead of a raw `git checkout` error.
+
+### Security
+
+- Base branch values are checked on both client and server. Values that look like git options (`-x`), ranges (`a..b`), or revisions (`~`, `^`, `@{}`) are rejected before any git command runs.
 
 ## [1.0.1-beta.1] - 2026-12-04
 

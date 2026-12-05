@@ -3,15 +3,25 @@ import os from 'node:os'
 import path from 'node:path'
 import dotenv from 'dotenv'
 import { z } from 'zod'
+import { BASE_REF_ERROR, isValidBaseRef } from './utils/git-ref'
 import { assertSchemaNotNewer } from './utils/storage-guard'
 
 export const CURRENT_SCHEMA_VERSION = 1
+
+/** Nhánh gốc riêng của repo; chuỗi rỗng được coi như không đặt (dùng `defaultBaseBranch`). */
+export const repoBaseBranchSchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((value) => (value ? value : undefined))
+  .refine((value) => value === undefined || isValidBaseRef(value), { message: BASE_REF_ERROR })
 
 const repoSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   path: z.string().min(1),
   matchKeywords: z.array(z.string().min(1)).min(1),
+  baseBranch: repoBaseBranchSchema,
 })
 
 export const workspaceSchema = z.object({

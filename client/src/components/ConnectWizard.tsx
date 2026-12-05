@@ -17,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { errorText, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../api/client'
+import { isValidBaseRef } from '../utils/repo-form'
 import type { SetupRepoConfig, SetupRepoValidation, SetupStatus } from '../types'
 import { toSafeHttpUrl } from '../utils/safe-url'
 
@@ -33,6 +34,8 @@ type RepoDraft = {
   name: string
   path: string
   keywordsText: string
+  /** Nhánh gốc riêng của repo; để trống thì dùng nhánh gốc chung. */
+  baseBranch: string
 }
 
 let repoDraftSeq = 0
@@ -129,6 +132,7 @@ function toRepoDrafts(repos: SetupRepoConfig[]): RepoDraft[] {
     name: repo.name,
     path: repo.path,
     keywordsText: repo.matchKeywords.join(', '),
+    baseBranch: repo.baseBranch ?? '',
   }))
 }
 
@@ -215,7 +219,14 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
     } catch (error) {
       setRepoChecks((prev) => ({
         ...prev,
-        [repo.clientKey]: { path: repo.path, exists: false, isGitRepo: false, currentBranch: null, message: errorText(error) },
+        [repo.clientKey]: {
+          path: repo.path,
+          exists: false,
+          isGitRepo: false,
+          currentBranch: null,
+          remoteBranches: [],
+          message: errorText(error),
+        },
       }))
     } finally {
       setCheckingIndex(null)
@@ -230,7 +241,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
     const nextIndex = repos.length + 1
     setRepos((current) => [
       ...current,
-      { clientKey: nextRepoDraftKey(), id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]' },
+      { clientKey: nextRepoDraftKey(), id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]', baseBranch: '' },
     ])
   }
 
@@ -256,6 +267,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
               name: item.name.trim() || item.id.trim(),
               path: item.path.trim(),
               matchKeywords: keywords.length > 0 ? keywords : ['[BE]'],
+              baseBranch: item.baseBranch.trim() || undefined,
             }
           })
           .filter((item) => item.id && item.path)
@@ -264,6 +276,18 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
           setSaving(false)
           return
         }
+        const badBase = nextRepos.find((item) => item.baseBranch && !isValidBaseRef(item.baseBranch))
+        if (badBase) {
+          setSaveError(`Nhánh gốc của repo "${badBase.name}" không hợp lệ (vd: origin/develop, origin/staging).`)
+          setSaving(false)
+          return
+        }
+      }
+      const sharedBase = defaultBaseBranch.trim()
+      if (!skipWorkspaceEdits && sharedBase && !isValidBaseRef(sharedBase)) {
+        setSaveError('Nhánh gốc chung không hợp lệ (vd: origin/develop, origin/staging).')
+        setSaving(false)
+        return
       }
 
       const saved = await saveSetup({
@@ -580,13 +604,17 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                   />
                 </label>
                 <label className="block text-[12.5px] font-medium text-[#3F3F46]">
-                  Base branch mặc định
+                  Nhánh gốc chung
                   <input
                     value={defaultBaseBranch}
                     onChange={(event) => setDefaultBaseBranch(event.target.value)}
                     placeholder="origin/staging"
+                    spellCheck={false}
                     className="field mt-1 bg-white font-mono text-[12px]"
                   />
+                  <span className="mt-1 block text-[11px] font-normal text-[#71717A]">
+                    Dùng cho repo không đặt nhánh gốc riêng bên dưới.
+                  </span>
                 </label>
               </div>
 
@@ -655,11 +683,37 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                         className="field text-[11.5px] text-[#52525B]"
                       />
 
+                      <label className="flex items-center gap-2 text-[11.5px] text-[#52525B]">
+                        <span className="shrink-0">Nhánh gốc</span>
+                        <input
+                          value={repo.baseBranch}
+                          onChange={(event) => updateRepo(index, { baseBranch: event.target.value })}
+                          list={`wizard-base-options-${repo.clientKey}`}
+                          placeholder={`${defaultBaseBranch.trim() || 'origin/staging'} (nhánh gốc chung)`}
+                          aria-label={`Nhánh gốc của repo ${repo.name || repo.id || index + 1}`}
+                          spellCheck={false}
+                          autoComplete="off"
+                          className={`field flex-1 font-mono text-[12px] ${
+                            repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? 'field-bad' : ''
+                          }`}
+                        />
+                        <datalist id={`wizard-base-options-${repo.clientKey}`}>
+                          {(check?.remoteBranches ?? []).map((ref) => (
+                            <option key={ref} value={ref} />
+                          ))}
+                        </datalist>
+                      </label>
+
                       {check ? (
                         check.isGitRepo ? (
                           <p className="inline-flex items-center gap-1.5 rounded-full border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-0.5 text-[11.5px] font-medium text-[#166534]">
                             <GitBranch size={12} strokeWidth={1.5} />
-                            <span>Hợp lệ · nhánh {check.currentBranch ?? 'HEAD'}</span>
+                            <span>
+                              Hợp lệ · nhánh {check.currentBranch ?? 'HEAD'}
+                              {check.remoteBranches && check.remoteBranches.length > 0
+                                ? ` · ${check.remoteBranches.length} nhánh origin để chọn làm nhánh gốc`
+                                : ''}
+                            </span>
                           </p>
                         ) : (
                           <p className="inline-flex items-center gap-1.5 rounded-full border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#B91C1C]">

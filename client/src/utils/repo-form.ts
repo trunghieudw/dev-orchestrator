@@ -9,6 +9,12 @@ export type RepoForm = {
   branchName: string
   commitPrefix: string
   allowDirty: boolean
+  /** Nhánh gốc sẽ dùng cho `git checkout -b`; người dùng có thể đổi cho từng task. */
+  baseBranch: string
+  /** Nhánh gốc mặc định của repo từ server, để biết người dùng đã tự đổi hay chưa. */
+  defaultBaseBranch: string
+  /** Nhánh `origin/*` đã có trên máy để gợi ý. */
+  remoteBranches: string[]
 }
 
 const BRANCH_PREFIX_RE = /^(feature|bugfix|hotfix)\//
@@ -24,6 +30,7 @@ export function withBranchType(name: string, type: BranchType): string {
 }
 
 export function toRepoForm(repo: SuggestedRepo, fallbackType: BranchType, suggestedBranchType: BranchType | null): RepoForm {
+  const defaultBaseBranch = repo.baseBranch?.trim() ?? ''
   return {
     id: repo.id,
     name: repo.name,
@@ -33,6 +40,9 @@ export function toRepoForm(repo: SuggestedRepo, fallbackType: BranchType, sugges
     branchName: suggestedBranchType ? withBranchType(repo.branchName, suggestedBranchType) : repo.branchName,
     commitPrefix: repo.commitPrefix,
     allowDirty: false,
+    baseBranch: defaultBaseBranch,
+    defaultBaseBranch,
+    remoteBranches: repo.remoteBranches ?? [],
   }
 }
 
@@ -40,6 +50,7 @@ export function toRepoForm(repo: SuggestedRepo, fallbackType: BranchType, sugges
  * Đồng bộ form repo với danh sách repo mới nhất từ server.
  * Ghép theo `id` (không theo name/path) để đổi tên hoặc đường dẫn repo trong wizard
  * vẫn giữ các trường user đã sửa: selected, branchType, branchName, commitPrefix, allowDirty.
+ * Nhánh gốc: nếu user chưa tự đổi thì theo nhánh gốc mới của repo; đã đổi thì giữ lựa chọn của user.
  * Repo mới dùng giá trị gợi ý; repo không còn trong cấu hình bị loại bỏ; thứ tự theo server.
  */
 export function mergeRepoForms(
@@ -51,6 +62,39 @@ export function mergeRepoForms(
   const byId = new Map(current.map((repo) => [repo.id, repo]))
   return suggested.map((repo) => {
     const existing = byId.get(repo.id)
-    return existing ? { ...existing, name: repo.name, path: repo.path } : toRepoForm(repo, fallbackType, suggestedBranchType)
+    if (!existing) return toRepoForm(repo, fallbackType, suggestedBranchType)
+    const nextDefault = repo.baseBranch?.trim() ?? ''
+    const untouched = existing.baseBranch.trim() === existing.defaultBaseBranch.trim()
+    return {
+      ...existing,
+      name: repo.name,
+      path: repo.path,
+      baseBranch: untouched ? nextDefault : existing.baseBranch,
+      defaultBaseBranch: nextDefault,
+      remoteBranches: repo.remoteBranches ?? existing.remoteBranches,
+    }
   })
+}
+
+/** Giữ khớp với `isValidBaseRef` phía server (`server/src/utils/git-ref.ts`). */
+export function isValidBaseRef(value: string): boolean {
+  if (value.length === 0 || value.length > 160) return false
+  if (!/^[A-Za-z0-9._/-]+$/.test(value)) return false
+  if (value.startsWith('-') || value.startsWith('/') || value.startsWith('.')) return false
+  if (value.endsWith('/') || value.endsWith('.') || value.endsWith('.lock')) return false
+  if (value.includes('..') || value.includes('//') || value.includes('/.')) return false
+  return true
+}
+
+/** Danh sách gợi ý cho ô nhánh gốc: nhánh mặc định của repo đứng đầu, sau đó là nhánh remote, không trùng. */
+export function baseBranchOptions(repo: Pick<RepoForm, 'defaultBaseBranch' | 'remoteBranches'>): string[] {
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const ref of [repo.defaultBaseBranch, ...repo.remoteBranches]) {
+    const value = ref.trim()
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    list.push(value)
+  }
+  return list
 }

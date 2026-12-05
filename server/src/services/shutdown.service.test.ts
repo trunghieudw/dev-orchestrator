@@ -13,6 +13,7 @@ function repo(overrides: Partial<RepoInspection> & { id: string; name: string })
     branch: 'feature/ACME-1042-test',
     dirty: false,
     dirtyFiles: [],
+    baseBranch: 'origin/staging',
     behindBaseCount: 0,
     aheadCount: 0,
     hasUpstream: true,

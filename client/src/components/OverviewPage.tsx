@@ -337,7 +337,7 @@ export function OverviewPage({
       const details = driftRepos
         .map((repo) => {
           const parts: string[] = []
-          if ((repo.behindBaseCount ?? 0) > 0) parts.push(`chậm ${repo.behindBaseCount} commit so với origin/staging`)
+          if ((repo.behindBaseCount ?? 0) > 0) parts.push(`chậm ${repo.behindBaseCount} commit so với ${repo.baseBranch || 'nhánh gốc'}`)
           if (repo.dirty) parts.push(`${repo.dirtyFiles.length} file chưa commit`)
           return `${repo.name} (${parts.join(', ')})`
         })
@@ -345,7 +345,7 @@ export function OverviewPage({
       list.push({
         id: 'repo-drift',
         icon: GitBranch,
-        title: hasBehind ? 'Repo local đang chậm so với origin/staging' : 'Có thay đổi Git chưa commit trên workspace',
+        title: hasBehind ? 'Repo local đang chậm so với nhánh gốc' : 'Có thay đổi Git chưa commit trên workspace',
         subtitle: details,
         ctaLabel: 'Kiểm tra Repo',
         onClick: onOpenRepos,

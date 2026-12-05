@@ -18,7 +18,8 @@ import {
 } from '../utils/jira-sprint'
 import { readDailyConfig } from './daily-config.service'
 import { extractConfluencePageId, fetchPageAsMarkdown, type ConfluencePage } from './confluence.service'
-import { inspectRepos } from './git.service'
+import { inspectRepos, listRemoteBranches } from './git.service'
+import { resolveRepoBaseBranch } from '../utils/git-ref'
 import {
   formatMinutesForJira,
   resolvePostWorklogRule,
@@ -130,6 +131,10 @@ export type TaskContext = {
     dirtyFiles: string[]
     currentBranch: string | null
     exists: boolean
+    /** Nhánh gốc mặc định của repo (nhánh riêng hoặc `defaultBaseBranch`). */
+    baseBranch: string
+    /** Nhánh `origin/*` đã có trên máy, để chọn nhánh gốc khi checkout. */
+    remoteBranches: string[]
   }>
   confluencePages: Array<{
     url: string
@@ -467,7 +472,8 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
 
   const inspected = await inspectRepos()
   const config = getConfig()
-  const suggestedRepos = config.repos.map((repo) => {
+  const remoteBranchLists = await Promise.all(config.repos.map((repo) => listRemoteBranches(repo.path).catch(() => [])))
+  const suggestedRepos = config.repos.map((repo, index) => {
     const selected = repo.matchKeywords.some((keyword) => summary.summary.includes(keyword))
     const git = inspected.find((item) => item.id === repo.id)
     return {
@@ -481,6 +487,8 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
       dirtyFiles: git?.dirtyFiles ?? [],
       currentBranch: git?.branch ?? null,
       exists: Boolean(git?.exists),
+      baseBranch: resolveRepoBaseBranch(repo, config.defaultBaseBranch),
+      remoteBranches: remoteBranchLists[index] ?? [],
     }
   })
 

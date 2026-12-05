@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SuggestedRepo } from '../types'
-import { mergeRepoForms, toRepoForm, type RepoForm } from './repo-form'
+import { baseBranchOptions, isValidBaseRef, mergeRepoForms, toRepoForm, type RepoForm } from './repo-form'
 
 function suggested(id: string, overrides: Partial<SuggestedRepo> = {}): SuggestedRepo {
   return {
@@ -65,6 +65,37 @@ describe('mergeRepoForms', () => {
     assert.equal(next[0].branchName, 'feature/ACME-1042-add-login')
     assert.equal(next[1].branchType, 'bugfix')
     assert.equal(next[1].branchName, 'bugfix/ACME-1042-add-login')
+  })
+
+  it('starts with the repo base branch and offers remote branches as suggestions', () => {
+    const form = toRepoForm(
+      suggested('api', { baseBranch: 'origin/develop', remoteBranches: ['origin/develop', 'origin/staging'] }),
+      'feature',
+      null,
+    )
+    assert.equal(form.baseBranch, 'origin/develop')
+    assert.deepEqual(baseBranchOptions(form), ['origin/develop', 'origin/staging'])
+  })
+
+  it('follows a new repo base branch only when the user has not changed it', () => {
+    const untouched = toRepoForm(suggested('api', { baseBranch: 'origin/staging' }), 'feature', null)
+    const changed: RepoForm = { ...toRepoForm(suggested('web', { baseBranch: 'origin/staging' }), 'feature', null), baseBranch: 'origin/hotfix' }
+    const next = mergeRepoForms(
+      [untouched, changed],
+      [suggested('api', { baseBranch: 'origin/develop' }), suggested('web', { baseBranch: 'origin/develop' })],
+      'feature',
+      null,
+    )
+    assert.equal(next[0].baseBranch, 'origin/develop')
+    assert.equal(next[1].baseBranch, 'origin/hotfix')
+    assert.equal(next[1].defaultBaseBranch, 'origin/develop')
+  })
+
+  it('validates base refs the same way as the server', () => {
+    assert.equal(isValidBaseRef('origin/release/2026.12'), true)
+    assert.equal(isValidBaseRef('--orphan'), false)
+    assert.equal(isValidBaseRef('origin/a..b'), false)
+    assert.equal(isValidBaseRef('origin/a b'), false)
   })
 
   it('follows the server order for repos', () => {

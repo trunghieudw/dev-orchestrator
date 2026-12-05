@@ -127,7 +127,7 @@ export type GenerateBody = {
   folderKey: string
   confluenceDocs: Array<{ url: string; title?: string; markdown?: string; selected?: boolean }>
   figmaUrls: string[]
-  selectedRepos: Array<{ repoId: string; branchName: string; commitPrefix: string }>
+  selectedRepos: Array<{ repoId: string; branchName: string; commitPrefix: string; baseBranch?: string }>
   extraNotes?: string
   pastedImages?: Array<{ filename: string; caption?: string; dataBase64?: string }>
   jiraAttachments?: Array<{ id: string; filename: string; selected?: boolean }>
@@ -139,7 +139,9 @@ export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
   return request('/api/task-pack/generate', { method: 'POST', body: JSON.stringify(body) })
 }
 
-export function createBranches(items: Array<{ repoId: string; branchName: string; allowDirty?: boolean }>): Promise<GitResponse> {
+export function createBranches(
+  items: Array<{ repoId: string; branchName: string; allowDirty?: boolean; baseBranch?: string }>,
+): Promise<GitResponse> {
   return request('/api/git/create-branches', { method: 'POST', body: JSON.stringify({ items }) })
 }
 

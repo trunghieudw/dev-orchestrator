@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { getConfig, normalizeIssueKey } from '../config'
 import { getBuildInfo } from '../utils/build-info'
+import { isValidBaseRef, resolveRepoBaseBranch } from '../utils/git-ref'
 import { ApiError } from '../utils/http'
 import { fetchJiraAttachmentBinary } from './jira.service'
 
@@ -19,6 +20,8 @@ export type PackRepo = {
   repoId: string
   branchName: string
   commitPrefix: string
+  /** Nhánh gốc chọn cho task; bỏ trống hoặc không hợp lệ thì dùng nhánh gốc của repo. */
+  baseBranch?: string
 }
 
 export type PastedPackImage = {
@@ -306,18 +309,23 @@ export function renderSpec(input: TaskPackInput, folderKey: string): string {
   return lines.join('\n')
 }
 
-export function renderKickoff(input: TaskPackInput, folderKey: string, baseBranch: string): string {
+export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBaseBranch: string): string {
   const config = getConfig()
   const repos = input.selectedRepos.map((item) => {
     const repo = config.repos.find((entry) => entry.id === item.repoId)
+    const chosen = item.baseBranch?.trim()
+    const repoBase = repo ? resolveRepoBaseBranch(repo, defaultBaseBranch) : defaultBaseBranch
     return {
       repoId: item.repoId,
       repoName: repo?.name ?? item.repoId,
       path: repo?.path ?? '',
       branchName: item.branchName.trim(),
       commitPrefix: item.commitPrefix.trim(),
+      baseBranch: chosen && isValidBaseRef(chosen) ? chosen : repoBase,
     }
   })
+  const distinctBases = [...new Set(repos.map((repo) => repo.baseBranch))]
+  const baseBranch = distinctBases.length === 1 ? distinctBases[0]! : defaultBaseBranch
   const bothEnds = repos.some((repo) => repo.repoId === 'be') && repos.some((repo) => repo.repoId === 'admin' || repo.repoId === 'fe')
 
   const lines: string[] = []
@@ -344,10 +352,12 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, baseBranc
     lines.push('_(Chưa chọn repo. Không tạo nhánh.)_')
     lines.push('')
   } else {
-    lines.push('| Repo | Đường dẫn | Nhánh từ `' + baseBranch + '` | Commit |')
-    lines.push('|------|-----------|------------------------------|--------|')
+    lines.push('| Repo | Đường dẫn | Nhánh gốc | Nhánh task | Commit |')
+    lines.push('|------|-----------|-----------|------------|--------|')
     for (const repo of repos) {
-      lines.push(`| ${repo.repoName} | \`${repo.path}\` | \`${repo.branchName}\` | ${repo.commitPrefix} - <mô tả ngắn> |`)
+      lines.push(
+        `| ${repo.repoName} | \`${repo.path}\` | \`${repo.baseBranch}\` | \`${repo.branchName}\` | ${repo.commitPrefix} - <mô tả ngắn> |`,
+      )
     }
     lines.push('')
   }
@@ -358,7 +368,11 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, baseBranc
   lines.push('## Git')
   lines.push('')
   lines.push(`1. \`git fetch origin\``)
-  lines.push(`2. Nhánh \`feature|bugfix|hotfix/<KEY>-<slug>\` tạo từ \`${baseBranch}\` khi working tree sạch.`)
+  lines.push(
+    distinctBases.length > 1
+      ? '2. Nhánh `feature|bugfix|hotfix/<KEY>-<slug>` tạo từ **nhánh gốc ghi trong bảng của từng repo** khi working tree sạch.'
+      : `2. Nhánh \`feature|bugfix|hotfix/<KEY>-<slug>\` tạo từ \`${baseBranch}\` khi working tree sạch.`,
+  )
   lines.push('3. Working tree bẩn thì dừng repo đó. Không stash. Không discard.')
   lines.push('4. Không commit. Không push ở bước kickoff này.')
   lines.push('5. **Chỉ giữ đúng file mình sửa:** tuyệt đối không `git add` file ngoài phạm vi task hoặc thư mục `.ai/`.')

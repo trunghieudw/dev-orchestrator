@@ -43,6 +43,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
       branch: 'feat/ACME-1042-inventory-receipt',
       dirty: false,
       dirtyFiles: [],
+      baseBranch: 'origin/develop',
       behindBaseCount: 0,
       aheadCount: 2,
       hasUpstream: true,
@@ -56,6 +57,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
       branch: 'feat/ACME-1042-receipt-modal',
       dirty: false,
       dirtyFiles: [],
+      baseBranch: 'origin/staging',
       behindBaseCount: 0,
       aheadCount: 1,
       hasUpstream: true,
@@ -76,7 +78,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     aiTasksRoot: 'C:/Workspace/.ai/tasks',
     defaultBaseBranch: 'origin/staging',
     repos: [
-      { id: 'be', name: 'acme-core-api', path: 'C:/Workspace/acme-core-api', matchKeywords: ['[BE]', '[DEV][BE]', '[FS]'] },
+      { id: 'be', name: 'acme-core-api', path: 'C:/Workspace/acme-core-api', matchKeywords: ['[BE]', '[DEV][BE]', '[FS]'], baseBranch: 'origin/develop' },
       { id: 'admin', name: 'acme-admin-web', path: 'C:/Workspace/acme-admin-web', matchKeywords: ['[FE]', '[DEV][FE]', '[FS]'] },
     ],
   }
@@ -1035,6 +1037,8 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           dirtyFiles: [],
           currentBranch: 'feat/ACME-1042-inventory-receipt',
           exists: true,
+          baseBranch: 'origin/develop',
+          remoteBranches: ['origin/develop', 'origin/staging', 'origin/main', 'origin/release/2026.12'],
         },
         {
           id: 'admin',
@@ -1047,6 +1051,8 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           dirtyFiles: [],
           currentBranch: 'feat/ACME-1042-receipt-modal',
           exists: true,
+          baseBranch: 'origin/staging',
+          remoteBranches: ['origin/develop', 'origin/staging', 'origin/main'],
         },
       ],
       confluencePages: [

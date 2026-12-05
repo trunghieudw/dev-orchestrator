@@ -20,6 +20,7 @@ function liveRepo(overrides: Partial<RepoInspection> & { id: string; name: strin
     branch: 'feature/ACME-1042-wip',
     dirty: false,
     dirtyFiles: [],
+    baseBranch: 'origin/staging',
     behindBaseCount: 0,
     aheadCount: 0,
     hasUpstream: true,

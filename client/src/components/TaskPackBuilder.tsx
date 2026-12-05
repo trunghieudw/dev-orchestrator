@@ -21,7 +21,15 @@ import { createPortal } from 'react-dom'
 import { createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
 import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
 import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
-import { branchTypeOf, mergeRepoForms, toRepoForm, withBranchType, type RepoForm } from '../utils/repo-form'
+import {
+  baseBranchOptions,
+  branchTypeOf,
+  isValidBaseRef,
+  mergeRepoForms,
+  toRepoForm,
+  withBranchType,
+  type RepoForm,
+} from '../utils/repo-form'
 import { StatusBadge } from './StatusBadge'
 
 type Doc = { url: string; title: string; markdown: string; selected: boolean; error: string | null }
@@ -429,7 +437,12 @@ export function TaskPackBuilder({
       figmaUrls,
       selectedRepos: repos
         .filter((repo) => repo.selected)
-        .map((repo) => ({ repoId: repo.id, branchName: repo.branchName.trim(), commitPrefix: repo.commitPrefix.trim() })),
+        .map((repo) => ({
+          repoId: repo.id,
+          branchName: repo.branchName.trim(),
+          commitPrefix: repo.commitPrefix.trim(),
+          baseBranch: repo.baseBranch.trim() || undefined,
+        })),
       extraNotes: notes,
       pastedImages: pastedImages.map((img) => ({
         filename: img.filename,
@@ -508,6 +521,12 @@ export function TaskPackBuilder({
   }, [exportToken, consumeExport])
 
   async function exportPack(withGit: boolean) {
+    const badBase = repos.find((repo) => repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()))
+    if (badBase) {
+      onNotify(`Nhánh gốc của ${badBase.name} không hợp lệ (vd: origin/develop). Sửa trước khi xuất.`, 'err')
+      if (!withGit) onExportSettled()
+      return
+    }
     setBusy(withGit ? 'both' : 'pack')
     try {
       const exportPayload: GenerateBody = {
@@ -546,6 +565,7 @@ export function TaskPackBuilder({
           repoId: repo.id,
           branchName: repo.branchName.trim(),
           allowDirty: repo.allowDirty,
+          baseBranch: repo.baseBranch.trim() || undefined,
         })),
       )
       onGitResult({
@@ -1059,6 +1079,49 @@ export function TaskPackBuilder({
                   </div>
                   {repo.selected && !valid ? (
                     <p className="mt-1 text-[11px] text-bad">Đúng dạng feature|bugfix|hotfix/KEY-123-slug</p>
+                  ) : null}
+                  <div className="mt-2 grid items-center gap-2 md:grid-cols-[120px_1fr_auto]">
+                    <label htmlFor={`base-branch-${repo.id}`} className="meta">
+                      Tạo từ nhánh gốc
+                    </label>
+                    <input
+                      id={`base-branch-${repo.id}`}
+                      list={`base-branch-options-${repo.id}`}
+                      value={repo.baseBranch}
+                      onChange={(event) =>
+                        setRepos((current) =>
+                          current.map((item) => (item.id === repo.id ? { ...item, baseBranch: event.target.value } : item)),
+                        )
+                      }
+                      placeholder={repo.defaultBaseBranch || 'origin/develop'}
+                      spellCheck={false}
+                      autoComplete="off"
+                      className={`field font-mono text-xs ${
+                        repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? 'field-bad' : ''
+                      }`}
+                    />
+                    <datalist id={`base-branch-options-${repo.id}`}>
+                      {baseBranchOptions(repo).map((ref) => (
+                        <option key={ref} value={ref} />
+                      ))}
+                    </datalist>
+                    {repo.defaultBaseBranch && repo.baseBranch.trim() !== repo.defaultBaseBranch ? (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-ghost"
+                        title={`Dùng lại nhánh gốc của repo: ${repo.defaultBaseBranch}`}
+                        onClick={() =>
+                          setRepos((current) =>
+                            current.map((item) => (item.id === repo.id ? { ...item, baseBranch: item.defaultBaseBranch } : item)),
+                          )
+                        }
+                      >
+                        Mặc định
+                      </button>
+                    ) : null}
+                  </div>
+                  {repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? (
+                    <p className="mt-1 text-[11px] text-bad">Nhánh gốc không hợp lệ (vd: origin/develop, origin/staging)</p>
                   ) : null}
                 </li>
               )

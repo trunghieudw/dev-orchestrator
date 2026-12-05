@@ -25,6 +25,7 @@ type RepoChoice = {
   branch: string | null
   via: 'branch' | 'grep' | 'none'
   error: string | null
+  baseBranch?: string
   commits: CommitChoice[]
 }
 
@@ -239,6 +240,7 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
           branch: repo.branch,
           via: repo.via,
           error: repo.error,
+          baseBranch: repo.baseBranch,
           commits: repo.commits.map((commit) => ({ ...commit, selected: true })),
         })),
       )
@@ -551,7 +553,7 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
                   </div>
                   {repo.via === 'grep' ? (
                     <p className="mt-1 text-[11px] text-warn">
-                      Không còn commit riêng so với origin/staging — đang hiện commit khớp mã task.
+                      Không còn commit riêng so với {repo.baseBranch || 'nhánh gốc chung'} — đang hiện commit khớp mã task.
                     </p>
                   ) : null}
                   {repo.error ? <p className="mt-1 text-[11px] text-bad">{repo.error}</p> : null}

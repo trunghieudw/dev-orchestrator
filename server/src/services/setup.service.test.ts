@@ -123,6 +123,37 @@ describe('setup.service', () => {
     assert.equal(secondSave.allowSelfSignedSsl, true)
   })
 
+  it('persists per-repo baseBranch across save and reload, and drops blank values', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-service-base-'))
+    tempDirs.push(dir)
+    setSetupRootForTests(dir)
+    await fs.writeFile(path.join(dir, '.env'), 'PORT=3456\nJIRA_PAT=x\n', 'utf8')
+    await fs.writeFile(path.join(dir, 'workspace.config.json'), JSON.stringify(WORKSPACE_SAMPLE, null, 2), 'utf8')
+
+    await saveSetup({
+      jiraBaseUrl: WORKSPACE_SAMPLE.jiraBaseUrl,
+      confluenceBaseUrl: WORKSPACE_SAMPLE.confluenceBaseUrl,
+      allowSelfSignedSsl: true,
+      defaultBaseBranch: 'origin/staging',
+      repos: [
+        { id: 'be', name: 'sample-be', path: '/tmp/workspace/sample-be', matchKeywords: ['[BE]'], baseBranch: 'origin/develop' },
+        { id: 'fe', name: 'sample-fe', path: '/tmp/workspace/sample-fe', matchKeywords: ['[FE]'], baseBranch: '' },
+      ],
+    })
+
+    const persisted = JSON.parse(await fs.readFile(path.join(dir, 'workspace.config.json'), 'utf8')) as {
+      repos: Array<{ id: string; baseBranch?: string }>
+    }
+    assert.equal(persisted.repos.find((repo) => repo.id === 'be')?.baseBranch, 'origin/develop')
+    assert.equal('baseBranch' in (persisted.repos.find((repo) => repo.id === 'fe') ?? {}), false)
+
+    resetConfigCacheForTests()
+    const reloaded = await getSetupStatus()
+    assert.equal(reloaded.defaultBaseBranch, 'origin/staging')
+    assert.equal(reloaded.repos.find((repo) => repo.id === 'be')?.baseBranch, 'origin/develop')
+    assert.equal(reloaded.repos.find((repo) => repo.id === 'fe')?.baseBranch, undefined)
+  })
+
   it('refuses to reuse saved Jira/Confluence PAT when testing a different host origin', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-host-guard-'))
     tempDirs.push(dir)
