@@ -1,5 +1,30 @@
 import type express from 'express'
+import { createEventStreamHandler } from '../routes/sync.route'
+import { EventHub } from '../services/event-hub'
+import { applyJiraSyncConfigPatch, defaultJiraSyncConfig } from '../services/jira-sync-config.service'
+import { ApiError } from '../utils/http'
+import type { JiraSyncStatus } from '../services/jira-sync.service'
 import { buildDemoFixtures } from './demo-fixtures'
+
+function demoJiraSyncStatus(): JiraSyncStatus {
+  const config = defaultJiraSyncConfig()
+  return {
+    state: 'demo',
+    enabled: config.enabled,
+    visible: true,
+    intervalSec: config.intervalSec,
+    effectiveIntervalSec: config.intervalSec,
+    baselineReady: false,
+    trackedIssues: 0,
+    lastSuccessAt: null,
+    nextPollAt: null,
+    consecutiveFailures: 0,
+    lastError: null,
+  }
+}
+
+// Hub riêng không bao giờ publish: client Demo vẫn mở được stream mà không nhận sự kiện Jira thật.
+const demoEventStream = createEventStreamHandler({ hub: new EventHub(), initialStatus: demoJiraSyncStatus })
 
 export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' | 'dev'; appHomeDir?: string }): express.RequestHandler {
   return (req, res, next) => {
@@ -245,6 +270,38 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     }
     if (method === 'GET' && p === '/daily-logwork/scheduler-status') {
       res.json(fx.schedulerStatus)
+      return
+    }
+
+    // Jira Live Sync: Demo Mode không bao giờ poll Jira thật; stream chỉ gửi trạng thái + heartbeat.
+    if (method === 'GET' && p === '/events/stream') {
+      demoEventStream(req, res, next)
+      return
+    }
+    if (method === 'GET' && p === '/sync/jira/status') {
+      res.json(demoJiraSyncStatus())
+      return
+    }
+    if (method === 'GET' && p === '/sync/jira/config') {
+      res.json(defaultJiraSyncConfig())
+      return
+    }
+    if (method === 'PUT' && p === '/sync/jira/config') {
+      // Validate y hệt route thật nhưng không ghi file: Demo Mode chỉ đọc.
+      try {
+        res.json(applyJiraSyncConfigPatch(defaultJiraSyncConfig(), req.body))
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error
+        res.status(400).json({ error: error.message, detail: error.detail ?? null, status: 400 })
+      }
+      return
+    }
+    if (method === 'POST' && p === '/sync/jira/trigger') {
+      res.json({ accepted: false, reason: 'demo', status: demoJiraSyncStatus() })
+      return
+    }
+    if (method === 'POST' && p === '/sync/jira/visibility') {
+      res.json(demoJiraSyncStatus())
       return
     }
 

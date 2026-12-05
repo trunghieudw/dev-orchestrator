@@ -1141,3 +1141,65 @@ export type TaskAuditDetail = TaskAuditSummary & {
     hasCases: boolean
   }
 }
+
+// ---------------------------------------------------------------------------
+// Jira Live Sync (khớp server/src/services/jira-sync*.ts)
+// ---------------------------------------------------------------------------
+
+export const JIRA_SYNC_EVENT_TYPES = ['status_changed', 'assigned_to_me', 'comment_added', 'issue_updated'] as const
+export type JiraSyncEventType = (typeof JIRA_SYNC_EVENT_TYPES)[number]
+export type JiraSyncIntervalSec = 60 | 180 | 300
+
+export type JiraSyncConfig = {
+  schemaVersion: number
+  enabled: boolean
+  intervalSec: JiraSyncIntervalSec
+  desktopNotifications: boolean
+  dnd: boolean
+  notifyEventTypes: JiraSyncEventType[]
+}
+
+export type JiraSyncConfigPatch = Partial<Omit<JiraSyncConfig, 'schemaVersion'>>
+
+export type JiraSyncState = 'stopped' | 'idle' | 'polling' | 'backoff' | 'disabled' | 'demo' | 'missing_pat'
+
+export type JiraSyncStatus = {
+  state: JiraSyncState
+  enabled: boolean
+  visible: boolean
+  intervalSec: number
+  effectiveIntervalSec: number
+  baselineReady: boolean
+  trackedIssues: number
+  lastSuccessAt: string | null
+  nextPollAt: string | null
+  consecutiveFailures: number
+  lastError: { status: number | null; message: string } | null
+}
+
+export type JiraSyncEvent = {
+  type: JiraSyncEventType
+  issueKey: string
+  issueSummary: string
+  message: string
+  fromStatus?: string
+  toStatus?: string
+  commentCount?: number
+  notify: boolean
+}
+
+export type JiraSyncEventsPayload = {
+  cycleId: number
+  at: string
+  events: JiraSyncEvent[]
+  issueKeys: string[]
+  coalesced: boolean
+  summary: string | null
+}
+
+export type JiraSyncTriggerResult = {
+  accepted: boolean
+  reason?: 'stopped' | 'in_flight' | 'throttled' | 'rate_limited' | 'demo'
+  retryAfterSec?: number
+  status: JiraSyncStatus
+}

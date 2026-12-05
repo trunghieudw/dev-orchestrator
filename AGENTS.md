@@ -42,7 +42,7 @@ dev-orchestrator/
 
 ## 4. Persistence, `schemaVersion` & Atomic Writes
 
-1. **`schemaVersion` Required:** Every persisted JSON file in `data/` (`dev-notes.json`, `timers.json`, `daily-logwork.config.json`, `daily-logwork-history.json`, `daily-report.config.json`, `daily-report-drafts.json`, `scheduler-state.json`, `setup-state.json`, `wip-snapshots.json`, `api-environments.json`, `api-tests/*.json`) MUST include `schemaVersion: CURRENT_SCHEMA_VERSION` (`1`) and handle backward-compatible reading of legacy unversioned arrays/objects without crashing.
+1. **`schemaVersion` Required:** Every persisted JSON file in `data/` (`dev-notes.json`, `timers.json`, `daily-logwork.config.json`, `daily-logwork-history.json`, `daily-report.config.json`, `daily-report-drafts.json`, `scheduler-state.json`, `setup-state.json`, `wip-snapshots.json`, `api-environments.json`, `jira-sync.config.json`, `api-tests/*.json`) MUST include `schemaVersion: CURRENT_SCHEMA_VERSION` (`1`) and handle backward-compatible reading of legacy unversioned arrays/objects without crashing. New top-level `data/` files MUST also be registered in `SUPPORTED_SCHEMA_VERSIONS` (`server/src/utils/storage-guard.ts`), as `jira-sync.config.json` is.
 2. **Atomic Writes:** Always use `writeJsonAtomic` / `writeTextAtomic` + `withFileLock` (`server/src/utils/json-file.ts`) when mutating files on disk so sudden power loss cannot corrupt user JSON state.
 
 ---

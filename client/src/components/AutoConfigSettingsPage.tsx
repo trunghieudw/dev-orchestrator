@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Calendar, Clock, GitBranch, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
 import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
 import type { DailyConfig } from '../types'
+import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 
 type Props = {
   reloadKey: number
@@ -89,12 +90,16 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
     }
   }
 
+  // Mục đồng bộ Jira tự tải dữ liệu riêng, luôn hiển thị kể cả khi cấu hình Daily lỗi.
+  const jiraSyncSection = <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
+
   if (loading && !config) {
     return (
       <div className="h-full overflow-y-auto">
         <div className="mx-auto max-w-[820px] px-8 py-8">
           <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
           <p className="mt-4 text-[13px] text-[#71717A]">Đang tải cấu hình...</p>
+          <div className="mt-6">{jiraSyncSection}</div>
         </div>
       </div>
     )
@@ -111,6 +116,7 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
               Thử lại
             </button>
           </div>
+          <div className="mt-6">{jiraSyncSection}</div>
         </div>
       </div>
     )
@@ -324,6 +330,8 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
             )}
           </div>
         </section>
+
+        {jiraSyncSection}
       </div>
     </div>
   )

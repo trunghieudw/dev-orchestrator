@@ -16,6 +16,7 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'wip-snapshots.json': SUPPORTED_SCHEMA_VERSION,
   'api-environments.json': SUPPORTED_SCHEMA_VERSION,
   'desktop-settings.json': SUPPORTED_SCHEMA_VERSION,
+  'jira-sync.config.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {

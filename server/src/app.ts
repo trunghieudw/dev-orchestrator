@@ -25,6 +25,7 @@ import { shutdownRouter } from './routes/shutdown.route'
 import { wipSnapshotRouter } from './routes/wip-snapshot.route'
 import { apiTestRouter } from './routes/api-test.route'
 import { taskAuditRouter } from './routes/task-audit.route'
+import { eventsRouter, syncRouter } from './routes/sync.route'
 
 export type CreateAppOptions = {
   clientDistDir?: string
@@ -254,6 +255,8 @@ export function createApp(options?: CreateAppOptions): {
   app.use('/api/wip-snapshots', wipSnapshotRouter)
   app.use('/api/api-test', apiTestRouter)
   app.use('/api/task-audit', taskAuditRouter)
+  app.use('/api/events', eventsRouter)
+  app.use('/api/sync', syncRouter)
 
   // Return clean JSON 404 for unknown API endpoints instead of falling through to SPA HTML.
   app.use('/api', (_req, res) => {

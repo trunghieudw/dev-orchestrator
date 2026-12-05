@@ -1,7 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, Notification, shell, type IpcMainInvokeEvent } from 'electron'
 import { backupDataBeforeUpgrade } from './backup'
+import {
+  buildVisibilityRequest,
+  decideJiraNotifications,
+  JIRA_NOTIFY_CHANNEL,
+  OPEN_ISSUE_CHANNEL,
+  parseJiraNotifyPayload,
+  WINDOW_VISIBILITY_CHANNEL,
+  type JiraNotifyResult,
+  type JiraToast,
+} from './jira-notify'
 import { EmbeddedServerRunner } from './server-runner'
 import {
   defaultDesktopSettings,
@@ -16,6 +26,11 @@ import { DesktopTrayController } from './tray'
 import { DesktopUpdater } from './updater'
 
 const RELEASES_URL = 'https://github.com/trunghieudw/dev-orchestrator/releases/latest'
+// Trùng `appId` trong electron-builder.yml — Windows cần AppUserModelID để hiện toast và nhận click.
+const APP_USER_MODEL_ID = 'io.github.trunghieudw.dev-orchestrator'
+// Giữ tham chiếu mạnh tới toast đang hiển thị, nếu không Windows/GC có thể làm mất handler 'click'.
+const MAX_TRACKED_NOTIFICATIONS = 10
+const VISIBILITY_POST_TIMEOUT_MS = 3000
 
 const singleInstanceLock = app.requestSingleInstanceLock()
 if (!singleInstanceLock) {
@@ -28,6 +43,16 @@ let updater: DesktopUpdater | null = null
 let isQuitting = false
 let desktopSettingsWritable = true
 let activeRecoveryDataUrl: string | null = null
+// Chỉ POST visibility sau khi embedded server đã qua health check.
+let serverHealthy = false
+let lastNotifiedVisible: boolean | null = null
+let visibilityPostChain: Promise<void> = Promise.resolve()
+const activeNotifications = new Set<Notification>()
+
+if (process.platform === 'win32') {
+  // Electron không có API đọc AUMID hiện tại; đặt sớm một lần trước khi app sẵn sàng.
+  app.setAppUserModelId(APP_USER_MODEL_ID)
+}
 
 const homeDir = resolveDesktopHomeDir()
 const serverRunner = new EmbeddedServerRunner(homeDir)
@@ -180,6 +205,112 @@ function showMainWindow(): void {
   mainWindow.focus()
 }
 
+function readWindowState(): { focused: boolean; visible: boolean; minimized: boolean } {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { focused: false, visible: false, minimized: false }
+  }
+  return {
+    focused: mainWindow.isFocused(),
+    visible: mainWindow.isVisible(),
+    minimized: mainWindow.isMinimized(),
+  }
+}
+
+function isWindowEffectivelyVisible(): boolean {
+  const state = readWindowState()
+  return state.visible && !state.minimized
+}
+
+/** Báo trực tiếp cho server từ main process vì renderer bị ẩn có thể bị throttle. Fire-and-forget. */
+function postVisibilityToServer(visible: boolean): void {
+  if (!serverHealthy) return
+  let request: { url: string; body: string }
+  try {
+    request = buildVisibilityRequest(serverRunner.getPort(), visible)
+  } catch {
+    return
+  }
+  // Xếp hàng tuần tự để trạng thái cuối cùng server nhận được luôn là trạng thái mới nhất.
+  visibilityPostChain = visibilityPostChain
+    .then(async () => {
+      if (!serverHealthy) return
+      // Không gửi header Origin: server chấp nhận request loopback không có Origin.
+      await fetch(request.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: request.body,
+        signal: AbortSignal.timeout(VISIBILITY_POST_TIMEOUT_MS),
+      })
+    })
+    .catch(() => {
+      // Bỏ qua lỗi: server sẽ nhận trạng thái ở lần đổi kế tiếp.
+    })
+}
+
+function reportWindowVisibility(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const visible = isWindowEffectivelyVisible()
+  if (visible === lastNotifiedVisible) return
+  lastNotifiedVisible = visible
+  mainWindow.webContents.send(WINDOW_VISIBILITY_CHANNEL, visible)
+  postVisibilityToServer(visible)
+}
+
+function markServerHealthy(): void {
+  serverHealthy = true
+  // Đồng bộ trạng thái ban đầu (ví dụ khởi động ẩn xuống tray → visible=false).
+  lastNotifiedVisible = isWindowEffectivelyVisible()
+  postVisibilityToServer(lastNotifiedVisible)
+}
+
+function trackNotification(notification: Notification): void {
+  if (activeNotifications.size >= MAX_TRACKED_NOTIFICATIONS) {
+    const oldest = activeNotifications.values().next().value
+    if (oldest) activeNotifications.delete(oldest)
+  }
+  activeNotifications.add(notification)
+}
+
+function showJiraToast(toast: JiraToast, icon: string | undefined): void {
+  const notification = new Notification({
+    title: toast.title,
+    body: toast.body,
+    silent: false,
+    ...(icon ? { icon } : {}),
+  })
+  const release = () => {
+    activeNotifications.delete(notification)
+  }
+  notification.on('click', () => {
+    release()
+    showMainWindow()
+    if (toast.issueKey && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(OPEN_ISSUE_CHANNEL, toast.issueKey)
+    }
+  })
+  notification.on('close', release)
+  notification.on('failed', release)
+  trackNotification(notification)
+  notification.show()
+}
+
+function handleJiraNotify(rawPayload: unknown): JiraNotifyResult {
+  const payload = parseJiraNotifyPayload(rawPayload)
+  try {
+    const decision = decideJiraNotifications(payload, readWindowState(), Notification.isSupported())
+    if (decision.suppressed) return { shown: 0, suppressed: decision.suppressed }
+    const icon = resolveWindowIconPath()
+    let shown = 0
+    for (const toast of decision.notifications) {
+      showJiraToast(toast, icon)
+      shown += 1
+    }
+    return { shown, suppressed: null }
+  } catch {
+    return { shown: 0, suppressed: 'unsupported' }
+  }
+}
+
 function createWindow(startHidden: boolean): BrowserWindow {
   const win = new BrowserWindow({
     width: 1380,
@@ -223,6 +354,17 @@ function createWindow(startHidden: boolean): BrowserWindow {
     win.hide()
   })
 
+  // Adaptive tray visibility. 'blur' không phải thay đổi hiện/ẩn nên không lắng nghe.
+  const scheduleVisibilityReport = () => {
+    // Đợi một tick để isVisible()/isMinimized() phản ánh trạng thái sau sự kiện.
+    setImmediate(reportWindowVisibility)
+  }
+  win.on('show', scheduleVisibilityReport)
+  win.on('hide', scheduleVisibilityReport)
+  win.on('minimize', scheduleVisibilityReport)
+  win.on('restore', scheduleVisibilityReport)
+  win.on('focus', scheduleVisibilityReport)
+
   return win
 }
 
@@ -239,10 +381,12 @@ async function bootServerAndLoadWindow(): Promise<void> {
   }
 
   try {
+    serverHealthy = false
     await serverRunner.stopServer()
     const port = serverRunner.start(serverEntry, clientDistDir)
     trayController?.refreshMenu()
     await serverRunner.waitForServerHealth(port, 15000)
+    markServerHealthy()
     activeRecoveryDataUrl = null
     await mainWindow.loadURL(`http://127.0.0.1:${port}`)
   } catch (error) {
@@ -256,6 +400,7 @@ async function bootServerAndLoadWindow(): Promise<void> {
 async function shutdownApp(): Promise<void> {
   if (isQuitting) return
   isQuitting = true
+  serverHealthy = false
   updater?.stopSchedule()
   await serverRunner.stopServer()
   trayController?.destroy()
@@ -388,6 +533,10 @@ if (singleInstanceLock) {
     ipcMain.handle('desktop:open-home-dir', async (event) => {
       assertTrustedIpcSender(event, serverRunner.getPort())
       await shell.openPath(homeDir)
+    })
+    ipcMain.handle(JIRA_NOTIFY_CHANNEL, (event, rawPayload: unknown) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return handleJiraNotify(rawPayload)
     })
     ipcMain.handle('desktop:retry-boot', async (event) => {
       assertTrustedIpcSender(event, serverRunner.getPort())
