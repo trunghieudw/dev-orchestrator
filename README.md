@@ -12,18 +12,25 @@
 
 <p>
   <a href="https://github.com/trunghieudw/dev-orchestrator/actions/workflows/ci.yml">
-    <img src="https://github.com/trunghieudw/dev-orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" />
+    <img src="https://github.com/trunghieudw/dev-orchestrator/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
+  </a>
+  <a href="https://github.com/trunghieudw/dev-orchestrator/releases/latest">
+    <img src="https://img.shields.io/github/v/release/trunghieudw/dev-orchestrator?label=Release&color=18181B" alt="Latest Release" />
   </a>
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-18181B.svg" alt="License: MIT" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-164%20passing-166534.svg" alt="Tests: 164 passing" />
+  <a href="https://github.com/trunghieudw/dev-orchestrator/releases/latest">
+    <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg" alt="Platform: Windows x64" />
+  </a>
+  <img src="https://img.shields.io/badge/Tests-274%20passing-166534.svg" alt="Tests: 274 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
 
 <p>
   <a href="#core-workflow">Features</a> •
+  <a href="#6-jira-live-sync--native-notifications">Live Sync</a> •
   <a href="#install--quick-start">Install</a> •
   <a href="#documentation">Documentation</a> •
   <a href="./docs/architecture.md">Architecture</a> •
@@ -80,6 +87,13 @@ Built around the natural rhythm of a developer's workday:
 <p align="center">
   <img src="./assets/screenshots/04-logwork-floating-note.png" alt="Daily Logwork 9h and Floating Note Assistant" width="100%" />
 </p>
+
+### 6. Jira Live Sync & Native Notifications
+- **Delta polling, no webhooks:** The local server polls Jira every 1, 3, or 5 minutes with a delta JQL (`updated >= "-Nm"`), compares each issue with its last snapshot, and pushes the changes to the UI over Server-Sent Events on `127.0.0.1` (`GET /api/events/stream`). The first poll only records a baseline, so you are not flooded with old changes at startup.
+- **Four change types:** status changed, assigned to you, new comment, and other updates. Changes you make through Dev Orchestrator itself (transitions, comments, worklogs, assignee) are not reported back to you.
+- **Quiet in-app refresh:** The task inbox and sidebar badges refresh in the background with no loading spinner. If the task you have open changes, a slim banner offers **Tải lại** (Reload), which keeps any draft you are typing in the Task Pack or notes.
+- **Windows notifications:** When the window is hidden in the System Tray or not focused, the desktop app shows a native toast such as `ACME-1042 • Đổi trạng thái`. Clicking it brings the window back and opens that task. More than 3 changes in one cycle become a single summary toast.
+- **You stay in control:** Turn sync on or off, pick the interval, choose which change types notify you, and toggle **Im lặng (DND)** in **Settings → Đồng bộ Jira & Thông báo**. Polling slows to 3–5 minutes while the window is hidden, backs off up to 10 minutes on Jira errors or rate limits, and never runs in Demo Mode.
 
 > Want to preview or regenerate the clean `ACME-1042` demo screenshots? Run `npm run demo:start` or `npm run capture:showcase` (see [assets/screenshots/README.md](./assets/screenshots/README.md)).
 
