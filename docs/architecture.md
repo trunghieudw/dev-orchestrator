@@ -32,7 +32,7 @@ Configuration and runtime data are decoupled from the Git workspace via `resolve
 ```text
 %USERPROFILE%\.dev-orchestrator\   (overridable via DEV_ORCHESTRATOR_HOME)
 ├── .env                           # PORT, JIRA_PAT, CONFLUENCE_PAT, POSTMAN_API_KEY, ALLOW_SELF_SIGNED_SSL
-├── workspace.config.json          # Jira/Confluence URLs, aiTasksRoot, defaultBaseBranch, repos (schemaVersion: 1)
+├── workspace.config.json          # Jira/Confluence URLs, aiTasksRoot, defaultBaseBranch, repos[].baseBranch? (schemaVersion: 1)
 └── data/
     ├── api-environments.json      # Local/Staging API Test environments & tokens
     ├── api-tests/<KEY>.json       # Per-task API test suites & last runs
@@ -51,6 +51,7 @@ Configuration and runtime data are decoupled from the Git workspace via `resolve
 ### Legacy Migration & Persistence Guarantees
 - **One-Time Non-Destructive Migration:** On startup, if legacy `.env`, `workspace.config.json`, or `data/` exist inside the repository root and are missing in `homeDir`, `ensureUserHomeInitialized()` copies missing files without overwriting any existing file in `homeDir`.
 - **Clean First-Run Initialization:** On a clean machine with no `workspace.config.json`, `defaultWorkspaceConfig()` writes a clean `schemaVersion: 1` template so Welcome Onboarding opens cleanly.
+- **Per-Repo Base Branch:** Each entry in `repos[]` may set an optional `baseBranch` (for example `origin/develop` for the backend and `origin/staging` for the frontend). When it is missing or blank, the repo uses the workspace-wide `defaultBaseBranch`. `resolveRepoBaseBranch()` ([server/src/utils/git-ref.ts](../server/src/utils/git-ref.ts)) picks the value. The base branch is used when `POST /api/git/create-branches` runs `git checkout -b <task-branch> <base>` and for the `behindBaseCount` warning. A request item may override it for one checkout with `baseBranch`. Values must pass `isValidBaseRef()`, which rejects option-like (`-x`), range (`a..b`), and revision (`~`, `^`, `@{}`) syntax. A name without the `origin/` prefix (for example `develop`) is used as written when a local branch of that name exists; otherwise it resolves to `origin/<name>`. If neither exists after `git fetch origin`, the repo reports a clear error and no branch is created. Conflict Check, task commits/diff, and the Quick Task Audit staging checks still use `defaultBaseBranch`. The field is optional, so existing configs keep `schemaVersion: 1` and need no migration.
 - **Atomic Writes & File Locks:** `server/src/utils/json-file.ts` provides `withFileLock(key, fn)` (in-process async mutex per resource) and `writeJsonAtomic` / `writeTextAtomic` (writes `<target>.<pid>.<ts>.tmp`, then `fs.rename` with `copyFile` + `unlink` fallback on Windows).
 
 ---

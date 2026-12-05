@@ -248,7 +248,7 @@ export function TaskAuditPanel({
                 disabled={verifying}
                 onClick={() => void handleVerifyStaging()}
                 className="btn"
-                title="Chạy git fetch origin --prune và đối chiếu lại với origin/staging"
+                title="Chạy git fetch origin --prune và đối chiếu lại với nhánh gốc chung"
               >
                 {verifying ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

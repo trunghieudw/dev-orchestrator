@@ -100,6 +100,41 @@ describe('renderKickoff', () => {
   })
 })
 
+describe('renderKickoff with per-repo base branches', () => {
+  it('lists the base branch of each repo and tells the agent to use the per-repo base when they differ', () => {
+    const mixed: TaskPackInput = {
+      ...input,
+      selectedRepos: [
+        { ...input.selectedRepos[0]!, baseBranch: 'origin/develop' },
+        { ...input.selectedRepos[1]!, baseBranch: '' },
+      ],
+    }
+    const markdown = renderKickoff(mixed, 'ACME-1040', 'origin/staging')
+    assert.match(markdown, /\| sample-be \| `[^`]+` \| `origin\/develop` \| `feature\/ACME-1042-dong-bo-phieu-ton-kho` \|/)
+    assert.match(markdown, /\| sample-admin \| `[^`]+` \| `origin\/staging` \| `feature\/ACME-1048-dong-bo-phieu-ton-kho` \|/)
+    assert.match(markdown, /nhánh gốc ghi trong bảng của từng repo/)
+  })
+
+  it('keeps a single base branch sentence when all repos share one, and ignores unsafe overrides', () => {
+    const shared: TaskPackInput = {
+      ...input,
+      selectedRepos: [
+        { ...input.selectedRepos[0]!, baseBranch: 'origin/develop' },
+        { ...input.selectedRepos[1]!, baseBranch: 'origin/develop' },
+      ],
+    }
+    assert.match(renderKickoff(shared, 'ACME-1040', 'origin/staging'), /tạo từ `origin\/develop` khi working tree sạch/)
+
+    const unsafe: TaskPackInput = {
+      ...input,
+      selectedRepos: [{ ...input.selectedRepos[0]!, baseBranch: '--orphan' }],
+    }
+    const markdown = renderKickoff(unsafe, 'ACME-1040', 'origin/staging')
+    assert.doesNotMatch(markdown, /--orphan/)
+    assert.match(markdown, /tạo từ `origin\/staging` khi working tree sạch/)
+  })
+})
+
 describe('taskpack image assets & Description', () => {
   it('sanitizes filenames safely without path traversal and deduplicates collisions', () => {
     const used = new Set<string>()

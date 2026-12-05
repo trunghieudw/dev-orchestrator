@@ -20,6 +20,7 @@ import {
   type RepoBranchScopeInfo,
   type RepoConflictCheckResult,
 } from '../utils/git-conflict'
+import { BASE_REF_ERROR, isValidBaseRef, parseRemoteBranchList, resolveRepoBaseBranch } from '../utils/git-ref'
 import { ApiError } from '../utils/http'
 import { analyzeQaHandoff, parseGitNumstat, type NumstatFile, type QaHandoffReport, type RepoDiffInput } from '../utils/qa-handoff'
 import type { QaApiTestEvidence } from '../utils/api-test'
@@ -46,6 +47,8 @@ export type RepoInspection = {
   branch: string | null
   dirty: boolean
   dirtyFiles: string[]
+  /** Nhánh gốc dùng để tính `behindBaseCount` (nhánh riêng của repo hoặc `defaultBaseBranch`). */
+  baseBranch: string
   behindBaseCount: number
   aheadCount: number
   hasUpstream: boolean
@@ -104,7 +107,24 @@ function runGit(repoPath: string, args: string[], extraEnv?: Record<string, stri
   })
 }
 
+/**
+ * Trả về ref thật sự tồn tại để dùng làm nhánh gốc, hoặc `null`.
+ * Thử đúng tên người dùng nhập trước. Tên không có tiền tố `origin/` (vd: `develop`) mà không có nhánh local
+ * thì thử tiếp `origin/<tên>`, vì `git checkout -b <task> develop` không tự hiểu thành `origin/develop`.
+ */
+async function resolveExistingBaseRef(repoPath: string, baseBranch: string, log?: GitLogLine[]): Promise<string | null> {
+  const candidates = baseBranch.startsWith('origin/') ? [baseBranch] : [baseBranch, `origin/${baseBranch}`]
+  for (const ref of candidates) {
+    const check = await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+    log?.push(check)
+    if (check.code === 0) return ref
+  }
+  return null
+}
+
 async function inspectOne(repo: RepoConfig, defaultBaseBranch: string): Promise<RepoInspection> {
+  const configuredBase = resolveRepoBaseBranch(repo, defaultBaseBranch)
+  let baseBranch = configuredBase
   const gitDir = path.join(repo.path, '.git')
   if (!fs.existsSync(repo.path) || !fs.existsSync(gitDir)) {
     return {
@@ -115,6 +135,7 @@ async function inspectOne(repo: RepoConfig, defaultBaseBranch: string): Promise<
       branch: null,
       dirty: false,
       dirtyFiles: [],
+      baseBranch,
       behindBaseCount: 0,
       aheadCount: 0,
       hasUpstream: false,
@@ -132,17 +153,19 @@ async function inspectOne(repo: RepoConfig, defaultBaseBranch: string): Promise<
       branch: branch.stdout.trim() || null,
       dirty: false,
       dirtyFiles: [],
+      baseBranch,
       behindBaseCount: 0,
       aheadCount: 0,
       hasUpstream: false,
       message: (status.stderr || branch.stderr || 'git status thất bại').trim(),
     }
   }
-  const behind = await runGit(repo.path, ['rev-list', '--count', `HEAD..${defaultBaseBranch}`])
+  baseBranch = (await resolveExistingBaseRef(repo.path, configuredBase)) ?? configuredBase
+  const behind = await runGit(repo.path, ['rev-list', '--count', `HEAD..${baseBranch}`])
   const behindCount = behind.code === 0 ? Math.max(0, Number.parseInt(behind.stdout.trim(), 10) || 0) : 0
   const upstream = await runGit(repo.path, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
   const hasUpstream = upstream.code === 0 && Boolean(upstream.stdout.trim())
-  const aheadTarget = hasUpstream ? '@{u}..HEAD' : `${defaultBaseBranch}..HEAD`
+  const aheadTarget = hasUpstream ? '@{u}..HEAD' : `${baseBranch}..HEAD`
   const ahead = await runGit(repo.path, ['rev-list', '--count', aheadTarget])
   const aheadCount = ahead.code === 0 ? Math.max(0, Number.parseInt(ahead.stdout.trim(), 10) || 0) : 0
   const dirtyFiles = status.stdout.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean)
@@ -154,6 +177,7 @@ async function inspectOne(repo: RepoConfig, defaultBaseBranch: string): Promise<
     branch: branch.stdout.trim() || null,
     dirty: dirtyFiles.length > 0,
     dirtyFiles,
+    baseBranch,
     behindBaseCount: behindCount,
     aheadCount,
     hasUpstream,
@@ -166,13 +190,30 @@ export type RepoPathValidation = {
   exists: boolean
   isGitRepo: boolean
   currentBranch: string | null
+  /** Nhánh `origin/*` đã có trên máy (không fetch), để gợi ý chọn nhánh gốc. */
+  remoteBranches: string[]
   message: string | null
+}
+
+/**
+ * Liệt kê nhánh remote-tracking `origin/*` đã có cục bộ, mới cập nhật trước, nhánh gốc phổ biến lên đầu.
+ * Chỉ đọc, không chạy `git fetch`; repo không tồn tại hoặc lỗi git thì trả mảng rỗng.
+ */
+export async function listRemoteBranches(repoPath: string): Promise<string[]> {
+  if (!repoPath || !fs.existsSync(path.join(repoPath, '.git'))) return []
+  const result = await runGit(repoPath, [
+    'for-each-ref',
+    '--sort=-committerdate',
+    '--format=%(refname:short)',
+    'refs/remotes/origin',
+  ])
+  return result.code === 0 ? parseRemoteBranchList(result.stdout) : []
 }
 
 export async function validateRepoPath(inputPath: string): Promise<RepoPathValidation> {
   const trimmed = inputPath.trim()
   if (!trimmed) {
-    return { path: '', exists: false, isGitRepo: false, currentBranch: null, message: 'Đường dẫn repo trống' }
+    return { path: '', exists: false, isGitRepo: false, currentBranch: null, remoteBranches: [], message: 'Đường dẫn repo trống' }
   }
   let isDir = false
   try {
@@ -181,10 +222,10 @@ export async function validateRepoPath(inputPath: string): Promise<RepoPathValid
     isDir = false
   }
   if (!isDir) {
-    return { path: trimmed, exists: false, isGitRepo: false, currentBranch: null, message: 'Thư mục không tồn tại' }
+    return { path: trimmed, exists: false, isGitRepo: false, currentBranch: null, remoteBranches: [], message: 'Thư mục không tồn tại' }
   }
   if (!fs.existsSync(path.join(trimmed, '.git'))) {
-    return { path: trimmed, exists: true, isGitRepo: false, currentBranch: null, message: 'Không thấy thư mục .git' }
+    return { path: trimmed, exists: true, isGitRepo: false, currentBranch: null, remoteBranches: [], message: 'Không thấy thư mục .git' }
   }
   const branch = await runGit(trimmed, ['rev-parse', '--abbrev-ref', 'HEAD'])
   if (branch.code !== 0) {
@@ -193,6 +234,7 @@ export async function validateRepoPath(inputPath: string): Promise<RepoPathValid
       exists: true,
       isGitRepo: false,
       currentBranch: null,
+      remoteBranches: [],
       message: (branch.stderr || 'Không đọc được nhánh Git').trim(),
     }
   }
@@ -201,6 +243,7 @@ export async function validateRepoPath(inputPath: string): Promise<RepoPathValid
     exists: true,
     isGitRepo: true,
     currentBranch: branch.stdout.trim() || null,
+    remoteBranches: await listRemoteBranches(trimmed),
     message: null,
   }
 }
@@ -220,6 +263,7 @@ export async function inspectRepos(): Promise<RepoInspection[]> {
         branch: null,
         dirty: false,
         dirtyFiles: [],
+        baseBranch: resolveRepoBaseBranch(repo, config.defaultBaseBranch),
         behindBaseCount: 0,
         aheadCount: 0,
         hasUpstream: false,
@@ -234,6 +278,8 @@ export type BranchRequest = {
   repoId: string
   branchName: string
   allowDirty?: boolean
+  /** Nhánh gốc chọn riêng cho lần checkout này; bỏ trống thì dùng nhánh gốc của repo. */
+  baseBranch?: string
 }
 
 export async function createBranches(items: BranchRequest[]): Promise<BranchResult[]> {
@@ -265,6 +311,21 @@ export async function createBranches(items: BranchRequest[]): Promise<BranchResu
         branchName,
         status: 'invalid_branch',
         message: 'Tên nhánh không khớp ^(feature|bugfix|hotfix)/[A-Z0-9]+-\\d+-[a-z0-9-]+$',
+        dirtyFiles: [],
+        log: [],
+      })
+      continue
+    }
+
+    const baseBranch = item.baseBranch?.trim() || resolveRepoBaseBranch(repo, config.defaultBaseBranch)
+    if (!isValidBaseRef(baseBranch)) {
+      results.push({
+        repoId: repo.id,
+        repoName: repo.name,
+        path: repo.path,
+        branchName,
+        status: 'error',
+        message: `${BASE_REF_ERROR}: ${baseBranch.slice(0, 80)}`,
         dirtyFiles: [],
         log: [],
       })
@@ -369,7 +430,23 @@ export async function createBranches(items: BranchRequest[]): Promise<BranchResu
       continue
     }
 
-    const create = await runGit(repo.path, ['checkout', '-b', branchName, config.defaultBaseBranch])
+    // Báo rõ khi nhánh gốc không tồn tại (sau fetch) thay vì để lộ lỗi khó hiểu của git checkout.
+    const baseRef = await resolveExistingBaseRef(repo.path, baseBranch, log)
+    if (!baseRef) {
+      results.push({
+        repoId: repo.id,
+        repoName: repo.name,
+        path: repo.path,
+        branchName,
+        status: 'error',
+        message: `Không thấy nhánh gốc ${baseBranch} sau git fetch origin. Chọn nhánh gốc khác cho repo này.`,
+        dirtyFiles,
+        log,
+      })
+      continue
+    }
+
+    const create = await runGit(repo.path, ['checkout', '-b', branchName, baseRef])
     log.push(create)
     results.push({
       repoId: repo.id,
@@ -379,7 +456,7 @@ export async function createBranches(items: BranchRequest[]): Promise<BranchResu
       status: create.code === 0 ? 'created' : 'error',
       message:
         create.code === 0
-          ? `Đã tạo ${branchName} từ ${config.defaultBaseBranch}`
+          ? `Đã tạo ${branchName} từ ${baseRef}`
           : create.stderr.trim() || 'git checkout -b thất bại',
       dirtyFiles,
       log,
@@ -402,6 +479,8 @@ export type RepoTaskCommits = {
   via: 'branch' | 'grep' | 'none'
   commits: TaskCommit[]
   error: string | null
+  /** Nhánh dùng để lọc commit riêng của task (hiện là nhánh gốc chung `defaultBaseBranch`). */
+  baseBranch: string
 }
 
 const LOG_FORMAT = ['--pretty=format:%h|%ad|%s', '--date=iso']
@@ -472,6 +551,7 @@ async function commitsForRepo(repo: RepoConfig, taskKey: string): Promise<RepoTa
     via,
     commits: [],
     error,
+    baseBranch,
   })
 
   if (!fs.existsSync(repo.path) || !fs.existsSync(path.join(repo.path, '.git'))) {
@@ -508,6 +588,7 @@ async function commitsForRepo(repo: RepoConfig, taskKey: string): Promise<RepoTa
         via: 'branch',
         commits: compared.commits,
         error: null,
+        baseBranch,
       }
     }
   }
@@ -522,6 +603,7 @@ async function commitsForRepo(repo: RepoConfig, taskKey: string): Promise<RepoTa
     via: filteredCommits.length > 0 ? 'grep' : 'none',
     commits: filteredCommits,
     error: null,
+    baseBranch,
   }
 }
 

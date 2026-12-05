@@ -38,6 +38,7 @@ const generateSchema = z.object({
         repoId: z.string().min(1).max(40),
         branchName: z.string().min(1).max(200),
         commitPrefix: z.string().min(1).max(40),
+        baseBranch: z.string().trim().max(160).optional(),
       }),
     )
     .max(10),

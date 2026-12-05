@@ -449,7 +449,9 @@ export function Sidebar({
                     ) : null}
                     {repo.dirty ? <p className="mt-0.5 pl-[19px] text-[10.5px] text-[#71717A]">{repo.dirtyFiles.length} file chưa commit</p> : null}
                     {(repo.behindBaseCount ?? 0) > 0 ? (
-                      <p className="mt-0.5 pl-[19px] text-[10.5px] text-[#92400E]">Chậm {repo.behindBaseCount} commit · origin/staging</p>
+                      <p className="mt-0.5 pl-[19px] text-[10.5px] text-[#92400E]">
+                        Chậm {repo.behindBaseCount} commit · {repo.baseBranch || 'nhánh gốc'}
+                      </p>
                     ) : null}
                   </li>
                 )

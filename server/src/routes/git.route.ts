@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
+import { BASE_REF_MAX_LENGTH } from '../utils/git-ref'
 import { ApiError } from '../utils/http'
 import { checkRepoConflicts, createBranches, getLastConflictChecks } from '../services/git.service'
 
@@ -12,6 +13,8 @@ const bodySchema = z.object({
         repoId: z.string().min(1).max(40),
         branchName: z.string().min(1).max(200),
         allowDirty: z.boolean().optional(),
+        // Không refine ở đây: createBranches tự kiểm tra từng repo để một nhánh gốc sai không làm hỏng cả lô.
+        baseBranch: z.string().trim().max(BASE_REF_MAX_LENGTH).optional(),
       }),
     )
     .min(1)

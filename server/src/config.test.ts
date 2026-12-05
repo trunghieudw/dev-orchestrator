@@ -8,7 +8,32 @@ import {
   ensureUserHomeInitialized,
   loadConfig,
   resolveAppHomeDir,
+  workspaceSchema,
 } from './config.js'
+
+describe('workspace repo baseBranch', () => {
+  const base = {
+    jiraBaseUrl: 'https://jira.example.com',
+    confluenceBaseUrl: 'https://confluence.example.com',
+    aiTasksRoot: '/tmp/tasks',
+    defaultBaseBranch: 'origin/staging',
+  }
+  const repo = { id: 'be', name: 'sample-be', path: '/tmp/sample-be', matchKeywords: ['[BE]'] }
+
+  it('keeps legacy configs without baseBranch valid and treats blank as unset', () => {
+    const legacy = workspaceSchema.parse({ ...base, repos: [repo] })
+    assert.equal(legacy.repos[0]!.baseBranch, undefined)
+    const blank = workspaceSchema.parse({ ...base, repos: [{ ...repo, baseBranch: '   ' }] })
+    assert.equal(blank.repos[0]!.baseBranch, undefined)
+  })
+
+  it('accepts a per-repo base branch and rejects unsafe values', () => {
+    const parsed = workspaceSchema.parse({ ...base, repos: [{ ...repo, baseBranch: ' origin/develop ' }] })
+    assert.equal(parsed.repos[0]!.baseBranch, 'origin/develop')
+    assert.equal(workspaceSchema.safeParse({ ...base, repos: [{ ...repo, baseBranch: '--orphan' }] }).success, false)
+    assert.equal(workspaceSchema.safeParse({ ...base, repos: [{ ...repo, baseBranch: 'origin/a..b' }] }).success, false)
+  })
+})
 
 describe('config user-home relocation & schemaVersion', () => {
   let tmpRoot: string

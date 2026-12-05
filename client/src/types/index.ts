@@ -85,6 +85,8 @@ export type HealthRepo = {
   branch: string | null
   dirty: boolean
   dirtyFiles: string[]
+  /** Nhánh gốc dùng để tính `behindBaseCount` (nhánh riêng của repo hoặc nhánh gốc chung). */
+  baseBranch?: string
   behindBaseCount?: number
   aheadCount?: number
   hasUpstream?: boolean
@@ -116,6 +118,8 @@ export type SetupRepoConfig = {
   name: string
   path: string
   matchKeywords: string[]
+  /** Nhánh gốc riêng của repo; bỏ trống thì dùng `defaultBaseBranch`. */
+  baseBranch?: string
 }
 
 export type SetupStatus = {
@@ -146,6 +150,8 @@ export type SetupRepoValidation = {
   exists: boolean
   isGitRepo: boolean
   currentBranch: string | null
+  /** Nhánh `origin/*` đã có trên máy, để gợi ý nhánh gốc. */
+  remoteBranches?: string[]
   message: string | null
 }
 
@@ -185,6 +191,10 @@ export type SuggestedRepo = {
   dirtyFiles: string[]
   currentBranch: string | null
   exists: boolean
+  /** Nhánh gốc mặc định của repo khi checkout nhánh task. */
+  baseBranch?: string
+  /** Nhánh `origin/*` đã có trên máy, để chọn nhánh gốc. */
+  remoteBranches?: string[]
 }
 
 export type TaskAttachment = {
@@ -308,6 +318,8 @@ export type RepoTaskCommits = {
   via: 'branch' | 'grep' | 'none'
   commits: TaskCommit[]
   error: string | null
+  /** Nhánh dùng để lọc commit riêng của task. */
+  baseBranch?: string
 }
 
 export type TaskCommitsResponse = {

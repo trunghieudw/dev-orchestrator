@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { z } from 'zod'
+import { repoBaseBranchSchema } from '../config'
 import { getSetupStatus, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../services/setup.service'
+import { BASE_REF_ERROR, isValidBaseRef } from '../utils/git-ref'
 
 export const setupRouter = Router()
 
@@ -15,6 +17,7 @@ const repoItemSchema = z.object({
   name: z.string().trim().min(1),
   path: z.string().trim().min(1),
   matchKeywords: z.array(z.string().trim().min(1)).min(1),
+  baseBranch: repoBaseBranchSchema,
 })
 
 const saveSchema = z.object({
@@ -24,7 +27,11 @@ const saveSchema = z.object({
   confluencePat: z.string().optional(),
   allowSelfSignedSsl: z.boolean().default(true),
   aiTasksRoot: z.string().trim().optional(),
-  defaultBaseBranch: z.string().trim().optional(),
+  defaultBaseBranch: z
+    .string()
+    .trim()
+    .optional()
+    .refine((value) => !value || isValidBaseRef(value), { message: BASE_REF_ERROR }),
   repos: z.array(repoItemSchema).min(1).optional(),
 })
 
