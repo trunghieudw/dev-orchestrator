@@ -350,8 +350,12 @@ export function ConflictCheckModal({
               <h2 className="text-[15px] font-semibold leading-tight text-[#111111]">
                 Kiểm tra Conflict trước khi Push
               </h2>
+              {/* Nhánh đang chọn quyết định lần quét tới; khi đang quét lại, data cũ vẫn mang nhánh trước đó. */}
+              <p className="mt-1 text-[12px] font-medium text-[#111111]">
+                So sánh với <code className="text-[#111111]">{loading ? targetBranch : data?.targetBranch || targetBranch}</code>
+              </p>
               <p className="mt-0.5 text-[12px] text-[#71717A]">
-                Giả lập merge-tree chỉ đọc với {data?.targetBranch || 'origin/staging'} &amp; remote upstream — không chạm working tree.
+                Nhánh gốc chung cho mọi repo, không phải nhánh gốc riêng của từng repo. Giả lập merge-tree chỉ đọc &amp; remote upstream — không chạm working tree.
               </p>
             </div>
           </div>

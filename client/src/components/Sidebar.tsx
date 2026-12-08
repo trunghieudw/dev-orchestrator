@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Archive,
+  Bell,
+  BellOff,
   Box,
   ChartNoAxesColumn,
   ChevronsUpDown,
@@ -21,6 +23,19 @@ import {
   User,
   type LucideIcon,
 } from 'lucide-react'
+import { errorText, getJiraSyncConfig, putJiraSyncConfig } from '../api/client'
+import { dispatchJiraSyncConfigSaved } from '../jira-sync-settings'
+import { JIRA_SYNC_CONFIG_EVENT, parseSyncConfig } from '../live-sync'
+import {
+  QUICK_DND_ERROR_MS,
+  beginQuickDndToggle,
+  initialQuickDndState,
+  isQuickDndVisible,
+  quickDndLabel,
+  reduceQuickDnd,
+  type QuickDndAction,
+  type QuickDndState,
+} from '../quick-dnd'
 import type { AppAboutInfo, ConflictCheckResponse, HealthResponse } from '../types'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 
@@ -109,6 +124,87 @@ export function Sidebar({
   const popoverRef = useRef<HTMLDivElement>(null)
   const connectBtnRef = useRef<HTMLButtonElement>(null)
   const seenConnect = useRef(0)
+  const dndBtnRef = useRef<HTMLButtonElement>(null)
+  const [dndState, setDndState] = useState<QuickDndState>(initialQuickDndState)
+  // Bản sao đồng bộ để chặn double click trước khi React kịp render lại.
+  const dndStateRef = useRef(dndState)
+  const mountedRef = useRef(true)
+
+  function commitDnd(next: QuickDndState) {
+    dndStateRef.current = next
+    setDndState(next)
+  }
+
+  function dispatchDnd(action: QuickDndAction) {
+    commitDnd(reduceQuickDnd(dndStateRef.current, action))
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  // Trạng thái DND ban đầu + theo dõi thay đổi từ Settings (CustomEvent dùng chung với live sync).
+  useEffect(() => {
+    let active = true
+    void getJiraSyncConfig()
+      .then((raw) => {
+        if (!active) return
+        const parsed = parseSyncConfig(raw)
+        dispatchDnd(parsed ? { type: 'loaded', config: parsed } : { type: 'load_failed' })
+      })
+      .catch(() => {
+        // Không đọc được cấu hình (vd. storage guard): ẩn nút, không báo lỗi.
+        if (active) dispatchDnd({ type: 'load_failed' })
+      })
+    const onConfigEvent = (event: Event) => {
+      const parsed = parseSyncConfig((event as CustomEvent<unknown>).detail)
+      if (parsed && active) dispatchDnd({ type: 'external', config: parsed })
+    }
+    window.addEventListener(JIRA_SYNC_CONFIG_EVENT, onConfigEvent)
+    return () => {
+      active = false
+      window.removeEventListener(JIRA_SYNC_CONFIG_EVENT, onConfigEvent)
+    }
+  }, [])
+
+  // Lỗi lưu DND tự ẩn sau vài giây; khi sidebar thu gọn thì hiện lỗi bằng tooltip cạnh nút.
+  useEffect(() => {
+    if (!dndState.error) return
+    const button = dndBtnRef.current
+    if (collapsed && button) {
+      const rect = button.getBoundingClientRect()
+      setTooltip({
+        label: `Không lưu được Im lặng · ${dndState.error}`,
+        top: Math.round(rect.top + rect.height / 2),
+        left: Math.round(rect.right + 10),
+      })
+    }
+    const timer = window.setTimeout(() => {
+      dispatchDnd({ type: 'clear_error' })
+      if (collapsed) setTooltip(null)
+    }, QUICK_DND_ERROR_MS)
+    return () => window.clearTimeout(timer)
+  }, [dndState.error, collapsed])
+
+  function toggleDnd() {
+    const { state, request } = beginQuickDndToggle(dndStateRef.current)
+    if (!request) return
+    commitDnd(state)
+    putJiraSyncConfig(request.patch)
+      .then((saved) => {
+        // Phản hồi của request không còn chờ (đã xử lý) thì bỏ qua, không phát event.
+        if (!mountedRef.current || dndStateRef.current.pendingId !== request.id) return
+        dispatchDnd({ type: 'resolved', requestId: request.id, config: saved })
+        dispatchJiraSyncConfigSaved(saved)
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current) return
+        dispatchDnd({ type: 'rejected', requestId: request.id, message: errorText(error) })
+      })
+  }
 
   useEffect(() => {
     if (!connectSignal || connectSignal === seenConnect.current) return
@@ -501,40 +597,78 @@ export function Sidebar({
           </div>
         ) : null}
 
-        <button
-          type="button"
-          aria-label={`${displayName} · Mở trạng thái kết nối`}
-          onClick={() => setConnectOpen((open) => !open)}
-          onMouseEnter={(event) => showTip(`${displayName} · Jira · Confluence · Git`, event.currentTarget)}
-          onMouseLeave={hideTip}
-          className={`flex w-full items-center rounded-lg text-left transition-colors hover:bg-[#EAEAEA] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
-            collapsed ? 'justify-center p-1.5' : 'gap-2 px-2 py-1.5'
-          }`}
-        >
-          <span className="relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#E5E5E5] text-[11px] font-medium text-[#3F3F46]">
-            {initials(health?.jira.displayName || health?.jira.name)}
-            {hasDesktopUpdate ? (
-              <span
-                title="Có bản cập nhật mới"
-                className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[#1D8BF1] ring-2 ring-[#F5F5F5]"
-              />
-            ) : null}
-          </span>
-          {collapsed ? null : (
-            <>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-medium leading-tight text-[#111111]">{displayName}</span>
-                <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[#71717A]">
-                  <StatusDot ok={allServicesOk} />
-                  <span className="truncate">
-                    {allServicesOk === false ? `${readyServices}/3 · Jira · Conf · Git` : 'Jira · Confluence · Git'}
+        {dndState.error ? (
+          collapsed ? (
+            <span className="sr-only" role="alert">
+              Không lưu được Im lặng · {dndState.error}
+            </span>
+          ) : (
+            <p role="alert" title={dndState.error} className="truncate px-2 pb-1 text-[11px] text-[#B91C1C]">
+              Không lưu được Im lặng · {dndState.error}
+            </p>
+          )
+        ) : null}
+
+        <div className={collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center gap-1'}>
+          {isQuickDndVisible(dndState) ? (
+            <button
+              ref={dndBtnRef}
+              type="button"
+              aria-label={quickDndLabel(Boolean(dndState.dnd))}
+              aria-pressed={Boolean(dndState.dnd)}
+              aria-busy={dndState.pendingId !== null}
+              title={collapsed ? undefined : quickDndLabel(Boolean(dndState.dnd))}
+              onClick={toggleDnd}
+              onMouseEnter={(event) => showTip(quickDndLabel(Boolean(dndState.dnd)), event.currentTarget)}
+              onMouseLeave={hideTip}
+              onFocus={(event) => showTip(quickDndLabel(Boolean(dndState.dnd)), event.currentTarget)}
+              onBlur={hideTip}
+              className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
+                collapsed ? 'order-first' : 'order-last'
+              } ${
+                dndState.dnd
+                  ? 'bg-[#EAEAEA] text-[#111111] hover:bg-[#E0E0E0]'
+                  : 'text-[#71717A] hover:bg-[#EAEAEA] hover:text-[#111111]'
+              }`}
+            >
+              {dndState.dnd ? <BellOff size={15} strokeWidth={1.5} /> : <Bell size={15} strokeWidth={1.5} />}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-label={`${displayName} · Mở trạng thái kết nối`}
+            onClick={() => setConnectOpen((open) => !open)}
+            onMouseEnter={(event) => showTip(`${displayName} · Jira · Confluence · Git`, event.currentTarget)}
+            onMouseLeave={hideTip}
+            className={`flex w-full min-w-0 items-center rounded-lg text-left transition-colors hover:bg-[#EAEAEA] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
+              collapsed ? 'justify-center p-1.5' : 'flex-1 gap-2 px-2 py-1.5'
+            }`}
+          >
+            <span className="relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#E5E5E5] text-[11px] font-medium text-[#3F3F46]">
+              {initials(health?.jira.displayName || health?.jira.name)}
+              {hasDesktopUpdate ? (
+                <span
+                  title="Có bản cập nhật mới"
+                  className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[#1D8BF1] ring-2 ring-[#F5F5F5]"
+                />
+              ) : null}
+            </span>
+            {collapsed ? null : (
+              <>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium leading-tight text-[#111111]">{displayName}</span>
+                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[#71717A]">
+                    <StatusDot ok={allServicesOk} />
+                    <span className="truncate">
+                      {allServicesOk === false ? `${readyServices}/3 · Jira · Conf · Git` : 'Jira · Confluence · Git'}
+                    </span>
                   </span>
                 </span>
-              </span>
-              <ChevronsUpDown size={14} strokeWidth={1.5} className="shrink-0 text-[#9CA3AF]" />
-            </>
-          )}
-        </button>
+                <ChevronsUpDown size={14} strokeWidth={1.5} className="shrink-0 text-[#9CA3AF]" />
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {collapsed && tooltip

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SuggestedRepo } from '../types'
-import { baseBranchOptions, isValidBaseRef, mergeRepoForms, toRepoForm, type RepoForm } from './repo-form'
+import {
+  baseBranchOptions,
+  isValidBaseRef,
+  isValidTaskBranchName,
+  latchExpandedRepos,
+  mergeRepoForms,
+  repoRowStatus,
+  toRepoForm,
+  type RepoForm,
+} from './repo-form'
 
 function suggested(id: string, overrides: Partial<SuggestedRepo> = {}): SuggestedRepo {
   return {
@@ -103,5 +112,51 @@ describe('mergeRepoForms', () => {
     const next = mergeRepoForms(current, [suggested('b'), suggested('a')], 'feature', null)
 
     assert.deepEqual(next.map((repo) => repo.id), ['b', 'a'])
+  })
+})
+
+describe('repoRowStatus', () => {
+  const base = toRepoForm(suggested('api', { selected: true, baseBranch: 'origin/develop' }), 'feature', null)
+
+  it('summarises a clean selected repo without forcing it open', () => {
+    const status = repoRowStatus(base, false)
+    assert.equal(status.baseLabel, 'origin/develop')
+    assert.equal(status.baseChanged, false)
+    assert.equal(status.invalidBranch, false)
+    assert.equal(status.invalidBase, false)
+    assert.equal(status.forceExpand, false)
+  })
+
+  it('marks a changed base branch', () => {
+    assert.equal(repoRowStatus({ ...base, baseBranch: 'origin/staging' }, false).baseChanged, true)
+    assert.equal(repoRowStatus({ ...base, baseBranch: '' }, false).baseChanged, false)
+    assert.equal(repoRowStatus({ ...base, baseBranch: '' }, false).baseLabel, 'origin/develop')
+  })
+
+  it('forces a row open for validation errors on selected repos only', () => {
+    assert.equal(repoRowStatus({ ...base, branchName: 'wip' }, false).forceExpand, true)
+    assert.equal(repoRowStatus({ ...base, baseBranch: '--orphan' }, false).invalidBase, true)
+    assert.equal(repoRowStatus({ ...base, baseBranch: '--orphan' }, false).forceExpand, true)
+    assert.equal(repoRowStatus({ ...base, selected: false, branchName: 'wip' }, false).forceExpand, false)
+  })
+
+  it('keeps a dirty selected repo open until the user confirms', () => {
+    assert.equal(repoRowStatus(base, true).forceExpand, true)
+    assert.equal(repoRowStatus({ ...base, allowDirty: true }, true).forceExpand, false)
+    assert.equal(repoRowStatus({ ...base, selected: false }, true).forceExpand, false)
+    assert.equal(repoRowStatus({ ...base, selected: false }, true).dirty, true)
+  })
+
+  it('validates task branch names', () => {
+    assert.equal(isValidTaskBranchName(' feature/ACME-1042-add-login '), true)
+    assert.equal(isValidTaskBranchName('feature/acme-1042-add-login'), false)
+  })
+})
+
+describe('latchExpandedRepos', () => {
+  it('opens forced rows and returns the same object when nothing changes', () => {
+    const current = { api: true }
+    assert.equal(latchExpandedRepos(current, ['api']), current)
+    assert.deepEqual(latchExpandedRepos(current, ['web']), { api: true, web: true })
   })
 })

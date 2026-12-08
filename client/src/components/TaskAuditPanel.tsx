@@ -232,6 +232,12 @@ export function TaskAuditPanel({
                     {detail.issueType}
                   </StatusBadge>
                 ) : null}
+                <span
+                  className="meta"
+                  title="Đối chiếu với nhánh gốc chung, không phải nhánh gốc riêng của từng repo"
+                >
+                  So sánh với <code className="text-[#111111]">{detail.targetBranch}</code>
+                </span>
                 <span className="meta tabular-nums">
                   Quét lúc {formatCheckedTime(detail.checkedAt)}
                   {detail.fetched ? ' (đã fetch origin)' : ' (local)'}
@@ -248,7 +254,7 @@ export function TaskAuditPanel({
                 disabled={verifying}
                 onClick={() => void handleVerifyStaging()}
                 className="btn"
-                title="Chạy git fetch origin --prune và đối chiếu lại với nhánh gốc chung"
+                title={`Chạy git fetch origin --prune và so sánh lại với ${detail.targetBranch} (nhánh gốc chung)`}
               >
                 {verifying ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -317,7 +323,7 @@ export function TaskAuditPanel({
                 <FileCode2 size={17} strokeWidth={1.5} className="text-[#52525B]" />
                 Commits & File đã chạm
               </h2>
-              <span className="meta tabular-nums">{detail.targetBranch}</span>
+              <span className="meta tabular-nums">So sánh với {detail.targetBranch}</span>
             </div>
 
             {activeRepos.length === 0 ? (

@@ -14,7 +14,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsx --test src/utils/safe-url.test.ts src/utils/repo-form.test.ts src/notes.test.ts src/live-sync.test.ts src/jira-sync-settings.test.ts"
+    "test": "tsx --test src/utils/safe-url.test.ts src/utils/repo-form.test.ts src/notes.test.ts src/live-sync.test.ts src/jira-sync-settings.test.ts src/utils/taskpack-draft.test.ts src/banner-budget.test.ts src/quick-dnd.test.ts"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

@@ -98,3 +98,50 @@ export function baseBranchOptions(repo: Pick<RepoForm, 'defaultBaseBranch' | 're
   }
   return list
 }
+
+const TASK_BRANCH_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
+
+/** Tên nhánh task đúng dạng feature|bugfix|hotfix/KEY-123-slug. */
+export function isValidTaskBranchName(value: string): boolean {
+  return TASK_BRANCH_RE.test(value.trim())
+}
+
+export type RepoRowStatus = {
+  /** Nhánh gốc hiển thị trên dòng thu gọn (ô trống thì server dùng nhánh mặc định). */
+  baseLabel: string
+  /** User đã tự đổi nhánh gốc khác nhánh mặc định của repo. */
+  baseChanged: boolean
+  invalidBranch: boolean
+  invalidBase: boolean
+  dirty: boolean
+  /** Bắt buộc mở rộng: lỗi nhập liệu, hoặc working tree bẩn trên repo đang chọn mà chưa xác nhận (đang chặn checkout). */
+  forceExpand: boolean
+}
+
+/** Trạng thái tóm tắt cho một dòng repo trong mục "Cấu hình Task Pack & Git". Lỗi chỉ tính khi repo được chọn. */
+export function repoRowStatus(
+  repo: Pick<RepoForm, 'selected' | 'branchName' | 'baseBranch' | 'defaultBaseBranch' | 'allowDirty'>,
+  dirty: boolean,
+): RepoRowStatus {
+  const base = repo.baseBranch.trim()
+  const defaultBase = repo.defaultBaseBranch.trim()
+  const invalidBranch = repo.selected && !isValidTaskBranchName(repo.branchName)
+  const invalidBase = repo.selected && base !== '' && !isValidBaseRef(base)
+  return {
+    baseLabel: base || defaultBase || 'nhánh gốc chung',
+    baseChanged: base !== '' && base !== defaultBase,
+    invalidBranch,
+    invalidBase,
+    dirty,
+    forceExpand: invalidBranch || invalidBase || (repo.selected && dirty && !repo.allowDirty),
+  }
+}
+
+/** Mở (và giữ mở) các dòng repo bị buộc mở rộng, để dòng không tự thu lại khi user vừa sửa xong lỗi. Không đổi thì trả về object cũ. */
+export function latchExpandedRepos(current: Record<string, boolean>, forcedIds: string[]): Record<string, boolean> {
+  const missing = forcedIds.filter((id) => !current[id])
+  if (missing.length === 0) return current
+  const next = { ...current }
+  for (const id of missing) next[id] = true
+  return next
+}
