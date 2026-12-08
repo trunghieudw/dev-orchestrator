@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { RefreshCw, X } from 'lucide-react'
 
 type Props = {
@@ -5,10 +6,12 @@ type Props = {
   reloading: boolean
   onReload: () => void
   onDismiss: () => void
+  /** Phần tử phụ cuối hàng, ví dụ chip "+N nhắc nhở" của ngân sách banner. */
+  trailing?: ReactNode
 }
 
 /** Banner mảnh ở đầu pane chi tiết khi task đang mở vừa đổi trên Jira. Không tự tải lại để giữ draft. */
-export function LiveSyncBanner({ text, reloading, onReload, onDismiss }: Props) {
+export function LiveSyncBanner({ text, reloading, onReload, onDismiss, trailing }: Props) {
   return (
     <div
       role="status"
@@ -24,6 +27,7 @@ export function LiveSyncBanner({ text, reloading, onReload, onDismiss }: Props) 
       <button type="button" className="btn btn-xs btn-ghost" onClick={onDismiss} aria-label="Ẩn thông báo cập nhật" title="Ẩn">
         <X size={12} strokeWidth={1.5} />
       </button>
+      {trailing}
     </div>
   )
 }

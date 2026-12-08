@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Calendar, Clock, GitBranch, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
 import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
 import type { DailyConfig } from '../types'
@@ -23,6 +23,40 @@ type SettingRowItem = {
 }
 
 const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
+
+type SettingsTab = 'logwork' | 'sync'
+
+const SETTINGS_TAB_KEY = 'orchestrator-settings-tab'
+
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: string }> = [
+  {
+    id: 'logwork',
+    label: 'Logwork tự động',
+    subtitle: 'Thiết lập mục tiêu ngày, lịch chạy tự động, quy tắc estimate và danh sách ngoại lệ.',
+  },
+  {
+    id: 'sync',
+    label: 'Đồng bộ & Thông báo',
+    subtitle: 'Theo dõi thay đổi trên Jira, chu kỳ đồng bộ và thông báo Windows.',
+  },
+]
+
+// Nhớ tab cuối theo từng người xem; storage có thể bị chặn nên luôn try/catch.
+function readStoredTab(): SettingsTab {
+  try {
+    return localStorage.getItem(SETTINGS_TAB_KEY) === 'sync' ? 'sync' : 'logwork'
+  } catch {
+    return 'logwork'
+  }
+}
+
+function storeTab(tab: SettingsTab) {
+  try {
+    localStorage.setItem(SETTINGS_TAB_KEY, tab)
+  } catch {
+    // Không lưu được thì thôi, lần sau mở lại tab mặc định.
+  }
+}
 
 function formatWorkDays(days: number[]): string {
   if (days.length === 0) return 'Chưa chọn ngày làm việc'
@@ -58,6 +92,12 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
   const [config, setConfig] = useState<DailyConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [tab, setTab] = useState<SettingsTab>(readStoredTab)
+
+  function selectTab(next: SettingsTab) {
+    setTab(next)
+    storeTab(next)
+  }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -90,122 +130,78 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
     }
   }
 
-  // Mục đồng bộ Jira tự tải dữ liệu riêng, luôn hiển thị kể cả khi cấu hình Daily lỗi.
-  const jiraSyncSection = <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
+  function renderLogworkPanel(config: DailyConfig) {
+    const blocksSummary = config.workBlocks.map((block) => `${block.start}–${block.end}`).join(', ')
+    const safetyOnCount = [config.requireActivityForAutoSubmit, config.respectRemainingEstimate].filter(Boolean).length
+    const autoModeLabel = config.autoMode === 'auto_submit' ? 'Tự ghi Jira' : 'Chỉ nhắc'
 
-  if (loading && !config) {
+    const scheduleRows: SettingRowItem[] = [
+      {
+        id: 'target',
+        icon: Clock,
+        title: 'Mục tiêu logwork mỗi ngày',
+        subtitle: 'Dùng để chia giờ tự động, cảnh báo thiếu giờ và tính chuỗi Streak',
+        summary: `${config.dailyTargetHours}h / ngày`,
+        ctaLabel: 'Chỉnh sửa',
+        onClick: onOpenEditor,
+      },
+      {
+        id: 'blocks',
+        icon: SlidersHorizontal,
+        title: 'Khung giờ làm việc',
+        subtitle: blocksSummary || 'Chưa thiết lập khung giờ',
+        summary: `${config.workBlocks.length} khung`,
+        ctaLabel: 'Quản lý',
+        onClick: onOpenEditor,
+      },
+      {
+        id: 'workdays',
+        icon: Calendar,
+        title: 'Ngày làm việc trong tuần',
+        subtitle: formatWorkDays(config.workDays),
+        summary: `${config.workDays.length} of 7 bật`,
+        ctaLabel: 'Chỉnh sửa',
+        onClick: onOpenEditor,
+      },
+    ]
+
+    const automationRows: SettingRowItem[] = [
+      {
+        id: 'auto-enabled',
+        icon: Zap,
+        title: 'Lịch chạy tự động',
+        subtitle: `Kích hoạt lúc ${config.triggerTime} · Chế độ: ${autoModeLabel}`,
+        summary: config.autoEnabled ? 'Đang bật' : 'Đang tắt',
+        ctaLabel: config.autoEnabled ? 'Tắt' : 'Bật',
+        disabled: saving,
+        onClick: () =>
+          void savePartial(
+            { autoEnabled: !config.autoEnabled },
+            !config.autoEnabled ? 'Đã bật lịch tự động' : 'Đã tắt lịch tự động',
+          ),
+      },
+      {
+        id: 'safety',
+        icon: ShieldCheck,
+        title: 'Quy tắc an toàn & chế độ Auto',
+        subtitle: 'Yêu cầu có hoạt động trước khi tự ghi · Giữ không vượt remaining estimate',
+        summary: `${safetyOnCount} of 2 bật`,
+        ctaLabel: 'Chỉnh sửa',
+        onClick: onOpenEditor,
+      },
+      {
+        id: 'estimate-mode',
+        icon: ListChecks,
+        title: 'Cách trừ estimate & Task dự phòng',
+        subtitle: config.fallbackTaskKey ? `Task dự phòng khi vượt estimate: ${config.fallbackTaskKey}` : 'Chưa đặt task dự phòng',
+        summary: config.defaultAdjustEstimate,
+        ctaLabel: 'Chỉnh sửa',
+        onClick: onOpenEditor,
+      },
+    ]
+
     return (
-      <div className="h-full overflow-y-auto">
-        <div className="mx-auto max-w-[820px] px-8 py-8">
-          <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
-          <p className="mt-4 text-[13px] text-[#71717A]">Đang tải cấu hình...</p>
-          <div className="mt-6">{jiraSyncSection}</div>
-        </div>
-      </div>
-    )
-  }
-
-  if (!config) {
-    return (
-      <div className="h-full overflow-y-auto">
-        <div className="mx-auto max-w-[820px] px-8 py-8">
-          <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
-          <div className="mt-6 rounded-[14px] border border-dashed border-[#D4D4D8] px-5 py-6 text-center">
-            <p className="text-[13px] text-[#71717A]">Không đọc được cấu hình Daily Logwork.</p>
-            <button type="button" onClick={() => void load()} className="btn btn-soft mt-3">
-              Thử lại
-            </button>
-          </div>
-          <div className="mt-6">{jiraSyncSection}</div>
-        </div>
-      </div>
-    )
-  }
-
-  const blocksSummary = config.workBlocks.map((block) => `${block.start}–${block.end}`).join(', ')
-  const safetyOnCount = [config.requireActivityForAutoSubmit, config.respectRemainingEstimate].filter(Boolean).length
-  const autoModeLabel = config.autoMode === 'auto_submit' ? 'Tự ghi Jira' : 'Chỉ nhắc'
-
-  const scheduleRows: SettingRowItem[] = [
-    {
-      id: 'target',
-      icon: Clock,
-      title: 'Mục tiêu logwork mỗi ngày',
-      subtitle: 'Dùng để chia giờ tự động, cảnh báo thiếu giờ và tính chuỗi Streak',
-      summary: `${config.dailyTargetHours}h / ngày`,
-      ctaLabel: 'Chỉnh sửa',
-      onClick: onOpenEditor,
-    },
-    {
-      id: 'blocks',
-      icon: SlidersHorizontal,
-      title: 'Khung giờ làm việc',
-      subtitle: blocksSummary || 'Chưa thiết lập khung giờ',
-      summary: `${config.workBlocks.length} khung`,
-      ctaLabel: 'Quản lý',
-      onClick: onOpenEditor,
-    },
-    {
-      id: 'workdays',
-      icon: Calendar,
-      title: 'Ngày làm việc trong tuần',
-      subtitle: formatWorkDays(config.workDays),
-      summary: `${config.workDays.length} of 7 bật`,
-      ctaLabel: 'Chỉnh sửa',
-      onClick: onOpenEditor,
-    },
-  ]
-
-  const automationRows: SettingRowItem[] = [
-    {
-      id: 'auto-enabled',
-      icon: Zap,
-      title: 'Lịch chạy tự động',
-      subtitle: `Kích hoạt lúc ${config.triggerTime} · Chế độ: ${autoModeLabel}`,
-      summary: config.autoEnabled ? 'Đang bật' : 'Đang tắt',
-      ctaLabel: config.autoEnabled ? 'Tắt' : 'Bật',
-      disabled: saving,
-      onClick: () =>
-        void savePartial(
-          { autoEnabled: !config.autoEnabled },
-          !config.autoEnabled ? 'Đã bật lịch tự động' : 'Đã tắt lịch tự động',
-        ),
-    },
-    {
-      id: 'safety',
-      icon: ShieldCheck,
-      title: 'Quy tắc an toàn & chế độ Auto',
-      subtitle: 'Yêu cầu có hoạt động trước khi tự ghi · Giữ không vượt remaining estimate',
-      summary: `${safetyOnCount} of 2 bật`,
-      ctaLabel: 'Chỉnh sửa',
-      onClick: onOpenEditor,
-    },
-    {
-      id: 'estimate-mode',
-      icon: ListChecks,
-      title: 'Cách trừ estimate & Task dự phòng',
-      subtitle: config.fallbackTaskKey ? `Task dự phòng khi vượt estimate: ${config.fallbackTaskKey}` : 'Chưa đặt task dự phòng',
-      summary: config.defaultAdjustEstimate,
-      ctaLabel: 'Chỉnh sửa',
-      onClick: onOpenEditor,
-    },
-  ]
-
-  return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[820px] space-y-6 px-8 py-8">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
-            <p className="mt-1 text-[13px] text-[#71717A]">
-              Thiết lập mục tiêu ngày, lịch chạy tự động, quy tắc estimate và danh sách ngoại lệ.
-            </p>
-          </div>
-          <button type="button" onClick={onOpenEditor} className="btn btn-primary">
-            Mở trình chỉnh đầy đủ
-          </button>
-        </div>
-
+      <div className="space-y-6">
         <section>
           <h2 className="mb-2.5 text-[13px] font-medium text-[#52525B]">Mục tiêu & Khung giờ</h2>
           <SettingRowList rows={scheduleRows} />
@@ -330,8 +326,66 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
             )}
           </div>
         </section>
+      </div>
+    )
+  }
 
-        {jiraSyncSection}
+  let logworkPanel: ReactNode
+  if (loading && !config) {
+    logworkPanel = <p className="text-[13px] text-[#71717A]">Đang tải cấu hình...</p>
+  } else if (!config) {
+    logworkPanel = (
+      <div className="rounded-[14px] border border-dashed border-[#D4D4D8] px-5 py-6 text-center">
+        <p className="text-[13px] text-[#71717A]">Không đọc được cấu hình Daily Logwork.</p>
+        <button type="button" onClick={() => void load()} className="btn btn-soft mt-3">
+          Thử lại
+        </button>
+      </div>
+    )
+  } else {
+    logworkPanel = renderLogworkPanel(config)
+  }
+
+  const activeTab = SETTINGS_TABS.find((item) => item.id === tab) ?? SETTINGS_TABS[0]!
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[820px] space-y-6 px-8 py-8">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
+              <p className="mt-1 text-[13px] text-[#71717A]">{activeTab.subtitle}</p>
+            </div>
+            {tab === 'logwork' && config ? (
+              <button type="button" onClick={onOpenEditor} className="btn btn-primary">
+                Mở trình chỉnh đầy đủ
+              </button>
+            ) : null}
+          </div>
+          <div className="seg" role="group" aria-label="Nhóm cấu hình">
+            {SETTINGS_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={tab === item.id}
+                aria-controls={`settings-panel-${item.id}`}
+                onClick={() => selectTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Giữ cả hai panel luôn mounted để không mất chỉnh sửa khi đổi tab. */}
+        <div id="settings-panel-logwork" hidden={tab !== 'logwork'}>
+          {logworkPanel}
+        </div>
+        {/* Mục đồng bộ Jira tự tải dữ liệu riêng, luôn dùng được kể cả khi cấu hình Daily lỗi. */}
+        <div id="settings-panel-sync" hidden={tab !== 'sync'}>
+          <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
+        </div>
       </div>
     </div>
   )

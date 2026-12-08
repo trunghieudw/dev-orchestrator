@@ -25,22 +25,30 @@ import {
   baseBranchOptions,
   branchTypeOf,
   isValidBaseRef,
+  latchExpandedRepos,
   mergeRepoForms,
-  toRepoForm,
+  repoRowStatus,
   withBranchType,
   type RepoForm,
 } from '../utils/repo-form'
+import {
+  clearDraft,
+  isPristineDraft,
+  loadDraft,
+  mergeDraftOntoContext,
+  nextPasteSeq,
+  pristineDraft,
+  saveDraft,
+  type TaskPackDoc,
+  type TaskPackDraft,
+  type TaskPackPastedImage,
+} from '../utils/taskpack-draft'
+import { ConfirmModal } from './ConfirmModal'
 import { StatusBadge } from './StatusBadge'
 
-type Doc = { url: string; title: string; markdown: string; selected: boolean; error: string | null }
+type Doc = TaskPackDoc
 
-type PastedImageItem = {
-  localId: string
-  filename: string
-  caption: string
-  dataUrl: string
-  sizeBytes: number
-}
+type PastedImageItem = TaskPackPastedImage
 
 type SelectableJiraAttachment = TaskAttachment & {
   selected: boolean
@@ -67,8 +75,6 @@ type Props = {
   onGitResult: (payload: { specPath: string | null; kickoffPath: string | null; kickoff: string; results: BranchResult[] }) => void
   onCopy: (text: string, successMessage?: string) => void
 }
-
-const BRANCH_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return ''
@@ -99,18 +105,18 @@ function readFileAsDataUrl(file: File): Promise<string> {
   })
 }
 
-function buildInitialAttachments(context: TaskContext): SelectableJiraAttachment[] {
+function buildInitialAttachments(context: TaskContext, selection?: Record<string, boolean>): SelectableJiraAttachment[] {
   const seen = new Set<string>()
   const list: SelectableJiraAttachment[] = []
   for (const att of context.issue.attachments ?? []) {
     if (seen.has(att.id)) continue
     seen.add(att.id)
-    list.push({ ...att, selected: true, fromParent: false })
+    list.push({ ...att, selected: selection?.[att.id] ?? true, fromParent: false })
   }
   for (const att of context.parent?.attachments ?? []) {
     if (seen.has(att.id)) continue
     seen.add(att.id)
-    list.push({ ...att, selected: true, fromParent: true })
+    list.push({ ...att, selected: selection?.[att.id] ?? true, fromParent: true })
   }
   return list
 }
@@ -217,47 +223,52 @@ export function TaskPackBuilder({
   onGitResult,
   onCopy,
 }: Props) {
-  const [descriptionDraft, setDescriptionDraft] = useState(context.issue.descriptionMarkdown || '')
+  const issueKey = context.issue.key
+  // Khôi phục bản nháp của task này (nếu có) khi đổi task làm component mount lại.
+  const [initial] = useState(() => {
+    const saved = loadDraft(context.issue.key)
+    return saved
+      ? { restored: true, draft: mergeDraftOntoContext(saved, context, suggestedBranchType) }
+      : { restored: false, draft: pristineDraft(context, suggestedBranchType) }
+  })
+  const [draftRestored, setDraftRestored] = useState(initial.restored)
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
+  const [descriptionDraft, setDescriptionDraft] = useState(initial.draft.descriptionDraft)
+  const [descriptionBase, setDescriptionBase] = useState(initial.draft.descriptionBase)
   const [descMode, setDescMode] = useState<'view' | 'edit'>('view')
   const [descCollapsed, setDescCollapsed] = useState(false)
   const [parentDescOpen, setParentDescOpen] = useState(false)
 
   const [jiraAttachments, setJiraAttachments] = useState<SelectableJiraAttachment[]>(() =>
-    buildInitialAttachments(context),
+    buildInitialAttachments(context, initial.draft.jiraAttachmentSelection),
   )
-  const [pastedImages, setPastedImages] = useState<PastedImageItem[]>([])
+  const [pastedImages, setPastedImages] = useState<PastedImageItem[]>(initial.draft.pastedImages)
   const [dragActive, setDragActive] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [lightboxActualSize, setLightboxActualSize] = useState(false)
   const [adHocLightbox, setAdHocLightbox] = useState<LightboxItem | null>(null)
 
-  const [docs, setDocs] = useState<Doc[]>(() =>
-    context.confluencePages.map((page) => ({
-      url: page.url,
-      title: page.title || page.url,
-      markdown: page.markdown || '',
-      selected: !page.error && Boolean(page.markdown),
-      error: page.error,
-    })),
-  )
-  const [figmaUrls, setFigmaUrls] = useState<string[]>(context.figmaUrls)
+  const [docs, setDocs] = useState<Doc[]>(initial.draft.docs)
+  const [figmaUrls, setFigmaUrls] = useState<string[]>(initial.draft.figmaUrls)
   const [figmaDraft, setFigmaDraft] = useState('')
   const [confluenceDraft, setConfluenceDraft] = useState('')
-  const [notes, setNotes] = useState('')
-  const [folderKey, setFolderKey] = useState(context.folderKey)
-  const [repos, setRepos] = useState<RepoForm[]>(() =>
-    context.suggestedRepos.map((repo) => toRepoForm(repo, context.branchType, suggestedBranchType)),
-  )
+  const [notes, setNotes] = useState(initial.draft.notes)
+  const [folderKey, setFolderKey] = useState(initial.draft.folderKey)
+  const [repos, setRepos] = useState<RepoForm[]>(initial.draft.repos)
+  // Dòng repo đang mở rộng (mặc định thu gọn còn 1 dòng).
+  const [expandedRepos, setExpandedRepos] = useState<Record<string, boolean>>({})
   const [tab, setTab] = useState<'spec' | 'kickoff'>('spec')
-  const [specDraft, setSpecDraft] = useState('')
+  const [specDraft, setSpecDraft] = useState(initial.draft.specDraft ?? '')
+  // Bản sao dạng state của specTouched để bản nháp biết khi nào spec là do user tự sửa.
+  const [specEdited, setSpecEdited] = useState(initial.draft.specDraft !== null)
   const [kickoffDraft, setKickoffDraft] = useState('')
   const [previewing, setPreviewing] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [previewNonce, setPreviewNonce] = useState(0)
   const [busy, setBusy] = useState<'pack' | 'both' | 'page' | null>(null)
 
-  const specTouched = useRef(false)
-  const pasteSeqRef = useRef(0)
+  const specTouched = useRef(initial.draft.specDraft !== null)
+  const pasteSeqRef = useRef(nextPasteSeq(initial.draft.pastedImages))
   const fileInputRef = useRef<HTMLInputElement>(null)
   const exportPackRef = useRef<(withGit: boolean) => void>(() => {})
 
@@ -586,6 +597,82 @@ export function TaskPackBuilder({
     void exportPack(withGit)
   }
 
+  const pristine = useMemo(() => pristineDraft(context, suggestedBranchType), [context, suggestedBranchType])
+  const currentDraft = useMemo<TaskPackDraft>(
+    () => ({
+      descriptionDraft,
+      descriptionBase,
+      specDraft: specEdited ? specDraft : null,
+      notes,
+      folderKey,
+      figmaUrls,
+      docs,
+      jiraAttachmentSelection: Object.fromEntries(jiraAttachments.map((att) => [att.id, att.selected])),
+      pastedImages,
+      repos,
+    }),
+    [descriptionBase, descriptionDraft, docs, figmaUrls, folderKey, jiraAttachments, notes, pastedImages, repos, specDraft, specEdited],
+  )
+  const hasEdits = !isPristineDraft(currentDraft, pristine)
+
+  // Lưu bản nháp theo issueKey: debounce khi gõ, và lưu ngay khi unmount (đổi task từ Inbox
+  // hoặc bấm thông báo Windows đều làm component mount lại) để không mất lần sửa cuối.
+  const latestDraftRef = useRef({ issueKey, draft: currentDraft, pristine })
+  useEffect(() => {
+    latestDraftRef.current = { issueKey, draft: currentDraft, pristine }
+    const handle = window.setTimeout(() => saveDraft(issueKey, currentDraft, pristine), 400)
+    return () => window.clearTimeout(handle)
+  }, [issueKey, currentDraft, pristine])
+  useEffect(
+    () => () => {
+      const latest = latestDraftRef.current
+      saveDraft(latest.issueKey, latest.draft, latest.pristine)
+    },
+    [],
+  )
+
+  function resetToServer() {
+    const fresh = pristineDraft(context, suggestedBranchType)
+    clearDraft(issueKey)
+    setDescriptionDraft(fresh.descriptionDraft)
+    setDescriptionBase(fresh.descriptionBase)
+    setNotes(fresh.notes)
+    setFolderKey(fresh.folderKey)
+    setFigmaUrls(fresh.figmaUrls)
+    setFigmaDraft('')
+    setConfluenceDraft('')
+    setDocs(fresh.docs)
+    setJiraAttachments(buildInitialAttachments(context))
+    setPastedImages([])
+    pasteSeqRef.current = 0
+    setRepos(fresh.repos)
+    setExpandedRepos({})
+    specTouched.current = false
+    setSpecEdited(false)
+    setPreviewNonce((value) => value + 1)
+    setDraftRestored(false)
+    setResetConfirmOpen(false)
+  }
+
+  function requestReset() {
+    if (hasEdits) setResetConfirmOpen(true)
+    else resetToServer()
+  }
+
+  const repoRows = repos.map((repo) => {
+    const live = healthRepos.find((item) => item.id === repo.id)
+    return { repo, live, status: repoRowStatus(repo, live?.dirty ?? false) }
+  })
+  // Dòng repo có lỗi, hoặc bẩn mà chưa xác nhận, thì tự mở và giữ mở cho đến khi user tự thu gọn.
+  const forcedRepoKey = repoRows
+    .filter((row) => row.status.forceExpand)
+    .map((row) => row.repo.id)
+    .join('\n')
+  useEffect(() => {
+    if (!forcedRepoKey) return
+    setExpandedRepos((current) => latchExpandedRepos(current, forcedRepoKey.split('\n')))
+  }, [forcedRepoKey])
+
   const descriptionModified = descriptionDraft !== (context.issue.descriptionMarkdown || '')
   const selectedJiraAttCount = jiraAttachments.filter((att) => att.selected).length
   const activeLightbox = adHocLightbox ?? (lightboxIndex != null ? galleryItems[lightboxIndex] ?? null : null)
@@ -600,7 +687,7 @@ export function TaskPackBuilder({
 
   return (
     <section className="pane">
-      <div className="pane-body space-y-4 p-4">
+      <div className="pane-body space-y-4 p-4 pb-6">
         {/* Issue Header */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -615,11 +702,29 @@ export function TaskPackBuilder({
               </div>
             ) : null}
           </div>
-          {safeIssueUrl ? (
-            <a href={safeIssueUrl} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
-              Mở Jira <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
-            </a>
-          ) : null}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {draftRestored ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="meta" title="Chỉnh sửa trước đó của task này được giữ trong phiên làm việc hiện tại">
+                  Đã khôi phục bản nháp
+                </span>
+                <button
+                  type="button"
+                  onClick={requestReset}
+                  className="btn btn-xs btn-ghost"
+                  title="Bỏ bản nháp, lấy lại dữ liệu gốc từ Jira và cấu hình repo"
+                >
+                  <RotateCcw size={12} strokeWidth={1.5} />
+                  <span>Đặt lại</span>
+                </button>
+              </span>
+            ) : null}
+            {safeIssueUrl ? (
+              <a href={safeIssueUrl} target="_blank" rel="noreferrer" className="link meta inline-flex items-center gap-1">
+                Mở Jira <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </a>
+            ) : null}
+          </div>
         </div>
 
         {context.warnings.length > 0 ? (
@@ -660,7 +765,10 @@ export function TaskPackBuilder({
                 {descriptionModified ? (
                   <button
                     type="button"
-                    onClick={() => setDescriptionDraft(context.issue.descriptionMarkdown || '')}
+                    onClick={() => {
+                      setDescriptionDraft(context.issue.descriptionMarkdown || '')
+                      setDescriptionBase(context.issue.descriptionMarkdown || '')
+                    }}
                     className="btn btn-xs btn-ghost"
                     title="Khôi phục nội dung gốc từ Jira"
                   >
@@ -999,129 +1107,177 @@ export function TaskPackBuilder({
             </div>
           </label>
           <p className="meta">Sub-task thuộc Epic thì folderKey là key Epic. Có thể sửa trước khi xuất.</p>
-          <ul className="space-y-3">
-            {repos.map((repo) => {
-              const live = healthRepos.find((item) => item.id === repo.id)
-              const dirty = live?.dirty ?? false
-              const valid = BRANCH_RE.test(repo.branchName.trim())
+          <ul className="space-y-2">
+            {repoRows.map(({ repo, live, status }) => {
+              const dirty = status.dirty
+              const expanded = Boolean(expandedRepos[repo.id]) || status.forceExpand
+              const detailId = `repo-detail-${repo.id}`
+              const summary = `${status.baseLabel} → ${repo.branchName.trim() || '—'}`
               return (
                 <li key={repo.id} className="inset p-2">
-                  <label className="flex items-center gap-2 text-sm font-medium">
-                    <input
-                      type="checkbox"
-                      checked={repo.selected}
-                      onChange={(event) =>
-                        setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, selected: event.target.checked } : item)))
-                      }
-                    />
-                    <GitFork size={16} strokeWidth={1.5} className="text-[#52525B]" />
-                    {repo.name}
-                  </label>
-                  <div className="meta mt-1 truncate font-mono" title={repo.path}>{repo.path}</div>
-                  <div className="meta mt-1">Nhánh hiện tại: {live?.branch || '—'}</div>
-                  {dirty ? (
-                    <label className="callout mt-2 items-start">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <label className="flex min-w-0 max-w-[35%] shrink-0 items-center gap-2 text-sm font-medium">
                       <input
                         type="checkbox"
-                        className="mt-0.5"
-                        checked={repo.allowDirty}
+                        checked={repo.selected}
                         onChange={(event) =>
-                          setRepos((current) =>
-                            current.map((item) => (item.id === repo.id ? { ...item, allowDirty: event.target.checked } : item)),
-                          )
+                          setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, selected: event.target.checked } : item)))
                         }
                       />
-                      <span>
-                        Working tree đang bẩn ({live?.dirtyFiles.length ?? 0} file). Xác nhận mới được checkout. Không stash, không discard.
-                      </span>
+                      <GitFork size={16} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
+                      <span className="min-w-0 truncate" title={repo.name}>{repo.name}</span>
                     </label>
-                  ) : null}
-                  <div className="mt-2 grid gap-2 md:grid-cols-[120px_1fr_140px]">
-                    <select
-                      value={repo.branchType}
-                      onChange={(event) => {
-                        const branchType = event.target.value as BranchType
-                        setRepos((current) =>
-                          current.map((item) =>
-                            item.id === repo.id
-                              ? { ...item, branchType, branchName: withBranchType(item.branchName, branchType) }
-                              : item,
-                          ),
-                        )
-                      }}
-                      className="field"
-                    >
-                      <option value="feature">feature</option>
-                      <option value="bugfix">bugfix</option>
-                      <option value="hotfix">hotfix</option>
-                    </select>
-                    <input
-                      value={repo.branchName}
-                      onChange={(event) =>
-                        setRepos((current) =>
-                          current.map((item) =>
-                            item.id === repo.id
-                              ? { ...item, branchName: event.target.value, branchType: branchTypeOf(event.target.value, item.branchType) }
-                              : item,
-                          ),
-                        )
-                      }
-                      className={`field font-mono text-xs ${repo.selected && !valid ? 'field-bad' : ''}`}
-                    />
-                    <input
-                      value={repo.commitPrefix}
-                      onChange={(event) =>
-                        setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, commitPrefix: event.target.value } : item)))
-                      }
-                      className="field font-mono text-xs"
-                      title="Commit prefix"
-                    />
-                  </div>
-                  {repo.selected && !valid ? (
-                    <p className="mt-1 text-[11px] text-bad">Đúng dạng feature|bugfix|hotfix/KEY-123-slug</p>
-                  ) : null}
-                  <div className="mt-2 grid items-center gap-2 md:grid-cols-[120px_1fr_auto]">
-                    <label htmlFor={`base-branch-${repo.id}`} className="meta">
-                      Tạo từ nhánh gốc
-                    </label>
-                    <input
-                      id={`base-branch-${repo.id}`}
-                      list={`base-branch-options-${repo.id}`}
-                      value={repo.baseBranch}
-                      onChange={(event) =>
-                        setRepos((current) =>
-                          current.map((item) => (item.id === repo.id ? { ...item, baseBranch: event.target.value } : item)),
-                        )
-                      }
-                      placeholder={repo.defaultBaseBranch || 'origin/develop'}
-                      spellCheck={false}
-                      autoComplete="off"
-                      className={`field font-mono text-xs ${
-                        repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? 'field-bad' : ''
-                      }`}
-                    />
-                    <datalist id={`base-branch-options-${repo.id}`}>
-                      {baseBranchOptions(repo).map((ref) => (
-                        <option key={ref} value={ref} />
-                      ))}
-                    </datalist>
-                    {repo.defaultBaseBranch && repo.baseBranch.trim() !== repo.defaultBaseBranch ? (
-                      <button
-                        type="button"
-                        className="btn btn-xs btn-ghost"
-                        title={`Dùng lại nhánh gốc của repo: ${repo.defaultBaseBranch}`}
-                        onClick={() =>
-                          setRepos((current) =>
-                            current.map((item) => (item.id === repo.id ? { ...item, baseBranch: item.defaultBaseBranch } : item)),
-                          )
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[#52525B]" title={summary}>
+                      {summary}
+                    </span>
+                    {status.baseChanged ? (
+                      <span
+                        className="meta shrink-0"
+                        title={
+                          repo.defaultBaseBranch
+                            ? `Đã đổi nhánh gốc, mặc định của repo: ${repo.defaultBaseBranch}`
+                            : 'Đã đổi nhánh gốc so với mặc định'
                         }
                       >
-                        Mặc định
-                      </button>
+                        đã đổi
+                      </span>
                     ) : null}
+                    {dirty ? (
+                      <StatusBadge tone="warning" title={`Working tree đang bẩn (${live?.dirtyFiles.length ?? 0} file)`}>
+                        Working tree bẩn
+                      </StatusBadge>
+                    ) : null}
+                    {status.invalidBranch ? <StatusBadge tone="danger">Tên nhánh sai</StatusBadge> : null}
+                    {status.invalidBase ? <StatusBadge tone="danger">Nhánh gốc sai</StatusBadge> : null}
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-sm shrink-0"
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? detailId : undefined}
+                      aria-label={expanded ? `Thu gọn cấu hình repo ${repo.name}` : `Sửa cấu hình repo ${repo.name}`}
+                      title={
+                        status.forceExpand
+                          ? 'Cần xử lý cảnh báo trước khi thu gọn'
+                          : expanded
+                            ? 'Thu gọn'
+                            : 'Sửa nhánh, commit prefix, nhánh gốc'
+                      }
+                      disabled={status.forceExpand}
+                      onClick={() => setExpandedRepos((current) => ({ ...current, [repo.id]: !expanded }))}
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`}
+                        strokeWidth={1.5}
+                      />
+                    </button>
                   </div>
-                  {repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? (
-                    <p className="mt-1 text-[11px] text-bad">Nhánh gốc không hợp lệ (vd: origin/develop, origin/staging)</p>
+                  {expanded ? (
+                    <div id={detailId}>
+                      <div className="meta mt-1 truncate font-mono" title={repo.path}>{repo.path}</div>
+                      <div className="meta mt-1">Nhánh hiện tại: {live?.branch || '—'}</div>
+                      {dirty ? (
+                        <label className="callout mt-2 items-start">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={repo.allowDirty}
+                            onChange={(event) =>
+                              setRepos((current) =>
+                                current.map((item) => (item.id === repo.id ? { ...item, allowDirty: event.target.checked } : item)),
+                              )
+                            }
+                          />
+                          <span>
+                            Working tree đang bẩn ({live?.dirtyFiles.length ?? 0} file). Xác nhận mới được checkout. Không stash, không discard.
+                          </span>
+                        </label>
+                      ) : null}
+                      <div className="mt-2 grid gap-2 md:grid-cols-[120px_1fr_140px]">
+                        <select
+                          value={repo.branchType}
+                          onChange={(event) => {
+                            const branchType = event.target.value as BranchType
+                            setRepos((current) =>
+                              current.map((item) =>
+                                item.id === repo.id
+                                  ? { ...item, branchType, branchName: withBranchType(item.branchName, branchType) }
+                                  : item,
+                              ),
+                            )
+                          }}
+                          className="field"
+                        >
+                          <option value="feature">feature</option>
+                          <option value="bugfix">bugfix</option>
+                          <option value="hotfix">hotfix</option>
+                        </select>
+                        <input
+                          value={repo.branchName}
+                          onChange={(event) =>
+                            setRepos((current) =>
+                              current.map((item) =>
+                                item.id === repo.id
+                                  ? { ...item, branchName: event.target.value, branchType: branchTypeOf(event.target.value, item.branchType) }
+                                  : item,
+                              ),
+                            )
+                          }
+                          className={`field font-mono text-xs ${status.invalidBranch ? 'field-bad' : ''}`}
+                        />
+                        <input
+                          value={repo.commitPrefix}
+                          onChange={(event) =>
+                            setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, commitPrefix: event.target.value } : item)))
+                          }
+                          className="field font-mono text-xs"
+                          title="Commit prefix"
+                        />
+                      </div>
+                      {status.invalidBranch ? (
+                        <p className="mt-1 text-[11px] text-bad">Đúng dạng feature|bugfix|hotfix/KEY-123-slug</p>
+                      ) : null}
+                      <div className="mt-2 grid items-center gap-2 md:grid-cols-[120px_1fr_auto]">
+                        <label htmlFor={`base-branch-${repo.id}`} className="meta">
+                          Tạo từ nhánh gốc
+                        </label>
+                        <input
+                          id={`base-branch-${repo.id}`}
+                          list={`base-branch-options-${repo.id}`}
+                          value={repo.baseBranch}
+                          onChange={(event) =>
+                            setRepos((current) =>
+                              current.map((item) => (item.id === repo.id ? { ...item, baseBranch: event.target.value } : item)),
+                            )
+                          }
+                          placeholder={repo.defaultBaseBranch || 'origin/develop'}
+                          spellCheck={false}
+                          autoComplete="off"
+                          className={`field font-mono text-xs ${status.invalidBase ? 'field-bad' : ''}`}
+                        />
+                        <datalist id={`base-branch-options-${repo.id}`}>
+                          {baseBranchOptions(repo).map((ref) => (
+                            <option key={ref} value={ref} />
+                          ))}
+                        </datalist>
+                        {repo.defaultBaseBranch && repo.baseBranch.trim() !== repo.defaultBaseBranch ? (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-ghost"
+                            title={`Dùng lại nhánh gốc của repo: ${repo.defaultBaseBranch}`}
+                            onClick={() =>
+                              setRepos((current) =>
+                                current.map((item) => (item.id === repo.id ? { ...item, baseBranch: item.defaultBaseBranch } : item)),
+                              )
+                            }
+                          >
+                            Mặc định
+                          </button>
+                        ) : null}
+                      </div>
+                      {status.invalidBase ? (
+                        <p className="mt-1 text-[11px] text-bad">Nhánh gốc không hợp lệ (vd: origin/develop, origin/staging)</p>
+                      ) : null}
+                    </div>
                   ) : null}
                 </li>
               )
@@ -1151,6 +1307,7 @@ export function TaskPackBuilder({
               className="btn btn-ghost ml-auto"
               onClick={() => {
                 specTouched.current = false
+                setSpecEdited(false)
                 setPreviewNonce((value) => value + 1)
               }}
             >
@@ -1162,6 +1319,7 @@ export function TaskPackBuilder({
               value={specDraft}
               onChange={(event) => {
                 specTouched.current = true
+                setSpecEdited(true)
                 setSpecDraft(event.target.value)
               }}
               spellCheck={false}
@@ -1173,7 +1331,8 @@ export function TaskPackBuilder({
         </section>
       </div>
 
-      <footer className="action-bar flex flex-wrap items-center gap-2 px-4 py-2">
+      {/* Thanh thao tác luôn hiện ở đáy pane; chỉ pane-body phía trên cuộn. */}
+      <footer className="action-bar sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-t border-[#EBEBEB] bg-white px-4 py-2">
         <button type="button" disabled={busy !== null} onClick={() => void exportPack(false)} className="btn">
           {busy === 'pack' ? 'Đang ghi...' : 'Chỉ xuất Task Pack'}
         </button>
@@ -1184,6 +1343,15 @@ export function TaskPackBuilder({
           Copy Kickoff Prompt
         </button>
       </footer>
+
+      <ConfirmModal
+        open={resetConfirmOpen}
+        title="Đặt lại bản nháp?"
+        message={`Bỏ các chỉnh sửa đang soạn cho ${issueKey} (mô tả, spec, ghi chú, ảnh dán, tài liệu, cấu hình repo) và lấy lại dữ liệu gốc từ Jira và cấu hình repo. Không thể hoàn tác.`}
+        confirmLabel="Đặt lại"
+        onConfirm={resetToServer}
+        onCancel={() => setResetConfirmOpen(false)}
+      />
 
       {/* Image Lightbox Modal */}
       {activeLightbox && safeLightboxImgSrc

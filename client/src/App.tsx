@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Archive, GitCompareArrows } from 'lucide-react'
 import { ackNoteReminder, errorText, getAboutInfo, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, snoozeNoteReminder } from './api/client'
 import { AboutModal } from './components/AboutModal'
@@ -30,6 +30,7 @@ import { TaskPackBuilder } from './components/TaskPackBuilder'
 import { UpdateChangelogModal } from './components/UpdateChangelogModal'
 import { WelcomeOnboardingView } from './components/WelcomeOnboardingView'
 import { WorklogPanel } from './components/WorklogPanel'
+import { BANNER_PRIORITY, bannerChipLabel, selectBanners } from './banner-budget'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { useJiraLiveSync } from './hooks/useJiraLiveSync'
 import { SILENT_REFRESH_DEBOUNCE_MS, computeOpenIssueBanner, createRefreshCoalescer, mergeSilentInbox, type OpenIssueBanner } from './live-sync'
@@ -99,6 +100,8 @@ export function App() {
   const [syncBanner, setSyncBanner] = useState<OpenIssueBanner | null>(null)
   const [syncBannerReloading, setSyncBannerReloading] = useState(false)
   const [auditReloadNonce, setAuditReloadNonce] = useState(0)
+  // Chip "+N nhắc nhở": mở rộng để xem các banner đang bị gom (chỉ trong phiên hiện tại).
+  const [bannersExpanded, setBannersExpanded] = useState(false)
   // openTask được khai báo phía dưới; ref giúp deep-link từ Windows Notification luôn gọi bản mới nhất.
   const openTaskRef = useRef<(key: string) => void>(() => undefined)
   const desktop = useDesktopBridge({
@@ -620,6 +623,34 @@ export function App() {
 
   const dueNotes = scheduler?.dueNotes ?? []
 
+  // Ngân sách banner: tối đa 1 banner hệ thống; LiveSync của task đang mở > logwork > ghi chú đến hạn.
+  const liveSyncBannerActive = view === 'workspace' && openIssueKey !== null && syncBanner?.issueKey === openIssueKey
+  const bannerBudget = selectBanners(
+    [
+      { id: 'live-sync', priority: BANNER_PRIORITY.liveSync, active: liveSyncBannerActive },
+      { id: 'logwork', priority: BANNER_PRIORITY.logwork, active: Boolean(scheduler?.reminder) },
+      { id: 'due-notes', priority: BANNER_PRIORITY.dueNotes, active: dueNotes.length > 0 },
+    ],
+    bannersExpanded,
+  )
+  const bannerOverflow = bannerBudget.overflowCount
+  useEffect(() => {
+    // Hết banner bị gom thì thu gọn lại, lần sau có nhiều banner sẽ bắt đầu từ trạng thái gọn.
+    if (bannerOverflow === 0) setBannersExpanded(false)
+  }, [bannerOverflow])
+  const bannerChipText = bannerChipLabel(bannerBudget)
+  const bannerChip = bannerChipText ? (
+    <button
+      type="button"
+      className="btn btn-xs btn-soft"
+      aria-expanded={bannersExpanded}
+      title={bannersExpanded ? 'Thu gọn các nhắc nhở phụ' : 'Hiện các nhắc nhở đang được gom'}
+      onClick={() => setBannersExpanded((current) => !current)}
+    >
+      {bannerChipText}
+    </button>
+  ) : null
+
   async function ackDue() {
     await Promise.all(dueNotes.map((note) => ackNoteReminder(note.id).catch(() => null)))
     await refreshScheduler()
@@ -688,37 +719,46 @@ export function App() {
     )
   }
 
+  const chipInTopSlot = bannerBudget.primaryId === 'logwork' || bannerBudget.primaryId === 'due-notes'
+  const topBannerRows: Record<'logwork' | 'due-notes', () => ReactElement> = {
+    logwork: () => (
+      <div key="logwork" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2 text-[12px] text-[#52525B]">
+        <span className="h-1.5 w-1.5 rounded-full bg-[var(--badge-warning-dot)]" />
+        <span className="min-w-0 flex-1">{scheduler?.message || 'Đã đến giờ logwork.'}</span>
+        {view !== 'daily' ? (
+          <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDailySeed(null); setView('daily') }}>Mở Daily Logwork</button>
+        ) : null}
+        {notifyPermission === 'default' ? (
+          <button type="button" className="btn btn-xs" onClick={() => { void Notification.requestPermission().then((permission) => setNotifyPermission(permission)) }}>
+            Bật thông báo
+          </button>
+        ) : null}
+        {chipInTopSlot && bannerBudget.primaryId === 'logwork' ? bannerChip : null}
+      </div>
+    ),
+    'due-notes': () => (
+      <div key="due-notes" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2 text-[12px] text-[#52525B]">
+        <span className="h-1.5 w-1.5 rounded-full bg-[var(--badge-warning-dot)]" />
+        <span className="min-w-0 flex-1">
+          Nhắc: {dueNotes.slice(0, 3).map((note) => note.title).join(' · ')}
+          {dueNotes.length > 3 ? ` · +${dueNotes.length - 3}` : ''}
+        </span>
+        <button type="button" className="btn btn-xs btn-soft" onClick={() => setNotesOpen(true)}>Mở ghi chú</button>
+        <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(15)}>+15p</button>
+        <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(60)}>+1h</button>
+        <button type="button" className="btn btn-xs" onClick={() => void ackDue()}>Đã xem</button>
+        {chipInTopSlot && bannerBudget.primaryId === 'due-notes' ? bannerChip : null}
+      </div>
+    ),
+  }
+
+  // LiveSync (nếu đang hiện) render trong pane chi tiết; slot trên cùng chỉ chứa nhắc nhở logwork/ghi chú.
   const banners = (
     <>
-      {scheduler?.reminder ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2 text-[12px] text-[#52525B]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[var(--badge-warning-dot)]" />
-          <span className="min-w-0 flex-1">{scheduler.message || 'Đã đến giờ logwork.'}</span>
-          {view !== 'daily' ? (
-            <button type="button" className="btn btn-xs btn-soft" onClick={() => { setDailySeed(null); setView('daily') }}>Mở Daily Logwork</button>
-          ) : null}
-          {notifyPermission === 'default' ? (
-            <button type="button" className="btn btn-xs" onClick={() => { void Notification.requestPermission().then((permission) => setNotifyPermission(permission)) }}>
-              Bật thông báo
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {dueNotes.length > 0 ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2 text-[12px] text-[#52525B]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[var(--badge-warning-dot)]" />
-          <span className="min-w-0 flex-1">
-            Nhắc: {dueNotes.slice(0, 3).map((note) => note.title).join(' · ')}
-            {dueNotes.length > 3 ? ` · +${dueNotes.length - 3}` : ''}
-          </span>
-          <button type="button" className="btn btn-xs btn-soft" onClick={() => setNotesOpen(true)}>Mở ghi chú</button>
-          <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(15)}>+15p</button>
-          <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(60)}>+1h</button>
-          <button type="button" className="btn btn-xs" onClick={() => void ackDue()}>Đã xem</button>
-        </div>
-      ) : null}
+      {bannerBudget.visibleIds.map((id) => (id === 'logwork' || id === 'due-notes' ? topBannerRows[id]() : null))}
     </>
   )
+  const liveSyncChip = bannerBudget.primaryId === 'live-sync' ? bannerChip : null
 
   return (
     <>
@@ -870,6 +910,7 @@ export function App() {
                       reloading={syncBannerReloading}
                       onReload={() => void reloadFromSyncBanner()}
                       onDismiss={() => setSyncBanner(null)}
+                      trailing={liveSyncChip}
                     />
                   ) : null}
                   <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
@@ -924,6 +965,7 @@ export function App() {
                       reloading={syncBannerReloading}
                       onReload={() => void reloadFromSyncBanner()}
                       onDismiss={() => setSyncBanner(null)}
+                      trailing={liveSyncChip}
                     />
                   ) : null}
                   <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">

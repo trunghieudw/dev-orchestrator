@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Activity, Bell, BellOff, Check, Clock, ListChecks, Monitor, Radio, RefreshCw, type LucideIcon } from 'lucide-react'
 import { errorText, getJiraSyncConfig, getJiraSyncStatus, putJiraSyncConfig, triggerJiraSync } from '../api/client'
 import {
+  JIRA_SYNC_CONFIG_EVENT,
   JIRA_SYNC_EVENT_TYPE_LABEL,
   JIRA_SYNC_INTERVAL_OPTIONS,
   JIRA_SYNC_STATUS_REFRESH_MS,
@@ -14,6 +15,7 @@ import {
   toggleEventType,
   triggerReasonText,
 } from '../jira-sync-settings'
+import { parseSyncConfig } from '../live-sync'
 import { JIRA_SYNC_EVENT_TYPES, type JiraSyncConfig, type JiraSyncConfigPatch, type JiraSyncStatus } from '../types'
 
 type Props = {
@@ -121,6 +123,17 @@ export function JiraSyncSettingsSection({ reloadKey, onNotify }: Props) {
   useEffect(() => {
     void load()
   }, [load, reloadKey])
+
+  // Đồng bộ nút DND khi nơi khác (vd. Sidebar) lưu cấu hình: chỉ lấy `dnd`, không đè các trường đang lưu dở.
+  useEffect(() => {
+    const onConfigEvent = (event: Event) => {
+      const parsed = parseSyncConfig((event as CustomEvent<unknown>).detail)
+      if (!parsed) return
+      setConfig((prev) => (prev ? (prev.dnd === parsed.dnd ? prev : { ...prev, dnd: parsed.dnd }) : parsed))
+    }
+    window.addEventListener(JIRA_SYNC_CONFIG_EVENT, onConfigEvent)
+    return () => window.removeEventListener(JIRA_SYNC_CONFIG_EVENT, onConfigEvent)
+  }, [])
 
   useEffect(() => {
     const timer = window.setInterval(() => void refreshStatus(), JIRA_SYNC_STATUS_REFRESH_MS)
