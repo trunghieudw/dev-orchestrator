@@ -1,4 +1,4 @@
-import { AudioLines, Loader2, Search } from 'lucide-react'
+import { AudioLines, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { isInProgressStatus } from '../task-priority'
 import { jiraStatusTone } from '../semantic'
@@ -23,6 +23,7 @@ type Props = {
   onSelect: (key: string) => void
   onSelectDone: (key: string) => void
   onOpenKey: (key: string) => void
+  onRefresh?: () => void
 }
 
 const DONE_RANGES: Array<{ id: AuditRange; label: string }> = [
@@ -104,6 +105,7 @@ export function TaskInbox({
   onSelect,
   onSelectDone,
   onOpenKey,
+  onRefresh,
 }: Props) {
   const [query, setQuery] = useState('')
   const [now, setNow] = useState(() => Date.now())
@@ -145,38 +147,56 @@ export function TaskInbox({
   return (
     <aside className="inbox">
       <div className="shrink-0 space-y-2.5 border-b border-[var(--line)] px-4 py-3">
-        {/* Segmented Pill Control: Đang làm / Đã làm */}
-        <div
-          className="grid grid-cols-2 rounded-full bg-[#EAEAEA] p-0.5 text-xs font-medium"
-          role="tablist"
-          aria-label="Chế độ danh sách task"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'active'}
-            onClick={() => onModeChange('active')}
-            className={`rounded-full px-3 py-1 transition-colors ${
-              mode === 'active'
-                ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#52525B] hover:text-[#111111]'
-            }`}
+        {/* Segmented Pill Control: Đang làm / Đã làm + Refresh */}
+        <div className="flex items-center gap-1.5">
+          <div
+            className="grid flex-1 grid-cols-2 rounded-full bg-[#EAEAEA] p-0.5 text-xs font-medium"
+            role="tablist"
+            aria-label="Chế độ danh sách task"
           >
-            Đang làm
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'done'}
-            onClick={() => onModeChange('done')}
-            className={`rounded-full px-3 py-1 transition-colors ${
-              mode === 'done'
-                ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#52525B] hover:text-[#111111]'
-            }`}
-          >
-            Đã làm
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'active'}
+              onClick={() => onModeChange('active')}
+              className={`rounded-full px-3 py-1 transition-colors ${
+                mode === 'active'
+                  ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                  : 'text-[#52525B] hover:text-[#111111]'
+              }`}
+            >
+              Đang làm
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'done'}
+              onClick={() => onModeChange('done')}
+              className={`rounded-full px-3 py-1 transition-colors ${
+                mode === 'done'
+                  ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                  : 'text-[#52525B] hover:text-[#111111]'
+              }`}
+            >
+              Đã làm
+            </button>
+          </div>
+          {onRefresh ? (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={mode === 'active' ? loading : doneLoading}
+              className="icon-btn icon-btn-sm shrink-0"
+              title="Làm mới danh sách task từ Jira"
+              aria-label="Làm mới danh sách task"
+            >
+              <RefreshCw
+                size={14}
+                strokeWidth={1.5}
+                className={(mode === 'active' ? loading : doneLoading) ? 'animate-spin' : ''}
+              />
+            </button>
+          ) : null}
         </div>
 
         <form
@@ -195,6 +215,17 @@ export function TaskInbox({
               placeholder={mode === 'done' ? 'Lọc ACME-1042 hoặc tiêu đề...' : 'ACME-1042 rồi Enter'}
               className="w-full bg-transparent text-[13px] outline-none"
             />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="text-[var(--faint)] hover:text-[#111111]"
+                title="Xóa từ khóa lọc"
+                aria-label="Xóa từ khóa lọc"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
           </div>
         </form>
 

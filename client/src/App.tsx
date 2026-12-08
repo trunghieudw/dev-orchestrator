@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Archive, GitCompareArrows } from 'lucide-react'
-import { ackNoteReminder, errorText, getAboutInfo, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, snoozeNoteReminder } from './api/client'
+import { Archive, Copy, ExternalLink, GitCompareArrows, Loader2, Pause, Play, RefreshCw } from 'lucide-react'
+import { ackNoteReminder, errorText, getAboutInfo, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, postTimer, snoozeNoteReminder } from './api/client'
 import { AboutModal } from './components/AboutModal'
 import { ApiTestPanel } from './components/ApiTestPanel'
 import { AppLayout } from './components/AppLayout'
@@ -112,6 +112,7 @@ export function App() {
   const exportLock = useRef(false)
   const toastTimerRef = useRef<number | null>(null)
   const openTaskSeqRef = useRef(0)
+  const contextCacheRef = useRef<Map<string, TaskContext>>(new Map())
   const contextKeyRef = useRef<string | null>(null)
   contextKeyRef.current = context?.issue.key ?? null
   // Task đang mở trong pane chi tiết (pane Soát nhanh dùng selectedKey, các pane khác dùng context).
@@ -266,11 +267,18 @@ export function App() {
       if (options?.forAudit) {
         setPane('audit')
       } else {
+        setInboxMode('active')
         setPane((current) => (current === 'audit' ? 'pack' : current))
       }
-      setContextLoading(true)
+
+      const cached = contextCacheRef.current.get(key) ?? null
+      setContext(cached)
+      setContextLoading(!cached)
+
       try {
         const data = await getTaskContext(key)
+        contextCacheRef.current.set(key, data)
+        contextCacheRef.current.set(data.issue.key, data)
         if (openTaskSeqRef.current !== reqId) return
         setContext(data)
         if (!options?.forAudit) {
@@ -278,7 +286,9 @@ export function App() {
         }
       } catch (error) {
         if (openTaskSeqRef.current !== reqId) return
-        notify(errorText(error), 'err')
+        if (!cached) {
+          notify(errorText(error), 'err')
+        }
       } finally {
         if (openTaskSeqRef.current === reqId) {
           setContextLoading(false)
@@ -298,6 +308,8 @@ export function App() {
     const seqAtStart = openTaskSeqRef.current
     try {
       const data = await getTaskContext(key)
+      contextCacheRef.current.set(key, data)
+      contextCacheRef.current.set(data.issue.key, data)
       if (openTaskSeqRef.current !== seqAtStart) return false
       setContext((current) => (current?.issue.key === data.issue.key ? data : current))
       return contextKeyRef.current === data.issue.key
@@ -320,6 +332,32 @@ export function App() {
     for (const timer of timers) map[timer.key] = timer
     return map
   }, [timers])
+
+  const [timerNow, setTimerNow] = useState(() => Date.now())
+  const [headerTimerBusy, setHeaderTimerBusy] = useState(false)
+  const [refreshingContext, setRefreshingContext] = useState(false)
+
+  const activeHeaderTimer = context ? (timersByKey[context.issue.key] ?? null) : null
+  useEffect(() => {
+    if (!activeHeaderTimer?.runningSince) return
+    const id = window.setInterval(() => setTimerNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [activeHeaderTimer?.runningSince])
+
+  const toggleHeaderTimer = useCallback(async () => {
+    if (!context || headerTimerBusy) return
+    const key = context.issue.key
+    const running = Boolean(timersByKey[key]?.running)
+    setHeaderTimerBusy(true)
+    try {
+      await postTimer(key, running ? 'pause' : 'start')
+      await refreshTimers()
+    } catch (error) {
+      notify(errorText(error), 'err')
+    } finally {
+      setHeaderTimerBusy(false)
+    }
+  }, [context, headerTimerBusy, timersByKey, refreshTimers, notify])
 
   const currentUser = useMemo<CurrentJiraUser | null>(() => {
     if (!health?.jira.ok) return null
@@ -537,14 +575,33 @@ export function App() {
         setPaletteOpen(true)
         return
       }
-      if (event.code !== 'KeyN' || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
-      if (isTypingTarget(event.target)) return
-      event.preventDefault()
-      setNotesOpen((open) => !open)
+      if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        if (isTypingTarget(event.target)) return
+        if (event.code === 'KeyN') {
+          event.preventDefault()
+          setNotesOpen((open) => !open)
+          return
+        }
+        if (view === 'workspace' && selectedKey) {
+          if (event.key === '1') {
+            event.preventDefault()
+            setPane('pack')
+          } else if (event.key === '2') {
+            event.preventDefault()
+            setPane('api')
+          } else if (event.key === '3') {
+            event.preventDefault()
+            setPane('log')
+          } else if (event.key === '4' && (inboxMode === 'done' || doneItems.some((item) => item.key === selectedKey))) {
+            event.preventDefault()
+            setPane('audit')
+          }
+        }
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [setupChecking, welcomeOpen])
+  }, [doneItems, inboxMode, selectedKey, setupChecking, view, welcomeOpen])
 
   useEffect(() => {
     const due = scheduler?.dueNotes ?? []
@@ -901,6 +958,10 @@ export function App() {
                 onSelect={(key) => void openTask(key)}
                 onSelectDone={(key) => void openTask(key, { forAudit: true })}
                 onOpenKey={(key) => void openTask(key, { forAudit: inboxMode === 'done' })}
+                onRefresh={() => {
+                  if (inboxMode === 'active') void refreshInbox()
+                  else void refreshDoneAudit(doneRange)
+                }}
               />
               {pane === 'audit' && selectedKey ? (
                 <main className="detail-pane">
@@ -957,7 +1018,7 @@ export function App() {
                     }}
                   />
                 </main>
-              ) : context ? (
+              ) : context && context.issue.key === selectedKey ? (
                 <main className="detail-pane">
                   {syncBanner && syncBanner.issueKey === context.issue.key ? (
                     <LiveSyncBanner
@@ -969,7 +1030,25 @@ export function App() {
                     />
                   ) : null}
                   <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
-                    <span className="key" title={context.issue.key}>{context.issue.key}</span>
+                    <a
+                      href={context.issue.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="key link inline-flex items-center gap-1"
+                      title={`Mở ${context.issue.key} trên Jira`}
+                    >
+                      <span>{context.issue.key}</span>
+                      <ExternalLink size={11} strokeWidth={1.5} />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void copyText(context.issue.key, `Đã copy ${context.issue.key}`)}
+                      className="icon-btn icon-btn-sm"
+                      title={`Copy mã ${context.issue.key}`}
+                      aria-label={`Copy mã ${context.issue.key}`}
+                    >
+                      <Copy size={12} strokeWidth={1.5} />
+                    </button>
                     <StatusBadge
                       tone={jiraStatusTone(context.issue.status, context.issue.statusCategory)}
                       surface="white"
@@ -977,6 +1056,49 @@ export function App() {
                     >
                       {context.issue.status || '—'}
                     </StatusBadge>
+                    <button
+                      type="button"
+                      disabled={refreshingContext}
+                      onClick={() => {
+                        setRefreshingContext(true)
+                        void refreshOpenContext()
+                          .then((ok) => {
+                            if (ok) notify(`Đã làm mới ${context.issue.key}`, 'ok')
+                          })
+                          .finally(() => setRefreshingContext(false))
+                      }}
+                      className="icon-btn icon-btn-sm"
+                      title="Làm mới thông tin task từ Jira & Git"
+                      aria-label="Làm mới thông tin task"
+                    >
+                      <RefreshCw size={13} strokeWidth={1.5} className={refreshingContext ? 'animate-spin' : ''} />
+                    </button>
+                    {(() => {
+                      const t = activeHeaderTimer
+                      const running = Boolean(t?.running)
+                      const secs = t
+                        ? running && t.runningSince
+                          ? Math.max(0, t.elapsedSeconds + (timerNow - t.runningSince) / 1000)
+                          : t.elapsedSeconds
+                        : 0
+                      const total = Math.floor(secs)
+                      const hh = Math.floor(total / 3600)
+                      const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0')
+                      const ss = String(total % 60).padStart(2, '0')
+                      const clock = hh > 0 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`
+                      return (
+                        <button
+                          type="button"
+                          disabled={headerTimerBusy}
+                          onClick={() => void toggleHeaderTimer()}
+                          className={`btn btn-xs tabular-nums ${running ? 'btn-soft' : ''}`}
+                          title={running ? 'Tạm dừng timer' : 'Bắt đầu bấm giờ cho task này'}
+                        >
+                          {running ? <Pause size={12} strokeWidth={1.5} /> : <Play size={12} strokeWidth={1.5} />}
+                          <span>{total > 0 || running ? clock : 'Timer'}</span>
+                        </button>
+                      )
+                    })()}
                     <div className="ml-auto flex flex-wrap items-center gap-2">
                       <button
                         type="button"
@@ -1013,11 +1135,11 @@ export function App() {
                       )}
                       <div className="seg">
                         {inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key) ? (
-                          <button type="button" aria-pressed={false} onClick={() => setPane('audit')}>Soát nhanh</button>
+                          <button type="button" aria-pressed={false} onClick={() => setPane('audit')} title="Phím tắt: Alt+4">Soát nhanh</button>
                         ) : null}
-                        <button type="button" aria-pressed={pane === 'pack'} onClick={() => setPane('pack')}>Task Pack & Git</button>
-                        <button type="button" aria-pressed={pane === 'api'} onClick={() => setPane('api')}>API Test & Postman</button>
-                        <button type="button" aria-pressed={pane === 'log'} onClick={() => setPane('log')}>Logwork & Handoff</button>
+                        <button type="button" aria-pressed={pane === 'pack'} onClick={() => setPane('pack')} title="Phím tắt: Alt+1">Task Pack & Git</button>
+                        <button type="button" aria-pressed={pane === 'api'} onClick={() => setPane('api')} title="Phím tắt: Alt+2">API Test & Postman</button>
+                        <button type="button" aria-pressed={pane === 'log'} onClick={() => setPane('log')} title="Phím tắt: Alt+3">Logwork & Handoff</button>
                       </div>
                     </div>
                   </div>
@@ -1066,9 +1188,16 @@ export function App() {
                 </main>
               ) : (
                 <main className="detail-pane items-center justify-center bg-white p-8">
-                  <p className="max-w-sm text-center text-[13px] text-[#71717a]">
-                    {contextLoading ? 'Đang crawl task...' : 'Chọn một task ở cột trái, hoặc nhập ACME-1042 rồi Enter.'}
-                  </p>
+                  {contextLoading && selectedKey ? (
+                    <div className="flex items-center gap-2 text-[13px] text-[#71717a]">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Đang tải {selectedKey}...</span>
+                    </div>
+                  ) : (
+                    <p className="max-w-sm text-center text-[13px] text-[#71717a]">
+                      Chọn một task ở cột trái, hoặc nhập ACME-1042 rồi Enter.
+                    </p>
+                  )}
                 </main>
               )}
             </div>

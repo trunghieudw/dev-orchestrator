@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Electron desktop shell for Dev Orchestrator",
   "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
