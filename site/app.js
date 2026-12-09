@@ -1,6 +1,9 @@
 (() => {
   const REPO = 'trunghieudw/dev-orchestrator'
   const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
+  const CERT_SCRIPT_REPO_URL = `https://github.com/${REPO}/blob/main/scripts/install-cert.ps1`
+  const RELEASE_CACHE_KEY = 'do_latest_release_cache_v1'
+  const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000
 
   const SHOTS = [
     {
@@ -32,6 +35,8 @@
       'nav.security': 'Local-First',
       'nav.install': 'Install',
       'nav.download': 'Download',
+      'hero.releaseFallback': 'Latest Release · Windows x64',
+      'hero.telemetry': '127.0.0.1 · Zero Telemetry',
       'hero.title': 'Stop juggling Jira, Git, API tests, and timesheets.',
       'hero.subtitle':
         'Dev Orchestrator unifies Jira Data Center, Confluence specs, Git conflict checks, Swagger & Postman v2.1 API testing, Daily Logwork 9h, and native Windows notifications into one calm, local-first workspace.',
@@ -95,6 +100,16 @@
       'install.optBDesc':
         'Single-Server Mode serves both API and React UI on <code>http://127.0.0.1:3456</code>.',
       'install.demoLabel': 'Try Demo Mode without Jira PAT',
+      'artifact.installer': 'Installer →',
+      'artifact.checksum': 'Checksum →',
+      'artifact.cert': 'Root Cert →',
+      'artifact.script': 'Trust Script →',
+      'common.copy': 'Copy',
+      'footer.meta': '· Local-First · MIT License · Crafted by Lê Trung Hiếu',
+      'footer.repo': 'Repository',
+      'footer.releases': 'Releases',
+      'footer.installGuide': 'Install Guide',
+      'footer.security': 'Security',
     },
     vi: {
       'nav.workflow': 'Tính năng',
@@ -102,6 +117,8 @@
       'nav.security': 'Local-First',
       'nav.install': 'Cài đặt',
       'nav.download': 'Tải về',
+      'hero.releaseFallback': 'Bản mới nhất · Windows x64',
+      'hero.telemetry': '127.0.0.1 · Không Telemetry',
       'hero.title': 'Gom trọn Jira, Git, API Test và Logwork vào một nơi.',
       'hero.subtitle':
         'Dev Orchestrator kết nối Jira Data Center, Confluence, kiểm tra xung đột Git, test API Swagger & Postman v2.1, cân Logwork 9h và thông báo Windows trong một ứng dụng local-first tối giản.',
@@ -165,11 +182,22 @@
       'install.optBDesc':
         'Chế độ Single-Server phục vụ cả API và Web UI tại <code>http://127.0.0.1:3456</code>.',
       'install.demoLabel': 'Chạy thử Demo Mode không cần Jira PAT',
+      'artifact.installer': 'Bộ cài →',
+      'artifact.checksum': 'Mã kiểm tra →',
+      'artifact.cert': 'Chứng chỉ gốc →',
+      'artifact.script': 'Script tin cậy →',
+      'common.copy': 'Sao chép',
+      'footer.meta': '· Local-First · Giấy phép MIT · Phát triển bởi Lê Trung Hiếu',
+      'footer.repo': 'Mã nguồn',
+      'footer.releases': 'Phiên bản',
+      'footer.installGuide': 'Hướng dẫn cài',
+      'footer.security': 'Bảo mật',
     },
   }
 
   let currentLang = localStorage.getItem('do_site_lang') === 'vi' ? 'vi' : 'en'
   let currentShot = 0
+  let latestReleaseData = null
 
   function applyLang(lang) {
     currentLang = lang === 'vi' ? 'vi' : 'en'
@@ -183,7 +211,12 @@
     document.querySelectorAll('.lang-btn').forEach((btn) => {
       btn.setAttribute('aria-pressed', btn.getAttribute('data-lang') === currentLang ? 'true' : 'false')
     })
+    const heroPreviewZoom = document.getElementById('hero-preview-zoom')
+    if (heroPreviewZoom) {
+      heroPreviewZoom.setAttribute('data-zoom-caption', currentLang === 'vi' ? SHOTS[0].vi : SHOTS[0].en)
+    }
     updateShot(currentShot)
+    if (latestReleaseData) applyReleaseMetadata(latestReleaseData)
   }
 
   function updateShot(index) {
@@ -232,10 +265,9 @@
       const text = btn.getAttribute('data-copy') || ''
       try {
         await navigator.clipboard.writeText(text)
-        const prev = btn.textContent
         btn.textContent = currentLang === 'vi' ? 'Đã copy' : 'Copied'
         setTimeout(() => {
-          btn.textContent = prev
+          btn.textContent = I18N[currentLang]['common.copy']
         }, 1500)
       } catch {
         // Clipboard unavailable
@@ -267,64 +299,119 @@
     if (e.key === 'Escape') closeLightbox()
   })
 
-  // Hydrate latest GitHub Release links dynamically
+  // Release metadata hydration (Zero-rate-limit prebaked JSON -> sessionStorage cache -> GitHub API -> static Releases URL fallback)
   function formatMb(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return ''
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   }
 
-  async function hydrateLatestRelease() {
+  function readCachedRelease() {
     try {
-      const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json' },
-      })
-      if (!res.ok) return
-      const rel = await res.json()
-      const tag = rel.tag_name || 'latest'
-      const assets = Array.isArray(rel.assets) ? rel.assets : []
-      const exe = assets.find((a) => /\.exe$/i.test(a.name))
-      const sha = assets.find((a) => /SHA256SUMS\.txt$/i.test(a.name))
-      const cer = assets.find((a) => /\.cer$/i.test(a.name))
-      const ps1 = assets.find((a) => /install-cert\.ps1$/i.test(a.name))
-
-      const pillText = document.getElementById('hero-release-text')
-      if (pillText) pillText.textContent = `${tag} · Windows x64`
-
-      const verBadge = document.getElementById('release-version-badge')
-      if (verBadge) verBadge.textContent = tag
-
-      const heroBtn = document.getElementById('hero-download-exe')
-      const heroMeta = document.getElementById('hero-download-meta')
-      const navBtn = document.getElementById('nav-download-btn')
-      if (exe?.browser_download_url) {
-        if (heroBtn) heroBtn.href = exe.browser_download_url
-        if (navBtn) navBtn.href = exe.browser_download_url
-        if (heroMeta) heroMeta.textContent = `${tag} · ${formatMb(exe.size)}`
-        const exeRow = document.getElementById('artifact-exe')
-        const exeSize = document.getElementById('artifact-exe-size')
-        if (exeRow) {
-          exeRow.href = exe.browser_download_url
-          const nameEl = exeRow.querySelector('.mono')
-          if (nameEl) nameEl.textContent = exe.name
-        }
-        if (exeSize) exeSize.textContent = `${formatMb(exe.size)} ↓`
-      }
-      if (sha?.browser_download_url) {
-        const el = document.getElementById('artifact-sha')
-        if (el) el.href = sha.browser_download_url
-      }
-      if (cer?.browser_download_url) {
-        const el = document.getElementById('artifact-cer')
-        if (el) el.href = cer.browser_download_url
-      }
-      if (ps1?.browser_download_url) {
-        const el = document.getElementById('artifact-cert-script')
-        if (el) el.href = ps1.browser_download_url
-      }
+      const raw = sessionStorage.getItem(RELEASE_CACHE_KEY)
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed.ts !== 'number' || !parsed.data) return null
+      if (Date.now() - parsed.ts > RELEASE_CACHE_TTL_MS) return null
+      return parsed.data
     } catch {
-      const heroBtn = document.getElementById('hero-download-exe')
-      if (heroBtn) heroBtn.href = RELEASES_URL
+      return null
     }
+  }
+
+  function writeCachedRelease(data) {
+    try {
+      sessionStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ ts: Date.now(), data }))
+    } catch {
+      // sessionStorage disabled or full
+    }
+  }
+
+  function applyReleaseMetadata(rel) {
+    if (!rel || typeof rel !== 'object') return
+    latestReleaseData = rel
+    const tag = rel.tag_name || 'latest'
+    const assets = Array.isArray(rel.assets) ? rel.assets : []
+    const exe = assets.find((a) => /\.exe$/i.test(a.name))
+    const sha = assets.find((a) => /SHA256SUMS\.txt$/i.test(a.name))
+    const cer = assets.find((a) => /\.cer$/i.test(a.name))
+    const ps1 = assets.find((a) => /install-cert\.ps1$/i.test(a.name))
+
+    const pillText = document.getElementById('hero-release-text')
+    if (pillText) pillText.textContent = `${tag} · Windows x64`
+
+    const verBadge = document.getElementById('release-version-badge')
+    if (verBadge) verBadge.textContent = tag
+
+    const heroBtn = document.getElementById('hero-download-exe')
+    const heroMeta = document.getElementById('hero-download-meta')
+    const navBtn = document.getElementById('nav-download-btn')
+    if (exe?.browser_download_url) {
+      if (heroBtn) heroBtn.href = exe.browser_download_url
+      if (navBtn) navBtn.href = exe.browser_download_url
+      if (heroMeta) heroMeta.textContent = `${tag} · ${formatMb(exe.size)}`
+      const exeRow = document.getElementById('artifact-exe')
+      const exeSize = document.getElementById('artifact-exe-size')
+      if (exeRow) {
+        exeRow.href = exe.browser_download_url
+        const nameEl = exeRow.querySelector('.mono')
+        if (nameEl) nameEl.textContent = exe.name
+      }
+      if (exeSize) exeSize.textContent = `${formatMb(exe.size)} ↓`
+    }
+
+    const shaEl = document.getElementById('artifact-sha')
+    if (shaEl && sha?.browser_download_url) shaEl.href = sha.browser_download_url
+
+    const cerEl = document.getElementById('artifact-cer')
+    if (cerEl && cer?.browser_download_url) cerEl.href = cer.browser_download_url
+
+    const ps1El = document.getElementById('artifact-cert-script')
+    if (ps1El) {
+      ps1El.href = ps1?.browser_download_url || CERT_SCRIPT_REPO_URL
+    }
+  }
+
+  async function fetchJsonSafe(url, headers) {
+    try {
+      const res = await fetch(url, headers ? { headers } : undefined)
+      if (!res.ok) return null
+      const data = await res.json()
+      return data && data.tag_name ? data : null
+    } catch {
+      return null
+    }
+  }
+
+  async function hydrateLatestRelease() {
+    const cached = readCachedRelease()
+    if (cached) {
+      applyReleaseMetadata(cached)
+      return
+    }
+
+    // 1. Prefer build-time snapshot on GitHub Pages CDN (0 GitHub API calls, immune to 60 req/hr shared IP limit)
+    const prebaked = await fetchJsonSafe('./latest-release.json')
+    if (prebaked) {
+      writeCachedRelease(prebaked)
+      applyReleaseMetadata(prebaked)
+      return
+    }
+
+    // 2. Fallback to GitHub Releases API (cached in sessionStorage for 15 minutes)
+    const live = await fetchJsonSafe(`https://api.github.com/repos/${REPO}/releases/latest`, {
+      Accept: 'application/vnd.github+json',
+    })
+    if (live) {
+      writeCachedRelease(live)
+      applyReleaseMetadata(live)
+      return
+    }
+
+    // 3. Offline or 403 rate limit: keep clean fallback links to Releases page & repo cert script
+    const heroBtn = document.getElementById('hero-download-exe')
+    if (heroBtn) heroBtn.href = RELEASES_URL
+    const ps1El = document.getElementById('artifact-cert-script')
+    if (ps1El) ps1El.href = CERT_SCRIPT_REPO_URL
   }
 
   applyLang(currentLang)

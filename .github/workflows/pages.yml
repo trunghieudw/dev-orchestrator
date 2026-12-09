@@ -34,6 +34,8 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Assemble static site artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           rm -rf _site
           mkdir -p _site/assets
@@ -41,6 +43,24 @@ jobs:
           cp -r assets/brand _site/assets/brand
           cp -r assets/screenshots _site/assets/screenshots
           touch _site/.nojekyll
+
+          # Pre-bake minimal public release metadata into _site/latest-release.json
+          # so visitors behind shared corporate NAT IPs never hit GitHub's 60 req/hr unauthenticated rate limit.
+          if curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" \
+            | jq '{
+                tag_name: .tag_name,
+                published_at: .published_at,
+                html_url: .html_url,
+                assets: [(.assets // [])[] | { name, size, browser_download_url }]
+              }' > _site/latest-release.json; then
+            echo "Generated _site/latest-release.json"
+          else
+            rm -f _site/latest-release.json
+            echo "Skipped _site/latest-release.json (no published release or API unavailable)"
+          fi
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

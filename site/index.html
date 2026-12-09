@@ -9,14 +9,25 @@
       content="Stop juggling Jira, Confluence, Git, API tests, and timesheets. Ship code in one local-first Windows desktop workspace running strictly on 127.0.0.1."
     />
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Dev Orchestrator" />
     <meta property="og:title" content="Dev Orchestrator — Local-First Workspace for Developers" />
     <meta
       property="og:description"
       content="Jira Data Center, Confluence, Git conflict check, Swagger/Postman v2.1 API test, Daily Logwork 9h & Live Sync in one monochrome local-first app."
     />
     <meta property="og:image" content="https://trunghieudw.github.io/dev-orchestrator/assets/brand/social-preview.png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta property="og:image:alt" content="Dev Orchestrator — Local-First Workspace for Developers" />
     <meta property="og:url" content="https://trunghieudw.github.io/dev-orchestrator/" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Dev Orchestrator — Local-First Workspace for Developers" />
+    <meta
+      name="twitter:description"
+      content="Jira Data Center, Confluence, Git conflict check, Swagger/Postman v2.1 API test, Daily Logwork 9h & Live Sync in one monochrome local-first app."
+    />
+    <meta name="twitter:image" content="https://trunghieudw.github.io/dev-orchestrator/assets/brand/social-preview.png" />
+    <link rel="canonical" href="https://trunghieudw.github.io/dev-orchestrator/" />
     <link rel="icon" type="image/svg+xml" href="./assets/brand/public/favicon.svg" />
     <link rel="icon" href="./assets/brand/public/favicon.ico" sizes="any" />
     <link rel="apple-touch-icon" href="./assets/brand/public/apple-touch-icon.png" />
@@ -82,10 +93,10 @@
               class="pill-badge"
             >
               <span class="status-dot"></span>
-              <span id="hero-release-text">Latest Release · Windows x64</span>
+              <span id="hero-release-text" data-i18n="hero.releaseFallback">Latest Release · Windows x64</span>
             </a>
             <span class="pill-badge pill-muted">MIT License</span>
-            <span class="pill-badge pill-muted">127.0.0.1 · Zero Telemetry</span>
+            <span class="pill-badge pill-muted" data-i18n="hero.telemetry">127.0.0.1 · Zero Telemetry</span>
           </div>
 
           <h1 class="hero-title" data-i18n="hero.title">
@@ -125,7 +136,13 @@
           </div>
 
           <div class="hero-preview">
-            <button type="button" class="screenshot-trigger" data-zoom-src="./assets/screenshots/01-overview-dashboard.png" data-zoom-caption="Overview Dashboard — Daily progress, 52-week heatmap & quick actions">
+            <button
+              type="button"
+              id="hero-preview-zoom"
+              class="screenshot-trigger"
+              data-zoom-src="./assets/screenshots/01-overview-dashboard.png"
+              data-zoom-caption="Overview Dashboard — Daily 9h progress, 52-week activity heatmap, and morning action banner."
+            >
               <img
                 src="./assets/screenshots/01-overview-dashboard.png"
                 alt="Dev Orchestrator Overview Dashboard"
@@ -307,7 +324,7 @@
                   class="artifact-row"
                 >
                   <span class="mono">Dev-Orchestrator-Setup.exe</span>
-                  <span class="artifact-meta" id="artifact-exe-size">Installer →</span>
+                  <span class="artifact-meta" id="artifact-exe-size" data-i18n="artifact.installer">Installer →</span>
                 </a>
                 <a
                   id="artifact-sha"
@@ -315,7 +332,7 @@
                   class="artifact-row"
                 >
                   <span class="mono">SHA256SUMS.txt</span>
-                  <span class="artifact-meta">Checksum →</span>
+                  <span class="artifact-meta" data-i18n="artifact.checksum">Checksum →</span>
                 </a>
                 <a
                   id="artifact-cer"
@@ -323,7 +340,7 @@
                   class="artifact-row"
                 >
                   <span class="mono">LeTrungHieu-CodeSign.cer</span>
-                  <span class="artifact-meta">Root Cert →</span>
+                  <span class="artifact-meta" data-i18n="artifact.cert">Root Cert →</span>
                 </a>
                 <a
                   id="artifact-cert-script"
@@ -331,7 +348,7 @@
                   class="artifact-row"
                 >
                   <span class="mono">install-cert.ps1</span>
-                  <span class="artifact-meta">Trust Script →</span>
+                  <span class="artifact-meta" data-i18n="artifact.script">Trust Script →</span>
                 </a>
               </div>
 
@@ -341,6 +358,7 @@
                   <button
                     type="button"
                     class="copy-btn"
+                    data-i18n="common.copy"
                     data-copy="powershell -ExecutionPolicy Bypass -File .\install-cert.ps1"
                   >
                     Copy
@@ -365,6 +383,7 @@
                   <button
                     type="button"
                     class="copy-btn"
+                    data-i18n="common.copy"
                     data-copy="git clone https://github.com/trunghieudw/dev-orchestrator.git&#10;cd dev-orchestrator&#10;npm install&#10;npm run start:prod"
                   >
                     Copy
@@ -379,7 +398,7 @@ npm run start:prod</code></pre>
               <div class="code-box">
                 <div class="code-box-head">
                   <span data-i18n="install.demoLabel">Try Demo Mode without Jira PAT</span>
-                  <button type="button" class="copy-btn" data-copy="npm run demo:start">Copy</button>
+                  <button type="button" class="copy-btn" data-i18n="common.copy" data-copy="npm run demo:start">Copy</button>
                 </div>
                 <pre><code>npm run demo:start</code></pre>
               </div>
@@ -393,13 +412,13 @@ npm run start:prod</code></pre>
       <div class="container footer-inner">
         <div class="footer-left">
           <strong>Dev Orchestrator</strong>
-          <span>· Local-First · MIT License · Crafted by Lê Trung Hiếu</span>
+          <span data-i18n="footer.meta">· Local-First · MIT License · Crafted by Lê Trung Hiếu</span>
         </div>
         <div class="footer-links">
-          <a href="https://github.com/trunghieudw/dev-orchestrator" target="_blank" rel="noreferrer">Repository</a>
-          <a href="https://github.com/trunghieudw/dev-orchestrator/releases" target="_blank" rel="noreferrer">Releases</a>
-          <a href="https://github.com/trunghieudw/dev-orchestrator/blob/main/docs/install-guide.md" target="_blank" rel="noreferrer">Install Guide</a>
-          <a href="https://github.com/trunghieudw/dev-orchestrator/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator" target="_blank" rel="noreferrer" data-i18n="footer.repo">Repository</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator/releases" target="_blank" rel="noreferrer" data-i18n="footer.releases">Releases</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator/blob/main/docs/install-guide.md" target="_blank" rel="noreferrer" data-i18n="footer.installGuide">Install Guide</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator/blob/main/SECURITY.md" target="_blank" rel="noreferrer" data-i18n="footer.security">Security</a>
         </div>
       </div>
     </footer>
