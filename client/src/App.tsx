@@ -1,6 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Archive, Copy, ExternalLink, GitCompareArrows, Loader2, Pause, Play, RefreshCw } from 'lucide-react'
-import { ackNoteReminder, errorText, getAboutInfo, getDailyPlan, getDoneTasksAudit, getHealth, getLastGitConflicts, getMyTasks, getSchedulerStatus, getSetupStatus, getSprintReport, getTaskContext, getTimers, listNotes, listWipSnapshots, postTimer, snoozeNoteReminder } from './api/client'
+import {
+  ackNoteReminder,
+  clearJiraNotifications,
+  errorText,
+  getAboutInfo,
+  getDailyPlan,
+  getDoneTasksAudit,
+  getHealth,
+  getJiraNotifications,
+  getLastGitConflicts,
+  getMyTasks,
+  getSchedulerStatus,
+  getSetupStatus,
+  getSprintReport,
+  getTaskContext,
+  getTimers,
+  listNotes,
+  listWipSnapshots,
+  markAllJiraNotificationsRead,
+  markJiraNotificationRead,
+  postTimer,
+  snoozeNoteReminder,
+  triggerJiraSync,
+} from './api/client'
 import { AboutModal } from './components/AboutModal'
 import { ApiTestPanel } from './components/ApiTestPanel'
 import { AppLayout } from './components/AppLayout'
@@ -33,11 +56,13 @@ import { WorklogPanel } from './components/WorklogPanel'
 import { BANNER_PRIORITY, bannerChipLabel, selectBanners } from './banner-budget'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { useJiraLiveSync } from './hooks/useJiraLiveSync'
+import { triggerReasonText } from './jira-sync-settings'
 import { SILENT_REFRESH_DEBOUNCE_MS, computeOpenIssueBanner, createRefreshCoalescer, mergeSilentInbox, type OpenIssueBanner } from './live-sync'
+import { applyMarkAllReadLocal, applyMarkReadLocal, countUnreadNotifications } from './notification-inbox'
 import { isTypingTarget } from './notes'
 import { jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
-import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraSyncEventsPayload, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
+import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
 type Toast = { message: string; tone: 'ok' | 'err' }
 type GitModal = {
@@ -99,6 +124,8 @@ export function App() {
   const [noteCounts, setNoteCounts] = useState({ open: 0, urgent: 0, running: false })
   const [syncBanner, setSyncBanner] = useState<OpenIssueBanner | null>(null)
   const [syncBannerReloading, setSyncBannerReloading] = useState(false)
+  const [jiraNotifications, setJiraNotifications] = useState<JiraNotificationItem[]>([])
+  const jiraUnreadCount = useMemo(() => countUnreadNotifications(jiraNotifications), [jiraNotifications])
   const [auditReloadNonce, setAuditReloadNonce] = useState(0)
   // Chip "+N nhắc nhở": mở rộng để xem các banner đang bị gom (chỉ trong phiên hiện tại).
   const [bannersExpanded, setBannersExpanded] = useState(false)
@@ -414,12 +441,74 @@ export function App() {
     }
   }, [])
 
-  const handleSyncEvents = useCallback((payload: JiraSyncEventsPayload) => {
-    if (payload.issueKeys.length === 0) return
-    // Chỉ hiện banner; tuyệt đối không tự gọi refreshOpenContext để giữ draft đang nhập.
-    setSyncBanner((prev) => computeOpenIssueBanner(prev, payload, openIssueKeyRef.current))
-    silentRefreshRef.current?.schedule()
+  const refreshJiraNotifications = useCallback(async () => {
+    try {
+      const data = await getJiraNotifications()
+      setJiraNotifications(data.items)
+    } catch {
+      // Giữ danh sách gần nhất nếu server tạm bận.
+    }
   }, [])
+
+  const handleOpenNotification = useCallback(
+    (item: JiraNotificationItem) => {
+      if (!item.read) {
+        setJiraNotifications((current) => applyMarkReadLocal(current, item.id))
+        void markJiraNotificationRead(item.id)
+          .then((data) => {
+            setJiraNotifications(data.items)
+          })
+          .catch(() => {
+            void refreshJiraNotifications()
+          })
+      }
+      void openTask(item.issueKey)
+    },
+    [openTask, refreshJiraNotifications],
+  )
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    setJiraNotifications((current) => applyMarkAllReadLocal(current))
+    void markAllJiraNotificationsRead()
+      .then((data) => {
+        setJiraNotifications(data.items)
+      })
+      .catch((error) => {
+        notify(errorText(error), 'err')
+        void refreshJiraNotifications()
+      })
+  }, [notify, refreshJiraNotifications])
+
+  const handleClearNotifications = useCallback(() => {
+    void clearJiraNotifications()
+      .then((data) => {
+        setJiraNotifications(data.items)
+      })
+      .catch((error) => {
+        notify(errorText(error), 'err')
+      })
+  }, [notify])
+
+  const handleSyncJiraNow = useCallback(async () => {
+    try {
+      const result = await triggerJiraSync()
+      notify(triggerReasonText(result), result.accepted ? 'ok' : 'err')
+      void refreshJiraNotifications()
+    } catch (error) {
+      notify(errorText(error), 'err')
+    }
+  }, [notify, refreshJiraNotifications])
+
+  const handleSyncEvents = useCallback(
+    (payload: JiraSyncEventsPayload) => {
+      if (payload.events.length > 0) void refreshJiraNotifications()
+      if (payload.issueKeys.length === 0) return
+      // Chỉ hiện banner; tuyệt đối không tự gọi refreshOpenContext để giữ draft đang nhập.
+      setSyncBanner((prev) => computeOpenIssueBanner(prev, payload, openIssueKeyRef.current))
+      silentRefreshRef.current?.schedule()
+    },
+    [refreshJiraNotifications],
+  )
 
   useJiraLiveSync({
     onSyncEvents: handleSyncEvents,
@@ -534,13 +623,14 @@ export function App() {
     void refreshSprintBadge()
     void refreshWipSnapshots()
     void refreshLastConflicts()
+    void refreshJiraNotifications()
     const timersId = window.setInterval(() => void refreshTimers(), 15000)
     const schedulerId = window.setInterval(() => void refreshScheduler(), 30000)
     return () => {
       window.clearInterval(timersId)
       window.clearInterval(schedulerId)
     }
-  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts])
+  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts, refreshJiraNotifications])
 
   useEffect(() => {
     void refreshNoteStats()
@@ -844,6 +934,7 @@ export function App() {
               void refreshSprintBadge()
               void refreshWipSnapshots()
               void refreshLastConflicts()
+              void refreshJiraNotifications()
               bumpNotes()
             }}
             onView={(next) => {
@@ -860,6 +951,12 @@ export function App() {
             onOpenConflictCheck={() => setConflictOpen(true)}
             onOpenShutdown={() => setShutdownOpen(true)}
             connectSignal={connectSignal}
+            notifications={jiraNotifications}
+            unreadNotifications={jiraUnreadCount}
+            onOpenNotification={handleOpenNotification}
+            onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+            onClearNotifications={handleClearNotifications}
+            onSyncJiraNow={handleSyncJiraNow}
           />
         }
         pinned={<PinnedNotesStrip notesTick={notesTick} onNotesChanged={bumpNotes} onNotify={notify} onOpen={() => setNotesOpen(true)} />}

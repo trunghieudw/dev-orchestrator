@@ -4,6 +4,7 @@ import { recordDiagnosticLog } from '../utils/diagnostics'
 import { ApiError, createPatClient, redactSecrets } from '../utils/http'
 import { SchemaVersionTooNewError } from '../utils/storage-guard'
 import { eventHub, type ServerEventName } from './event-hub'
+import { appendJiraNotifications } from './jira-notifications.service'
 import {
   defaultJiraSyncConfig,
   readJiraSyncConfig,
@@ -140,6 +141,7 @@ export type JiraSyncDeps = {
   readConfig: () => Promise<JiraSyncConfig>
   fetchMyself: (auth: JiraAuth) => Promise<JiraIdentity>
   searchIssues: (auth: JiraAuth, jql: string, options: { maxPages: number }) => Promise<{ issues: RawSyncIssue[]; truncated: boolean }>
+  recordNotifications: (events: JiraSyncEvent[], at: string) => Promise<void>
   publish: (event: ServerEventName, data: unknown) => void
   log: (level: 'info' | 'warn' | 'error', message: string) => void
   setTimer: (fn: () => void, ms: number) => unknown
@@ -402,6 +404,9 @@ function defaultDeps(): JiraSyncDeps {
     readConfig: readJiraSyncConfig,
     fetchMyself: defaultFetchMyself,
     searchIssues: defaultSearchIssues,
+    recordNotifications: async (events, at) => {
+      await appendJiraNotifications(events, at)
+    },
     publish: (event, data) => eventHub.publish(event, data),
     log: (level, message) => {
       recordDiagnosticLog(level, 'jira-sync', message)
@@ -619,7 +624,7 @@ export class JiraSyncService {
       const { issues, truncated } = await this.deps.searchIssues(auth, buildDeltaJql(since), { maxPages: DELTA_MAX_PAGES })
       if (truncated) this.deps.log('warn', `Delta Jira có hơn ${DELTA_MAX_PAGES * PAGE_SIZE} task, chỉ xử lý phần đầu.`)
       const recentlyAssigned = await this.findRecentlyAssigned(auth, issues, since)
-      this.processDelta(issues, startedAt, recentlyAssigned)
+      await this.processDelta(issues, startedAt, recentlyAssigned)
     }
 
     this.pruneMutations(startedAt)
@@ -654,7 +659,7 @@ export class JiraSyncService {
     }
   }
 
-  private processDelta(issues: RawSyncIssue[], startedAt: number, recentlyAssigned: Set<string>): void {
+  private async processDelta(issues: RawSyncIssue[], startedAt: number, recentlyAssigned: Set<string>): Promise<void> {
     const me = this.me ?? { ids: [] }
     const events: JiraSyncEvent[] = []
     const changedKeys: string[] = []
@@ -685,9 +690,21 @@ export class JiraSyncService {
     const notifiable = events.filter((event) => event.notify).length
     const coalesced = notifiable > COALESCE_THRESHOLD
     this.cycleId += 1
+    const atIso = new Date(startedAt).toISOString()
+    if (notifiable > 0) {
+      // Lưu vào hộp thư Chuông trước khi phát SSE (hoạt động độc lập với Thông báo Windows / DND).
+      try {
+        await this.deps.recordNotifications(events, atIso)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Không lưu được thông báo Jira vào hộp thư: ${redactSecrets(error instanceof Error ? error.message : String(error))}`,
+        )
+      }
+    }
     const payload: JiraSyncEventsPayload = {
       cycleId: this.cycleId,
-      at: new Date(startedAt).toISOString(),
+      at: atIso,
       events,
       issueKeys: changedKeys,
       coalesced,

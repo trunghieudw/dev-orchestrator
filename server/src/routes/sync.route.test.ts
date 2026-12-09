@@ -8,6 +8,7 @@ import express from 'express'
 import { createApp } from '../app'
 import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { EventHub, formatSseFrame } from '../services/event-hub'
+import { appendJiraNotifications } from '../services/jira-notifications.service'
 import { readJiraSyncConfig, updateJiraSyncConfig } from '../services/jira-sync-config.service'
 import { createEventsRouter } from './sync.route'
 
@@ -226,6 +227,49 @@ describe('Jira sync routes & config (createApp)', { concurrency: false }, () => 
         body: JSON.stringify({ visible: 'yes' }),
       })
       assert.equal(badVisibility.status, 400)
+
+      // Hộp thư Chuông thông báo (GET / read / read-all / DELETE)
+      await appendJiraNotifications(
+        [
+          {
+            type: 'status_changed',
+            issueKey: 'ACME-900',
+            issueSummary: 'Test notification',
+            message: 'In Progress → Re-open',
+            notify: true,
+          },
+          {
+            type: 'comment_added',
+            issueKey: 'ACME-901',
+            issueSummary: 'Another task',
+            message: 'Có 1 bình luận mới',
+            notify: true,
+          },
+        ],
+        '2026-12-09T10:00:00.000Z',
+      )
+
+      const listRes = (await (await fetch(`${baseUrl}/api/sync/jira/notifications`)).json()) as {
+        items: Array<{ id: string; issueKey: string; read: boolean }>
+        unreadCount: number
+      }
+      assert.equal(listRes.unreadCount, 2)
+      assert.equal(listRes.items.length, 2)
+
+      const readOne = (await (
+        await fetch(`${baseUrl}/api/sync/jira/notifications/${listRes.items[0]!.id}/read`, { method: 'POST' })
+      ).json()) as { unreadCount: number }
+      assert.equal(readOne.unreadCount, 1)
+
+      const readAll = (await (
+        await fetch(`${baseUrl}/api/sync/jira/notifications/read-all`, { method: 'POST' })
+      ).json()) as { unreadCount: number }
+      assert.equal(readAll.unreadCount, 0)
+
+      const cleared = (await (
+        await fetch(`${baseUrl}/api/sync/jira/notifications`, { method: 'DELETE' })
+      ).json()) as { items: unknown[]; unreadCount: number }
+      assert.deepEqual(cleared, { items: [], unreadCount: 0 })
     } finally {
       await close(server)
     }
@@ -273,6 +317,14 @@ describe('Jira sync routes & config (createApp)', { concurrency: false }, () => 
       assert.match(stream.headers.get('content-type') ?? '', /^text\/event-stream/)
       const text = await readUntil(stream.body!.getReader(), (t) => t.includes('event: jira:sync-status'))
       assert.ok(text.includes('"state":"demo"'))
+
+      const demoNotifs = (await (await fetch(`${baseUrl}/api/sync/jira/notifications`)).json()) as {
+        items: Array<{ issueKey: string; read: boolean }>
+        unreadCount: number
+      }
+      assert.equal(demoNotifs.items.length, 3)
+      assert.equal(demoNotifs.unreadCount, 2)
+      assert.equal(demoNotifs.items[0]!.issueKey, 'ACME-1042')
 
       await fs.access(path.join(tmpHome, 'data', 'jira-sync.config.json')).then(
         () => assert.fail('Demo Mode must not write jira-sync.config.json'),

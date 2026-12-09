@@ -1215,3 +1215,21 @@ export type JiraSyncTriggerResult = {
   retryAfterSec?: number
   status: JiraSyncStatus
 }
+
+export type JiraNotificationItem = {
+  id: string
+  type: JiraSyncEventType
+  issueKey: string
+  issueSummary: string
+  message: string
+  fromStatus?: string
+  toStatus?: string
+  commentCount?: number
+  createdAt: string
+  read: boolean
+}
+
+export type JiraNotificationsListResponse = {
+  items: JiraNotificationItem[]
+  unreadCount: number
+}

@@ -192,7 +192,11 @@ export function JiraSyncSettingsSection({ reloadKey, onNotify }: Props) {
             void save(buildDndTogglePatch(config), config.dnd ? 'Đã tắt chế độ Im lặng' : 'Đã bật chế độ Im lặng (DND)')
           }
           className={`btn btn-xs ${config.dnd ? 'btn-primary' : 'btn-soft'}`}
-          title={config.dnd ? 'Đang im lặng: không hiện thông báo Windows' : 'Tạm ngưng mọi thông báo Windows'}
+          title={
+            config.dnd
+              ? 'Đang im lặng: tắt popup Windows (Chuông trong app vẫn nhận thay đổi)'
+              : 'Tạm tắt popup Windows (Chuông trong app vẫn nhận thay đổi)'
+          }
         >
           {config.dnd ? <BellOff size={13} strokeWidth={1.75} /> : <Bell size={13} strokeWidth={1.75} />}
           {config.dnd ? 'Đang im lặng (DND)' : 'Im lặng (DND)'}
@@ -288,8 +292,8 @@ export function JiraSyncSettingsSection({ reloadKey, onNotify }: Props) {
           title="Thông báo Windows"
           subtitle={
             isDesktop
-              ? 'Hiện toast khi cửa sổ không được focus hoặc đang ẩn dưới System Tray'
-              : 'Chỉ áp dụng cho app desktop. Trên trình duyệt, tùy chọn này chỉ để tham khảo.'
+              ? 'Hiện popup góc màn hình Windows khi ẩn app. Tắt mục này không ảnh hưởng Chuông thông báo trong app.'
+              : 'Chỉ áp dụng cho app desktop. Thay đổi Jira vẫn luôn được lưu trong Chuông thông báo.'
           }
         >
           <ToggleButton
@@ -312,7 +316,7 @@ export function JiraSyncSettingsSection({ reloadKey, onNotify }: Props) {
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-[13.5px] font-medium text-[#111111]">Loại sự kiện muốn nhận</p>
-              <p className="text-[12px] text-[#71717A]">Chỉ các loại được chọn mới hiện thông báo</p>
+              <p className="text-[12px] text-[#71717A]">Áp dụng cho cả Chuông thông báo trong app và popup Windows</p>
             </div>
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Loại sự kiện muốn nhận">
@@ -343,7 +347,9 @@ export function JiraSyncSettingsSection({ reloadKey, onNotify }: Props) {
             </p>
           ) : null}
           {config.dnd ? (
-            <p className="mt-2 text-[12px] text-[#71717A]">Đang bật Im lặng (DND): tạm ngưng mọi thông báo Windows.</p>
+            <p className="mt-2 text-[12px] text-[#71717A]">
+              Đang bật Im lặng (DND): tạm tắt popup Windows; mọi thay đổi vẫn được lưu trong Chuông thông báo.
+            </p>
           ) : null}
         </div>
       </div>

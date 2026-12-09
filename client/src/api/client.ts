@@ -18,6 +18,7 @@ import type {
   GitResponse,
   HealthResponse,
   HttpMethod,
+  JiraNotificationsListResponse,
   JiraSyncConfig,
   JiraSyncConfigPatch,
   JiraSyncStatus,
@@ -610,6 +611,22 @@ export function triggerJiraSync(): Promise<JiraSyncTriggerResult> {
 
 export function postJiraSyncVisibility(visible: boolean): Promise<JiraSyncStatus> {
   return request('/api/sync/jira/visibility', { method: 'POST', body: JSON.stringify({ visible }) })
+}
+
+export function getJiraNotifications(): Promise<JiraNotificationsListResponse> {
+  return request('/api/sync/jira/notifications')
+}
+
+export function markJiraNotificationRead(id: string): Promise<JiraNotificationsListResponse> {
+  return request(`/api/sync/jira/notifications/${encodeURIComponent(id)}/read`, { method: 'POST', body: '{}' })
+}
+
+export function markAllJiraNotificationsRead(): Promise<JiraNotificationsListResponse> {
+  return request('/api/sync/jira/notifications/read-all', { method: 'POST', body: '{}' })
+}
+
+export function clearJiraNotifications(): Promise<JiraNotificationsListResponse> {
+  return request('/api/sync/jira/notifications', { method: 'DELETE' })
 }
 
 export function errorText(error: unknown): string {

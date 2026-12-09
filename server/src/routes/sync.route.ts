@@ -1,6 +1,12 @@
 import { Router, type RequestHandler } from 'express'
 import { z } from 'zod'
 import { eventHub, formatSseFrame, type EventHub } from '../services/event-hub'
+import {
+  clearJiraNotifications,
+  listJiraNotifications,
+  markAllJiraNotificationsRead,
+  markJiraNotificationRead,
+} from '../services/jira-notifications.service'
 import { readJiraSyncConfig, updateJiraSyncConfig } from '../services/jira-sync-config.service'
 import { jiraSyncService, type JiraSyncService } from '../services/jira-sync.service'
 
@@ -93,6 +99,38 @@ export function createSyncRouter(service: JiraSyncService = jiraSyncService): Ro
     try {
       const body = visibilitySchema.parse(req.body ?? {})
       res.json(service.setVisibility(body.visible))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.get('/jira/notifications', async (_req, res, next) => {
+    try {
+      res.json(await listJiraNotifications())
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.post('/jira/notifications/read-all', async (_req, res, next) => {
+    try {
+      res.json(await markAllJiraNotificationsRead())
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.post('/jira/notifications/:id/read', async (req, res, next) => {
+    try {
+      res.json(await markJiraNotificationRead(String(req.params.id ?? '')))
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.delete('/jira/notifications', async (_req, res, next) => {
+    try {
+      res.json(await clearJiraNotifications())
     } catch (error) {
       next(error)
     }

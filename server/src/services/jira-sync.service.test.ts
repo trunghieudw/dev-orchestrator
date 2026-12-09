@@ -47,6 +47,7 @@ function harness(options: { config?: Partial<JiraSyncConfig>; demo?: boolean; pa
   let config: JiraSyncConfig = { ...defaultJiraSyncConfig(), ...options.config }
   const timers: Array<{ id: number; fn: () => void; ms: number; cleared: boolean }> = []
   const published: Array<{ event: string; data: unknown }> = []
+  const recorded: Array<{ events: JiraSyncEventsPayload['events']; at: string }> = []
   const logs: string[] = []
   const searches: string[] = []
   let nextId = 1
@@ -67,6 +68,9 @@ function harness(options: { config?: Partial<JiraSyncConfig>; demo?: boolean; pa
       searches.push(jql)
       return { issues: await searchImpl(jql), truncated: false }
     },
+    recordNotifications: async (events, at) => {
+      recorded.push({ events: JSON.parse(JSON.stringify(events)), at })
+    },
     publish: (event, data) => published.push({ event, data: JSON.parse(JSON.stringify(data)) }),
     log: (_level, message) => logs.push(message),
     setTimer: (fn, ms) => {
@@ -83,6 +87,7 @@ function harness(options: { config?: Partial<JiraSyncConfig>; demo?: boolean; pa
   return {
     service,
     published,
+    recorded,
     logs,
     searches,
     state,
@@ -496,6 +501,32 @@ describe('JiraSyncService — backoff, guards & lifecycle', () => {
     assert.equal(blob.includes('192.0.2.10'), false)
     assert.equal(/authorization|bearer/i.test(blob), false)
     assert.equal(h.service.getStatus().lastError?.message, 'Lỗi không xác định khi đồng bộ Jira')
+    h.service.stop()
+  })
+
+  it('records notifications to the in-app Bell inbox even when desktopNotifications is false and dnd is true', async () => {
+    const h = harness({ config: { desktopNotifications: false, dnd: true } })
+    h.onSearch(async () => [issue({ key: 'ACME-77', status: 'In Progress', comments: 0 })])
+    h.service.start()
+    await h.service.runCycle()
+    assert.equal(h.recorded.length, 0, 'baseline must not record notifications')
+
+    h.onSearch(async () => [
+      issue({
+        key: 'ACME-77',
+        status: 'Re-open',
+        updated: '2026-01-01T10:05:00.000+0700',
+        comments: 1,
+        commentAuthors: [OTHER],
+      }),
+    ])
+    await h.service.runCycle()
+    assert.equal(h.recorded.length, 1)
+    assert.equal(h.recorded[0]!.events.length, 2)
+    assert.deepEqual(
+      h.recorded[0]!.events.map((event) => event.type),
+      ['status_changed', 'comment_added'],
+    )
     h.service.stop()
   })
 })

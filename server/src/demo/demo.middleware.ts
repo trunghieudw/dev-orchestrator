@@ -2,6 +2,7 @@ import type express from 'express'
 import { createEventStreamHandler } from '../routes/sync.route'
 import { EventHub } from '../services/event-hub'
 import { applyJiraSyncConfigPatch, defaultJiraSyncConfig } from '../services/jira-sync-config.service'
+import type { JiraNotificationItem } from '../services/jira-notifications.service'
 import { ApiError } from '../utils/http'
 import type { JiraSyncStatus } from '../services/jira-sync.service'
 import { buildDemoFixtures } from './demo-fixtures'
@@ -21,6 +22,43 @@ function demoJiraSyncStatus(): JiraSyncStatus {
     consecutiveFailures: 0,
     lastError: null,
   }
+}
+
+function demoJiraNotifications(): { items: JiraNotificationItem[]; unreadCount: number } {
+  const now = Date.now()
+  const items: JiraNotificationItem[] = [
+    {
+      id: 'demo-notif-1',
+      type: 'comment_added',
+      issueKey: 'ACME-1042',
+      issueSummary: 'Implement Batch Receipt API & Idempotency Guard',
+      message: 'Có 1 bình luận mới từ QA',
+      commentCount: 4,
+      createdAt: new Date(now - 4 * 60_000).toISOString(),
+      read: false,
+    },
+    {
+      id: 'demo-notif-2',
+      type: 'status_changed',
+      issueKey: 'ACME-1048',
+      issueSummary: 'Fix warehouse stock decimal rounding on goods receipt',
+      message: 'Chờ kiểm → Re-open',
+      fromStatus: 'Chờ kiểm',
+      toStatus: 'Re-open',
+      createdAt: new Date(now - 22 * 60_000).toISOString(),
+      read: false,
+    },
+    {
+      id: 'demo-notif-3',
+      type: 'assigned_to_me',
+      issueKey: 'ACME-1051',
+      issueSummary: 'Export daily warehouse reconciliation report (CSV)',
+      message: 'Vừa được giao cho bạn',
+      createdAt: new Date(now - 2 * 3600_000).toISOString(),
+      read: true,
+    },
+  ]
+  return { items, unreadCount: items.filter((item) => !item.read).length }
 }
 
 // Hub riêng không bao giờ publish: client Demo vẫn mở được stream mà không nhận sự kiện Jira thật.
@@ -302,6 +340,27 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     }
     if (method === 'POST' && p === '/sync/jira/visibility') {
       res.json(demoJiraSyncStatus())
+      return
+    }
+    if (method === 'GET' && p === '/sync/jira/notifications') {
+      res.json(demoJiraNotifications())
+      return
+    }
+    if (method === 'POST' && p === '/sync/jira/notifications/read-all') {
+      const demo = demoJiraNotifications()
+      res.json({ items: demo.items.map((item) => ({ ...item, read: true })), unreadCount: 0 })
+      return
+    }
+    const notifReadMatch = p.match(/^\/sync\/jira\/notifications\/([^/]+)\/read$/)
+    if (method === 'POST' && notifReadMatch) {
+      const targetId = safeDecode(notifReadMatch[1]!) ?? ''
+      const demo = demoJiraNotifications()
+      const items = demo.items.map((item) => (item.id === targetId ? { ...item, read: true } : item))
+      res.json({ items, unreadCount: items.filter((item) => !item.read).length })
+      return
+    }
+    if (method === 'DELETE' && p === '/sync/jira/notifications') {
+      res.json({ items: [], unreadCount: 0 })
       return
     }
 
