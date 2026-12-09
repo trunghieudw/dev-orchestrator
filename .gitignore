@@ -5,6 +5,7 @@ client/dist/
 server/dist/
 desktop/dist/
 desktop/resources/
+_site/
 *.tsbuildinfo
 *.log
 

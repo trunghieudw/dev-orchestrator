@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dev Orchestrator — Local-First Workspace for Developers</title>
+    <meta
+      name="description"
+      content="Stop juggling Jira, Confluence, Git, API tests, and timesheets. Ship code in one local-first Windows desktop workspace running strictly on 127.0.0.1."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Dev Orchestrator — Local-First Workspace for Developers" />
+    <meta
+      property="og:description"
+      content="Jira Data Center, Confluence, Git conflict check, Swagger/Postman v2.1 API test, Daily Logwork 9h & Live Sync in one monochrome local-first app."
+    />
+    <meta property="og:image" content="https://trunghieudw.github.io/dev-orchestrator/assets/brand/social-preview.png" />
+    <meta property="og:url" content="https://trunghieudw.github.io/dev-orchestrator/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="./assets/brand/public/favicon.svg" />
+    <link rel="icon" href="./assets/brand/public/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="./assets/brand/public/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top" aria-label="Dev Orchestrator home">
+          <img
+            src="./assets/brand/public/brand/logo-full-dark.svg"
+            alt="Dev Orchestrator"
+            class="brand-logo logo-light"
+            height="28"
+          />
+          <img
+            src="./assets/brand/public/brand/logo-full-light.svg"
+            alt="Dev Orchestrator"
+            class="brand-logo logo-dark"
+            height="28"
+          />
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#workflow" data-i18n="nav.workflow">Workflow</a>
+          <a href="#showcase" data-i18n="nav.showcase">Screenshots</a>
+          <a href="#security" data-i18n="nav.security">Local-First</a>
+          <a href="#install" data-i18n="nav.install">Install</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator" target="_blank" rel="noreferrer">GitHub ↗</a>
+        </nav>
+
+        <div class="topbar-actions">
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn" data-lang="en" aria-pressed="true">EN</button>
+            <button type="button" class="lang-btn" data-lang="vi" aria-pressed="false">VI</button>
+          </div>
+          <button type="button" id="theme-toggle" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">
+            <span class="theme-icon" aria-hidden="true">◐</span>
+          </button>
+          <a
+            id="nav-download-btn"
+            href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+            class="btn btn-primary btn-sm"
+            data-i18n="nav.download"
+          >
+            Download
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero">
+        <div class="dot-grid" aria-hidden="true"></div>
+        <div class="container hero-inner">
+          <div class="release-pill-row">
+            <a
+              id="hero-release-pill"
+              href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              class="pill-badge"
+            >
+              <span class="status-dot"></span>
+              <span id="hero-release-text">Latest Release · Windows x64</span>
+            </a>
+            <span class="pill-badge pill-muted">MIT License</span>
+            <span class="pill-badge pill-muted">127.0.0.1 · Zero Telemetry</span>
+          </div>
+
+          <h1 class="hero-title" data-i18n="hero.title">
+            Stop juggling Jira, Git, API tests, and timesheets.
+          </h1>
+          <p class="hero-subtitle" data-i18n="hero.subtitle">
+            Dev Orchestrator unifies Jira Data Center, Confluence specs, Git conflict checks, Swagger &amp; Postman v2.1
+            API testing, Daily Logwork 9h, and native Windows notifications into one calm, local-first workspace.
+          </p>
+
+          <div class="hero-cta">
+            <a
+              id="hero-download-exe"
+              href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+              class="btn btn-primary btn-lg"
+            >
+              <span id="hero-download-label" data-i18n="hero.ctaDownload">Download Windows Installer (.exe)</span>
+              <span id="hero-download-meta" class="btn-meta"></span>
+            </a>
+            <a
+              href="https://github.com/trunghieudw/dev-orchestrator"
+              target="_blank"
+              rel="noreferrer"
+              class="btn btn-soft btn-lg"
+              data-i18n="hero.ctaGithub"
+            >
+              View on GitHub ↗
+            </a>
+          </div>
+
+          <div class="hero-chips">
+            <span class="chip">Task Pack &amp; Git</span>
+            <span class="chip">Swagger &amp; Postman v2.1</span>
+            <span class="chip">Daily Logwork 9h</span>
+            <span class="chip">Quick Task Audit</span>
+            <span class="chip">Jira Live Sync</span>
+          </div>
+
+          <div class="hero-preview">
+            <button type="button" class="screenshot-trigger" data-zoom-src="./assets/screenshots/01-overview-dashboard.png" data-zoom-caption="Overview Dashboard — Daily progress, 52-week heatmap & quick actions">
+              <img
+                src="./assets/screenshots/01-overview-dashboard.png"
+                alt="Dev Orchestrator Overview Dashboard"
+                loading="eager"
+              />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Workflow Pillars -->
+      <section id="workflow" class="section">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="workflow.eyebrow">ONE DAILY ENGINEERING LOOP</span>
+            <h2 data-i18n="workflow.title">Built around a developer's real workday</h2>
+            <p data-i18n="workflow.desc">
+              From morning standup triage to coding, API verification, QA handoff, and end-of-day 9h logwork—without
+              leaving your local machine.
+            </p>
+          </div>
+
+          <div class="grid-3">
+            <article class="card">
+              <div class="card-num">01</div>
+              <h3 data-i18n="f1.title">Morning Daily Report &amp; Triage</h3>
+              <p data-i18n="f1.desc">
+                Aggregates yesterday's progress across Jira Done transitions, local Git commits, worklogs, and Dev Notes.
+                Pick &amp; Start open bugs/tasks and copy Confluence-ready standup rows in 1 click.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-num">02</div>
+              <h3 data-i18n="f2.title">Task Workspace &amp; Task Pack</h3>
+              <p data-i18n="f2.desc">
+                Pulls Jira + parent context, converts Confluence HTML to GFM Markdown, embeds Jira attachments and Ctrl+V
+                images, exports spec.md &amp; kickoff-prompt.md, and creates clean task branches per repo.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-num">03</div>
+              <h3 data-i18n="f3.title">API Test &amp; Postman v2.1</h3>
+              <p data-i18n="f3.desc">
+                Filters Swagger endpoints from your backend git diff, fetches JWT tokens in 1 click, proxies requests
+                without CORS (supports self-signed TLS), guards Staging writes, and exports sanitized Postman v2.1 collections.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-num">04</div>
+              <h3 data-i18n="f4.title">Conflict Check &amp; Smart QA Handoff</h3>
+              <p data-i18n="f4.desc">
+                Simulates read-only merges against origin/staging via git merge-tree, generates QA handoff comments with
+                API test evidence, auto-sets missing Original Estimate, and transitions + assigns back to reporter.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-num">05</div>
+              <h3 data-i18n="f5.title">Quick Task Audit &amp; Daily Logwork 9h</h3>
+              <p data-i18n="f5.desc">
+                Verify done tasks with 4 checks (Staging, Logwork, QA, API), safely clean merged local branches with git
+                branch -d, and balance your 9h worklog day with batch submit + 1-click undo.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-num">06</div>
+              <h3 data-i18n="f6.title">Jira Live Sync &amp; Floating Notes</h3>
+              <p data-i18n="f6.desc">
+                Delta polling over local SSE (no webhooks required) with native Windows tray notifications, DND mode,
+                emergency multi-repo WIP stash snapshots, and an always-ready Alt+N scratchpad.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Interactive Showcase -->
+      <section id="showcase" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="showcase.eyebrow">PRODUCT TOUR</span>
+            <h2 data-i18n="showcase.title">Clean monochrome UI, zero clutter</h2>
+            <p data-i18n="showcase.desc">
+              Click any tab below to inspect real demo screens (captured with isolated ACME demo fixtures). Click an
+              image to zoom.
+            </p>
+          </div>
+
+          <div class="seg-tabs" role="tablist" aria-label="Product screenshots">
+            <button type="button" role="tab" aria-selected="true" class="seg-btn" data-shot="0" data-i18n="shot.t0">
+              Overview &amp; Heatmap
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-shot="1" data-i18n="shot.t1">
+              Task Workspace &amp; API Test
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-shot="2" data-i18n="shot.t2">
+              Morning Daily Report
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-shot="3" data-i18n="shot.t3">
+              Daily Logwork 9h &amp; Notes
+            </button>
+          </div>
+
+          <div class="showcase-frame">
+            <button type="button" id="showcase-zoom" class="screenshot-trigger" data-zoom-src="./assets/screenshots/01-overview-dashboard.png" data-zoom-caption="Overview Dashboard">
+              <img
+                id="showcase-img"
+                src="./assets/screenshots/01-overview-dashboard.png"
+                alt="Dev Orchestrator screenshot"
+              />
+            </button>
+            <div class="showcase-caption">
+              <span id="showcase-caption-text">Overview Dashboard — Daily 9h progress, 52-week activity heatmap, and morning action banner.</span>
+              <span class="caption-hint" data-i18n="showcase.zoomHint">Click image to enlarge</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Local-First & Security -->
+      <section id="security" class="section">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="sec.eyebrow">PRIVACY &amp; SAFETY</span>
+            <h2 data-i18n="sec.title">Local-first by architecture, zero cloud lock-in</h2>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h3 data-i18n="sec.c1Title">Strictly 127.0.0.1 &amp; Isolated Storage</h3>
+              <ul class="clean-list">
+                <li data-i18n="sec.c1Item1">Embedded Node.js server binds strictly to loopback <code>127.0.0.1</code> with CORS + Origin CSRF protection.</li>
+                <li data-i18n="sec.c1Item2">PATs, workspace configs, notes, and API environments stay in <code>%USERPROFILE%\.dev-orchestrator\</code> — never inside your Git repositories.</li>
+                <li data-i18n="sec.c1Item3">Zero analytics, zero telemetry, zero third-party proxy servers.</li>
+              </ul>
+            </div>
+
+            <div class="card">
+              <h3 data-i18n="sec.c2Title">Safe Git &amp; Redacted Exports</h3>
+              <ul class="clean-list">
+                <li data-i18n="sec.c2Item1">Pre-Push Conflict Check uses read-only <code>git merge-tree</code> — never modifies your working tree or current branch.</li>
+                <li data-i18n="sec.c2Item2">Local branch cleanup only runs <code>git branch -d</code> after verifying Done status + staging ancestry (never <code>-D</code>).</li>
+                <li data-i18n="sec.c2Item3">Exported Postman v2.1 collections and QA Handoff snippets automatically redact Bearer tokens, cookies, and passwords.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Install & Artifacts -->
+      <section id="install" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow" data-i18n="install.eyebrow">GET STARTED</span>
+            <h2 data-i18n="install.title">Install on Windows in under 2 minutes</h2>
+            <p data-i18n="install.desc">
+              Download the signed desktop installer from GitHub Releases, or run directly from source with Node.js 20+.
+            </p>
+          </div>
+
+          <div class="grid-2">
+            <div class="card install-card">
+              <div class="install-head">
+                <h3 data-i18n="install.optA">Option A — Windows Installer (.exe)</h3>
+                <span id="release-version-badge" class="pill-badge pill-muted">Latest</span>
+              </div>
+              <p class="muted" id="release-published-at" data-i18n="install.optADesc">
+                Includes embedded local server, System Tray, optional auto-launch, and GitHub auto-updates.
+              </p>
+
+              <div class="artifact-list" id="artifact-list">
+                <a
+                  id="artifact-exe"
+                  href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+                  class="artifact-row"
+                >
+                  <span class="mono">Dev-Orchestrator-Setup.exe</span>
+                  <span class="artifact-meta" id="artifact-exe-size">Installer →</span>
+                </a>
+                <a
+                  id="artifact-sha"
+                  href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+                  class="artifact-row"
+                >
+                  <span class="mono">SHA256SUMS.txt</span>
+                  <span class="artifact-meta">Checksum →</span>
+                </a>
+                <a
+                  id="artifact-cer"
+                  href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+                  class="artifact-row"
+                >
+                  <span class="mono">LeTrungHieu-CodeSign.cer</span>
+                  <span class="artifact-meta">Root Cert →</span>
+                </a>
+                <a
+                  id="artifact-cert-script"
+                  href="https://github.com/trunghieudw/dev-orchestrator/releases/latest"
+                  class="artifact-row"
+                >
+                  <span class="mono">install-cert.ps1</span>
+                  <span class="artifact-meta">Trust Script →</span>
+                </a>
+              </div>
+
+              <div class="code-box">
+                <div class="code-box-head">
+                  <span data-i18n="install.certNote">Optional: trust publisher cert once (PowerShell)</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy="powershell -ExecutionPolicy Bypass -File .\install-cert.ps1"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre><code>powershell -ExecutionPolicy Bypass -File .\install-cert.ps1</code></pre>
+              </div>
+            </div>
+
+            <div class="card install-card">
+              <div class="install-head">
+                <h3 data-i18n="install.optB">Option B — Run from Source</h3>
+                <span class="pill-badge pill-muted">Node.js ≥ 20</span>
+              </div>
+              <p class="muted" data-i18n="install.optBDesc">
+                Single-Server Mode serves both API and React UI on <code>http://127.0.0.1:3456</code>.
+              </p>
+
+              <div class="code-box">
+                <div class="code-box-head">
+                  <span>Single-Server Mode</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy="git clone https://github.com/trunghieudw/dev-orchestrator.git&#10;cd dev-orchestrator&#10;npm install&#10;npm run start:prod"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre><code>git clone https://github.com/trunghieudw/dev-orchestrator.git
+cd dev-orchestrator
+npm install
+npm run start:prod</code></pre>
+              </div>
+
+              <div class="code-box">
+                <div class="code-box-head">
+                  <span data-i18n="install.demoLabel">Try Demo Mode without Jira PAT</span>
+                  <button type="button" class="copy-btn" data-copy="npm run demo:start">Copy</button>
+                </div>
+                <pre><code>npm run demo:start</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div class="footer-left">
+          <strong>Dev Orchestrator</strong>
+          <span>· Local-First · MIT License · Crafted by Lê Trung Hiếu</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/trunghieudw/dev-orchestrator" target="_blank" rel="noreferrer">Repository</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator/releases" target="_blank" rel="noreferrer">Releases</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator/blob/main/docs/install-guide.md" target="_blank" rel="noreferrer">Install Guide</a>
+          <a href="https://github.com/trunghieudw/dev-orchestrator/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Lightbox Modal -->
+    <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Screenshot preview">
+      <button type="button" id="lightbox-close" class="lightbox-close" aria-label="Close preview">✕</button>
+      <figure class="lightbox-content">
+        <img id="lightbox-img" src="" alt="" />
+        <figcaption id="lightbox-caption"></figcaption>
+      </figure>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
