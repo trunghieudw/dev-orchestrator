@@ -1,7 +1,7 @@
 {
   "name": "client",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
   "license": "MIT",
   "homepage": "https://github.com/trunghieudw/dev-orchestrator",

@@ -7,10 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-11
+
+### Added
+
+- **In-App Jira Notification Bell Inbox:** Replaced the single-purpose DND bell in the Sidebar with a persistent local notification inbox (`%USERPROFILE%\.dev-orchestrator\data\jira-notifications.json`, `schemaVersion: 1`, up to 100 entries) with unread badge, click-to-open task, mark read / read all / clear, and a separate Windows toast DND toggle inside the popover so changes are never missed when Windows notifications are muted.
+- **Post-Logwork Updates, Reviewer Picker & Worklog Editing:**
+  - Added `PUT /api/jira/tasks/:key/worklogs/:worklogId` (`updateWorklog`) with owner verification and inline worklog edit controls in both `WorklogPanel` and `DailyLogworkPage` Section A.
+  - Added `GET /api/jira/tasks/:key/assignable-users?q=...` and a searchable custom reviewer/assignee picker in `WorklogPanel`.
+  - Enriched `DailyLogworkPage` Section A (already-logged tasks) with current Jira status badge, current assignee, 1-click transition/handoff button (deduplicated per task), edit worklog, and jump-to-Workspace action.
+- **GitHub Pages Landing & Download Site:** Added monochrome Grok-styled static site (`site/`) and `.github/workflows/pages.yml` with pre-baked `latest-release.json` to eliminate GitHub API rate-limit errors on shared office networks.
+
+### Fixed
+
+- **Independent Handoff After Logwork:** Moved the direct handoff action button in `WorklogPanel` outside the optional QA comment toggle and decoupled reviewer reassignment from status transitions, so already-logged tasks can be transitioned or reassigned directly without logging additional time or writing a QA comment.
+- **Immediate UI Sync After Logwork/Handoff:** Refreshed the open task context header, inbox, daily 9h progress badge, and sprint badge immediately after worklog edits, deletions, transitions, or reviewer changes.
+- **Daily Logwork Auto-Handoff Warnings:** Surfaced `run.warning` in `DailyLogworkPage` toast even when all worklog rows succeed (`submitted`) so failed transitions or assignments are never silently hidden.
+- **Safe Restart Guard & Deduplication:** Extended `activeSubmissions` tracking (`server/src/utils/active-submissions.ts`) across worklog create/edit/delete, batch undo, and direct handoff, and deduplicated `getIssueHandoffMeta` lookups when one task has multiple worklogs on the same day.
+
+## [1.0.2] - 2026-12-09
+
 ### Added
 
 - **Per-repo base branch:** Each repo in the setup wizard can now set its own base branch (for example `origin/develop` for the backend and `origin/staging` for the frontend). Leaving it blank keeps the shared base branch. **Kiểm tra** on a repo now suggests the `origin/*` branches already on the machine, with `develop`, `staging`, and `main` listed first.
 - **Choose the base branch at checkout:** In `Cấu hình Task Pack & Git`, every repo has a **Tạo từ nhánh gốc** field, pre-filled from the repo setting, with `origin/*` suggestions and a **Mặc định** button to restore it. `kickoff-prompt.md` lists the base branch for each repo.
+- **Task Workspace Polish:** Instant SWR context caching when switching tasks, collapsible task notes with inline delete, clickable Jira key + copy + live header timer controls, and `Alt+1..4` pane shortcuts.
 
 ### Changed
 
