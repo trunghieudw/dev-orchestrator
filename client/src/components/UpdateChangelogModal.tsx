@@ -61,7 +61,10 @@ export function UpdateChangelogModal({
     setBusy(true)
     setInstallBlockMsg(null)
     try {
-      await onDownload()
+      const next = await onDownload()
+      if (next?.status === 'error') {
+        onNotify(next.error || 'Tải bản cập nhật thất bại', 'err')
+      }
     } catch (error) {
       onNotify(error instanceof Error ? error.message : 'Tải bản cập nhật thất bại', 'err')
     } finally {
@@ -112,11 +115,15 @@ export function UpdateChangelogModal({
                 ? 'Gói cài đặt mới đã tải xong và sẵn sàng áp dụng.'
                 : state.status === 'downloading'
                   ? 'Đang tải gói cập nhật từ GitHub Releases...'
-                  : state.status === 'floor-blocked'
-                    ? 'Phiên bản hiện tại nằm dưới sàn cập nhật tự động.'
-                    : state.status === 'available'
-                      ? 'Đã có bản phát hành mới trên GitHub Releases.'
-                      : 'Tự động kiểm tra và xác thực SHA-512 qua GitHub Releases.'}
+                  : state.status === 'checking'
+                    ? 'Đang kiểm tra bản phát hành mới trên GitHub Releases...'
+                    : state.status === 'floor-blocked'
+                      ? 'Phiên bản hiện tại nằm dưới sàn cập nhật tự động.'
+                      : state.status === 'available'
+                        ? 'Đã có bản phát hành mới trên GitHub Releases.'
+                        : state.status === 'error'
+                          ? 'Không thể hoàn tất bước cập nhật. Xem chi tiết lỗi bên dưới.'
+                          : 'Tự động kiểm tra và xác thực SHA-512 qua GitHub Releases.'}
             </p>
           </div>
           <button
@@ -208,6 +215,15 @@ export function UpdateChangelogModal({
                 <ArrowDownToLine size={13.5} strokeWidth={1.6} />
                 <span>Tải bản cập nhật</span>
               </button>
+            ) : state.status === 'downloading' ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#111111] px-4 text-[12px] font-medium tabular-nums text-white opacity-75"
+              >
+                <ArrowDownToLine size={13.5} strokeWidth={1.6} />
+                <span>Đang tải ({state.downloadPercent}%)...</span>
+              </button>
             ) : state.status === 'downloaded' ? (
               <button
                 type="button"
@@ -230,12 +246,18 @@ export function UpdateChangelogModal({
             ) : (
               <button
                 type="button"
-                disabled={busy || state.status === 'checking' || state.status === 'downloading'}
+                disabled={busy || state.status === 'checking'}
                 onClick={() => void handleCheck()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#111111] px-4 text-[12px] font-medium text-white transition-colors hover:bg-[#27272A] disabled:opacity-60"
               >
                 <RefreshCw size={13} strokeWidth={1.6} className={state.status === 'checking' ? 'animate-spin' : ''} />
-                <span>{state.status === 'checking' ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật'}</span>
+                <span>
+                  {state.status === 'checking'
+                    ? 'Đang kiểm tra...'
+                    : state.status === 'error'
+                      ? 'Thử kiểm tra lại'
+                      : 'Kiểm tra cập nhật'}
+                </span>
               </button>
             )}
           </div>

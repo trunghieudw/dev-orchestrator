@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "Electron desktop shell for Dev Orchestrator",
   "author": "Lê Trung Hiếu <trunghieudw@users.noreply.github.com>",
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit --pretty false",
     "build": "tsc --noEmit --pretty false && tsc",
     "dev": "npm run build && electron .",
-    "test": "tsx --test src/backup.test.ts src/settings.test.ts src/version-floor.test.ts src/jira-notify.test.ts"
+    "test": "tsx --test src/backup.test.ts src/settings.test.ts src/version-floor.test.ts src/jira-notify.test.ts src/updater.test.ts"
   },
   "dependencies": {
     "electron-updater": "^6.6.2"

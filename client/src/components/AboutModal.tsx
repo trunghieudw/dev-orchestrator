@@ -3,6 +3,11 @@ import { AlertTriangle, ArrowDownToLine, Check, Copy, Download, ExternalLink, Re
 import { errorText, getDiagnosticsBundle } from '../api/client'
 import type { DesktopUpdateChannel, UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
 import type { AppAboutInfo } from '../types'
+import {
+  resolveAboutUpdateButtonAction,
+  resolveAboutUpdateButtonLabel,
+  resolveAboutUpdateCheckOutcome,
+} from '../utils/desktop-update'
 
 type Props = {
   open: boolean
@@ -278,17 +283,27 @@ export function AboutModal({ open, info, desktop, onClose, onNotify }: Props) {
                 <span className="text-[12px] font-medium text-[#111111]">Cài đặt Desktop</span>
                 <button
                   type="button"
-                  disabled={checkingUpdate}
+                  disabled={checkingUpdate || desktop.updateState?.status === 'checking'}
                   onClick={() => {
+                    if (resolveAboutUpdateButtonAction(desktop.updateState, desktop.hasBadge) === 'open-modal') {
+                      onClose()
+                      desktop.setUpdateModalOpen(true)
+                      return
+                    }
                     setCheckingUpdate(true)
                     void desktop
                       .checkForUpdates()
                       .then((next) => {
-                        if (next && (next.status === 'available' || next.status === 'downloaded' || next.status === 'floor-blocked')) {
+                        const outcome = resolveAboutUpdateCheckOutcome(next)
+                        if (outcome === 'open-modal') {
                           onClose()
                           desktop.setUpdateModalOpen(true)
-                        } else if (next?.status === 'not-available') {
+                        } else if (outcome === 'notify-latest') {
                           onNotify('Bạn đang dùng phiên bản mới nhất', 'ok')
+                        } else if (outcome === 'notify-error-and-open') {
+                          onNotify(next?.error || 'Không kiểm tra được cập nhật', 'err')
+                          onClose()
+                          desktop.setUpdateModalOpen(true)
                         }
                       })
                       .catch((error) => onNotify(errorText(error), 'err'))
@@ -299,9 +314,13 @@ export function AboutModal({ open, info, desktop, onClose, onNotify }: Props) {
                   {desktop.hasBadge ? (
                     <ArrowDownToLine size={12} strokeWidth={1.7} className="text-[#1D8BF1]" />
                   ) : (
-                    <RefreshCw size={12} strokeWidth={1.6} className={checkingUpdate ? 'animate-spin' : ''} />
+                    <RefreshCw
+                      size={12}
+                      strokeWidth={1.6}
+                      className={checkingUpdate || desktop.updateState?.status === 'checking' ? 'animate-spin' : ''}
+                    />
                   )}
-                  <span>{checkingUpdate ? 'Đang kiểm tra...' : desktop.hasBadge ? 'Có bản cập nhật' : 'Kiểm tra cập nhật'}</span>
+                  <span>{resolveAboutUpdateButtonLabel(desktop.updateState, desktop.hasBadge, checkingUpdate)}</span>
                 </button>
               </div>
 

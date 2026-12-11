@@ -23,7 +23,7 @@
   <a href="https://github.com/trunghieudw/dev-orchestrator/releases/latest">
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg" alt="Platform: Windows x64" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-355%20passing-166534.svg" alt="Tests: 355 passing" />
+  <img src="https://img.shields.io/badge/Tests-364%20passing-166534.svg" alt="Tests: 364 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>

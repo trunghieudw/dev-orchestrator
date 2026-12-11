@@ -475,12 +475,9 @@ if (singleInstanceLock) {
         trayController?.refreshMenu()
       },
       onCheckUpdates: () => {
-        void updater?.checkForUpdates().then((state) => {
-          if (state.status === 'available' || state.status === 'floor-blocked' || state.status === 'downloaded') {
-            showMainWindow()
-            mainWindow?.webContents.send('desktop:open-update-modal')
-          }
-        })
+        showMainWindow()
+        mainWindow?.webContents.send('desktop:open-update-modal')
+        void updater?.checkForUpdates()
       },
       onQuitApp: () => {
         void shutdownApp()

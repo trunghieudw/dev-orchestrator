@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-11
+
+### Fixed
+
+- **Desktop Auto-Update Check Race Condition:** `DesktopUpdater.checkForUpdates()` now awaits the asynchronous `handleUpdateAvailable` version-floor check before returning state, coalesces concurrent update checks, preserves `downloading` / `downloaded` states instead of overwriting them back to `checking`, catches `downloadUpdate()` errors cleanly, and guards `safeQuitAndInstall()` until a package is actually downloaded.
+- **About Modal & System Tray Update Triggers:** Clicking the `Có bản cập nhật` / `Cài bản cập nhật` button in `AboutModal` now opens `UpdateChangelogModal` directly instead of looping into another `checkForUpdates()` call; check errors are now surfaced via toast and modal instead of being silently dropped; clicking **Kiểm tra cập nhật...** in the System Tray immediately opens the update modal to display live progress, available updates, up-to-date status, or error details.
+- **Update Modal Progress Clarity:** `UpdateChangelogModal` now shows accurate `checking`, `downloading (X%)`, and retry states on the primary action button and header subtitle.
+
+### Added
+
+- Unit tests in `desktop/src/updater.test.ts` and `client/src/utils/desktop-update.test.ts` covering the auto-update race condition, version-floor blocking, concurrent check coalescing, `activeSubmissions` restart guard, channel switching, and `AboutModal` button routing.
+
 ## [1.0.3] - 2026-12-11
 
 ### Added
