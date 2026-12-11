@@ -166,4 +166,141 @@ describe('daily plan adhoc notes', { concurrency: false }, () => {
     assert.deepEqual(estCalls, [{ key: 'ERP-9103', seconds: 5400 }])
     assert.deepEqual(handoffCalls, ['ERP-9103'])
   })
+
+  it('enriches existing logged worklogs in section A with handoff status, transition need, and reporter re-assignment need', async () => {
+    const now = new Date(2026, 11, 11, 16, 0, 0, 0)
+    const started = formatJiraDcTimestamp(new Date(2026, 11, 11, 9, 0, 0, 0))
+    const plan = await buildDailyPlan('2026-12-11', now, {
+      ...emptyWorklogs,
+      getMyWorklogsByDate: async (date) => ({
+        date,
+        alreadyLoggedSeconds: 9 * 3600,
+        worklogs: [
+          {
+            issueKey: 'ACME-10',
+            id: 'wl-10',
+            summary: 'Fix bug still In Progress',
+            started,
+            created: null,
+            updated: null,
+            timeSpentSeconds: 5 * 3600,
+            timeSpent: '5h',
+            comment: 'Fixed',
+            author: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+            remainingEstimateSeconds: 0,
+          },
+          {
+            issueKey: 'ACME-11',
+            id: 'wl-11',
+            summary: 'Already Waiting QA but still assigned to dev',
+            started,
+            created: null,
+            updated: null,
+            timeSpentSeconds: 4 * 3600,
+            timeSpent: '4h',
+            comment: 'Done dev',
+            author: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+            remainingEstimateSeconds: 0,
+          },
+        ],
+      }),
+      getIssueHandoffMeta: async (key) =>
+        key === 'ACME-10'
+          ? {
+              issueType: 'Bug',
+              subtask: false,
+              statusName: 'In Progress',
+              statusCategory: 'inprogress',
+              originalEstimateSeconds: 18000,
+              reporter: { name: 'qa.lead', key: 'qa.lead', displayName: 'QA Lead', emailAddress: null, accountId: null },
+              assignee: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+            }
+          : {
+              issueType: 'Task',
+              subtask: false,
+              statusName: 'Chờ kiểm',
+              statusCategory: 'inprogress',
+              originalEstimateSeconds: 14400,
+              reporter: { name: 'qa.lead', key: 'qa.lead', displayName: 'QA Lead', emailAddress: null, accountId: null },
+              assignee: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+            },
+    })
+
+    assert.equal(plan.draftEntries.length, 0)
+    const first = plan.existingWorklogs.find((item) => item.issueKey === 'ACME-10')
+    const second = plan.existingWorklogs.find((item) => item.issueKey === 'ACME-11')
+    assert.ok(first)
+    assert.equal(first?.statusName, 'In Progress')
+    assert.equal(first?.needsTransition, true)
+    assert.equal(first?.needsAssignToReporter, true)
+    assert.equal(first?.reporterName, 'QA Lead')
+
+    assert.ok(second)
+    assert.equal(second?.statusName, 'Chờ kiểm')
+    assert.equal(second?.needsTransition, false)
+    assert.equal(second?.needsAssignToReporter, true)
+  })
+
+  it('deduplicates getIssueHandoffMeta calls when one task has multiple worklogs on the same day', async () => {
+    const now = new Date(2026, 11, 11, 16, 0, 0, 0)
+    const morning = formatJiraDcTimestamp(new Date(2026, 11, 11, 8, 30, 0, 0))
+    const afternoon = formatJiraDcTimestamp(new Date(2026, 11, 11, 13, 30, 0, 0))
+    const fetchedKeys: string[] = []
+
+    const plan = await buildDailyPlan('2026-12-11', now, {
+      ...emptyWorklogs,
+      getMyWorklogsByDate: async (date) => ({
+        date,
+        alreadyLoggedSeconds: 4 * 3600,
+        worklogs: [
+          {
+            issueKey: 'ACME-77',
+            id: 'wl-1',
+            summary: 'Multi-slot task',
+            started: morning,
+            created: null,
+            updated: null,
+            timeSpentSeconds: 2 * 3600,
+            timeSpent: '2h',
+            comment: 'Morning',
+            author: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+            remainingEstimateSeconds: 5 * 3600,
+          },
+          {
+            issueKey: 'acme-77',
+            id: 'wl-2',
+            summary: 'Multi-slot task',
+            started: afternoon,
+            created: null,
+            updated: null,
+            timeSpentSeconds: 2 * 3600,
+            timeSpent: '2h',
+            comment: 'Afternoon',
+            author: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+            remainingEstimateSeconds: 5 * 3600,
+          },
+        ],
+      }),
+      getMyInProgressIssues: async () => [
+        { issueKey: 'ACME-77', summary: 'Multi-slot task', status: 'In Progress', remainingEstimateSeconds: 5 * 3600 },
+      ],
+      getIssueHandoffMeta: async (key) => {
+        fetchedKeys.push(key)
+        return {
+          issueType: 'Task',
+          subtask: false,
+          statusName: 'In Progress',
+          statusCategory: 'inprogress',
+          originalEstimateSeconds: 32400,
+          reporter: { name: 'qa.lead', key: 'qa.lead', displayName: 'QA Lead', emailAddress: null, accountId: null },
+          assignee: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+        }
+      },
+    })
+
+    assert.deepEqual(fetchedKeys, ['ACME-77'])
+    assert.equal(plan.existingWorklogs.length, 2)
+    assert.equal(plan.existingWorklogs[0]?.statusName, 'In Progress')
+    assert.equal(plan.existingWorklogs[1]?.statusName, 'In Progress')
+  })
 })

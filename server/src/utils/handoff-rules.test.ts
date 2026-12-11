@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   formatMinutesForJira,
+  isAlreadyAtHandoffStatus,
   resolvePostWorklogRule,
+  sameJiraUser,
   shouldAutoSetEstimate,
   type TransitionCandidate,
 } from './handoff-rules.js'
@@ -77,5 +79,22 @@ describe('formatMinutesForJira & shouldAutoSetEstimate', () => {
     assert.equal(shouldAutoSetEstimate(null), true)
     assert.equal(shouldAutoSetEstimate(0), true)
     assert.equal(shouldAutoSetEstimate(1800), false)
+  })
+})
+
+describe('isAlreadyAtHandoffStatus & sameJiraUser', () => {
+  it('detects when an issue has already reached review or done target', () => {
+    assert.equal(isAlreadyAtHandoffStatus({ statusName: 'Chờ kiểm', statusCategory: 'inprogress', kind: 'review' }), true)
+    assert.equal(isAlreadyAtHandoffStatus({ statusName: 'Done', statusCategory: 'done', kind: 'review' }), true)
+    assert.equal(isAlreadyAtHandoffStatus({ statusName: 'In Progress', statusCategory: 'inprogress', kind: 'review' }), false)
+    assert.equal(isAlreadyAtHandoffStatus({ statusName: 'Chờ kiểm', statusCategory: 'inprogress', kind: 'done' }), false)
+    assert.equal(isAlreadyAtHandoffStatus({ statusName: 'Hoàn thành', statusCategory: 'done', kind: 'done' }), true)
+  })
+
+  it('matches Jira user identities case-insensitively by accountId, name, key, or email', () => {
+    assert.equal(sameJiraUser({ name: 'qa.lead' }, { name: 'QA.LEAD' }), true)
+    assert.equal(sameJiraUser({ accountId: 'acc-1' }, { accountId: 'acc-1' }), true)
+    assert.equal(sameJiraUser({ name: 'dev.a' }, { name: 'qa.b' }), false)
+    assert.equal(sameJiraUser(null, { name: 'qa.b' }), false)
   })
 })

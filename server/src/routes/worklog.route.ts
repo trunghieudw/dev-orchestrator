@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
+import { withActiveSubmission } from '../utils/active-submissions'
 import { formatJiraDcTimestamp, tryParseDuration } from '../utils/jira-time'
 import {
   addComment,
@@ -11,6 +12,8 @@ import {
   getTransitions,
   getWorklogs,
   prepareAutoEstimate,
+  searchAssignableUsers,
+  updateWorklog,
 } from '../services/jira.service'
 import { invalidateActivityCache } from '../services/activity.service'
 import { getTaskCommits, getTaskQaHandoff } from '../services/git.service'
@@ -20,6 +23,14 @@ import { applyTimerAction, listTimers } from '../services/timer.service'
 export const worklogRouter = Router()
 export const gitCommitsRouter = Router()
 export const timerRouter = Router()
+
+const assigneeTargetSchema = z
+  .object({
+    name: z.string().trim().max(120).nullable().optional(),
+    accountId: z.string().trim().max(120).nullable().optional(),
+    displayName: z.string().trim().max(160).nullable().optional(),
+  })
+  .optional()
 
 const worklogBodySchema = z
   .object({
@@ -32,8 +43,27 @@ const worklogBodySchema = z
     transitionId: z.string().trim().regex(/^\d+$/).optional(),
     autoEstimateIfMissing: z.boolean().optional().default(false),
     assignToReporter: z.boolean().optional().default(false),
+    assignee: assigneeTargetSchema,
     alsoPostComment: z.boolean().optional().default(false),
     commentBody: z.string().max(10000).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.timeSpent?.trim() && value.timeSpentSeconds == null) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Cần timeSpent hoặc timeSpentSeconds', path: ['timeSpent'] })
+    }
+    if (value.adjustEstimate === 'new' && !value.newEstimate?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Cần newEstimate khi adjustEstimate=new', path: ['newEstimate'] })
+    }
+  })
+
+const worklogEditSchema = z
+  .object({
+    timeSpent: z.string().trim().max(40).optional(),
+    timeSpentSeconds: z.number().int().positive().optional(),
+    started: z.string().trim().min(1).max(40),
+    comment: z.string().max(10000).optional().default(''),
+    adjustEstimate: z.enum(['auto', 'leave', 'new']).optional().default('auto'),
+    newEstimate: z.string().trim().max(40).optional(),
   })
   .superRefine((value, ctx) => {
     if (!value.timeSpent?.trim() && value.timeSpentSeconds == null) {
@@ -126,48 +156,77 @@ worklogRouter.post('/tasks/:key/worklogs', async (req, res, next) => {
     const started = formatJiraDcTimestamp(parseStarted(body.started))
     const warnings: string[] = []
 
-    let autoEstimated: { applied: boolean; estimate?: string } = { applied: false }
-    if (body.autoEstimateIfMissing) {
-      const est = await prepareAutoEstimate(req.params.key, seconds.seconds)
-      autoEstimated = { applied: est.applied, estimate: est.estimate }
-      if (est.warning) warnings.push(est.warning)
-    }
+    const payload = await withActiveSubmission(async () => {
+      let autoEstimated: { applied: boolean; estimate?: string } = { applied: false }
+      if (body.autoEstimateIfMissing) {
+        const est = await prepareAutoEstimate(req.params.key, seconds.seconds)
+        autoEstimated = { applied: est.applied, estimate: est.estimate }
+        if (est.warning) warnings.push(est.warning)
+      }
 
-    const worklog = await addWorklog(req.params.key, {
+      const worklog = await addWorklog(req.params.key, {
+        timeSpentSeconds: seconds.seconds,
+        started,
+        comment: body.comment,
+        adjustEstimate: body.adjustEstimate,
+        newEstimate: body.adjustEstimate === 'new' ? body.newEstimate?.trim() : undefined,
+      })
+
+      const handoff = await applyPostWorklogHandoff(req.params.key, {
+        transitionId: body.transitionId,
+        assignToReporter: body.assignToReporter,
+        assignee: body.assignee,
+      })
+      warnings.push(...handoff.warnings)
+      let comment: { ok: true } | { ok: false; error: string } | null = null
+
+      if (body.alsoPostComment) {
+        try {
+          await addComment(req.params.key, qaBody)
+          comment = { ok: true }
+        } catch (error) {
+          const message = errorMessage(error)
+          comment = { ok: false, error: message }
+          warnings.push(`Worklog đã ghi nhưng không thêm comment: ${message}`)
+        }
+      }
+
+      return {
+        worklog,
+        transition: handoff.transition,
+        assigned: handoff.assigned,
+        autoEstimated,
+        comment,
+        warnings,
+      }
+    })
+
+    res.json(payload)
+    invalidateActivityCache()
+  } catch (error) {
+    reject(error, next)
+  }
+})
+
+worklogRouter.put('/tasks/:key/worklogs/:worklogId', async (req, res, next) => {
+  try {
+    const body = worklogEditSchema.parse(req.body ?? {})
+    const seconds = body.timeSpent?.trim() ? tryParseDuration(body.timeSpent) : { ok: true as const, seconds: body.timeSpentSeconds! }
+    if (!seconds.ok) throw new ApiError(400, seconds.error)
+    if (body.adjustEstimate === 'new') {
+      const estimate = tryParseDuration(body.newEstimate ?? '')
+      if (!estimate.ok) throw new ApiError(400, estimate.error)
+    }
+    const started = formatJiraDcTimestamp(parseStarted(body.started))
+    const worklog = await updateWorklog(req.params.key, req.params.worklogId, {
       timeSpentSeconds: seconds.seconds,
       started,
       comment: body.comment,
       adjustEstimate: body.adjustEstimate,
       newEstimate: body.adjustEstimate === 'new' ? body.newEstimate?.trim() : undefined,
     })
-
-    const handoff = await applyPostWorklogHandoff(req.params.key, {
-      transitionId: body.transitionId,
-      assignToReporter: body.assignToReporter,
-    })
-    warnings.push(...handoff.warnings)
-    let comment: { ok: true } | { ok: false; error: string } | null = null
-
-    if (body.alsoPostComment) {
-      try {
-        await addComment(req.params.key, qaBody)
-        comment = { ok: true }
-      } catch (error) {
-        const message = errorMessage(error)
-        comment = { ok: false, error: message }
-        warnings.push(`Worklog đã ghi nhưng không thêm comment: ${message}`)
-      }
-    }
-
-    res.json({
-      worklog,
-      transition: handoff.transition,
-      assigned: handoff.assigned,
-      autoEstimated,
-      comment,
-      warnings,
-    })
     invalidateActivityCache()
+    res.json({ worklog })
   } catch (error) {
     reject(error, next)
   }
@@ -175,9 +234,19 @@ worklogRouter.post('/tasks/:key/worklogs', async (req, res, next) => {
 
 worklogRouter.delete('/tasks/:key/worklogs/:worklogId', async (req, res, next) => {
   try {
-    await deleteWorklog(req.params.key, req.params.worklogId)
+    await withActiveSubmission(() => deleteWorklog(req.params.key, req.params.worklogId))
     invalidateActivityCache()
     res.json({ ok: true })
+  } catch (error) {
+    reject(error, next)
+  }
+})
+
+worklogRouter.get('/tasks/:key/assignable-users', async (req, res, next) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : ''
+    const users = await searchAssignableUsers(req.params.key, q)
+    res.json({ users })
   } catch (error) {
     reject(error, next)
   }
@@ -186,13 +255,16 @@ worklogRouter.delete('/tasks/:key/worklogs/:worklogId', async (req, res, next) =
 const directHandoffSchema = z.object({
   commentBody: z.string().trim().max(10000).optional(),
   transitionId: z.string().trim().regex(/^\d+$/).optional(),
+  autoTransition: z.boolean().optional(),
   assignToReporter: z.boolean().optional(),
+  assignee: assigneeTargetSchema,
 })
 
 worklogRouter.post('/tasks/:key/handoff', async (req, res, next) => {
   try {
     const body = directHandoffSchema.parse(req.body ?? {})
     const result = await executeDirectHandoff(req.params.key, body)
+    invalidateActivityCache()
     res.json(result)
   } catch (error) {
     reject(error, next)

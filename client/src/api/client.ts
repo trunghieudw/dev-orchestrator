@@ -4,6 +4,7 @@ import type {
   ApiTestCase,
   ApiTestLastRun,
   AppAboutInfo,
+  AssigneeTarget,
   AuditRange,
   AuthMeta,
   ConflictCheckResponse,
@@ -51,9 +52,12 @@ import type {
   TaskContext,
   TaskSummary,
   TimerView,
+  UpdateWorklogBody,
   WipRestoreResult,
   WipSnapshot,
   WipSnapshotListResponse,
+  WorklogAuthor,
+  WorklogEntry,
   WorklogReport,
   WorklogView,
 } from '../types'
@@ -154,8 +158,20 @@ export function createWorklog(key: string, body: LogWorkBody): Promise<LogWorkRe
   return request(`/api/jira/tasks/${encodeURIComponent(key)}/worklogs`, { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function updateWorklog(key: string, worklogId: string, body: UpdateWorklogBody): Promise<{ worklog: WorklogEntry }> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/worklogs/${encodeURIComponent(worklogId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+}
+
 export function deleteWorklog(key: string, worklogId: string): Promise<{ ok: boolean }> {
   return request(`/api/jira/tasks/${encodeURIComponent(key)}/worklogs/${encodeURIComponent(worklogId)}`, { method: 'DELETE' })
+}
+
+export function searchAssignableUsers(key: string, query: string): Promise<{ users: WorklogAuthor[] }> {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/assignable-users${qs}`)
 }
 
 export function getTaskCommits(key: string): Promise<TaskCommitsResponse> {
@@ -351,7 +367,13 @@ export function getTaskQaHandoff(
 
 export function postTaskDirectHandoff(
   key: string,
-  body: { commentBody?: string; transitionId?: string; assignToReporter?: boolean },
+  body: {
+    commentBody?: string
+    transitionId?: string
+    autoTransition?: boolean
+    assignToReporter?: boolean
+    assignee?: AssigneeTarget
+  },
 ): Promise<DirectHandoffResult> {
   return request(`/api/jira/tasks/${encodeURIComponent(key)}/handoff`, {
     method: 'POST',

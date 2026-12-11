@@ -207,6 +207,43 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
           { id: '31', name: 'Done', toName: 'Done', toCategory: 'done' },
         ],
         transitionError: null,
+        issueMeta: {
+          issueType: 'Story',
+          subtask: false,
+          statusName: 'In Progress',
+          statusCategory: 'inprogress',
+          originalEstimateSeconds: 28800,
+          reporter: {
+            name: 'qa.lead',
+            key: 'qa.lead',
+            displayName: 'QA Lead (Demo)',
+            emailAddress: 'qa@acme.example',
+            accountId: 'demo-qa-1',
+          },
+          assignee: {
+            name: 'alex.le',
+            key: 'alex.le',
+            displayName: 'Alexandre Le',
+            emailAddress: 'alex@acme.example',
+            accountId: 'demo-dev-1',
+          },
+        },
+      })
+      return
+    }
+
+    const assignableMatch = p.match(/^\/jira\/tasks\/([^/]+)\/assignable-users$/)
+    if (method === 'GET' && assignableMatch) {
+      const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().toLowerCase()
+      const demoUsers = [
+        { name: 'qa.lead', key: 'qa.lead', displayName: 'QA Lead (Demo)', emailAddress: 'qa@acme.example', accountId: 'demo-qa-1' },
+        { name: 'qa.linh', key: 'qa.linh', displayName: 'Linh Tester (Demo)', emailAddress: 'linh@acme.example', accountId: 'demo-qa-2' },
+        { name: 'pm.owner', key: 'pm.owner', displayName: 'Product Owner (Demo)', emailAddress: 'pm@acme.example', accountId: 'demo-pm-1' },
+      ]
+      res.json({
+        users: q
+          ? demoUsers.filter((u) => `${u.displayName} ${u.name} ${u.emailAddress}`.toLowerCase().includes(q))
+          : demoUsers,
       })
       return
     }

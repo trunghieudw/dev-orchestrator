@@ -1008,7 +1008,22 @@ export function App() {
             onCopiedReport={() => setReportCopyTick((current) => current + 1)}
           />
         ) : view === 'daily' ? (
-          <DailyLogworkPage seedDate={dailySeed} reloadKey={reloadKey} currentUser={currentUser} onNotify={notify} onTodayProgress={setDailyProgress} />
+          <DailyLogworkPage
+            seedDate={dailySeed}
+            reloadKey={reloadKey}
+            currentUser={currentUser}
+            onNotify={notify}
+            onTodayProgress={setDailyProgress}
+            onOpenTask={(key) => {
+              setPane('log')
+              void openTask(key)
+            }}
+            onJiraChanged={() => {
+              void refreshInbox()
+              void refreshOpenContext()
+              void refreshSprintBadge()
+            }}
+          />
         ) : view === 'report' ? (
           <ReportSprintPage
             reloadKey={reloadKey}
@@ -1276,7 +1291,12 @@ export function App() {
                       timer={timersByKey[context.issue.key] ?? null}
                       onNotify={notify}
                       onTimersChange={() => void refreshTimers()}
-                      onLogged={() => void refreshInbox()}
+                      onLogged={() => {
+                        void refreshInbox()
+                        void refreshOpenContext()
+                        void refreshDailyBadge()
+                        void refreshSprintBadge()
+                      }}
                       onConflictChecked={(res) => setLastConflicts(res)}
                       onOpenConflictModal={() => setConflictOpen(true)}
                       submitPrimary={primaryAction(context.issue.status, context.issue.statusCategory) !== 'pack'}

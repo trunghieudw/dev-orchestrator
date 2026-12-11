@@ -87,3 +87,44 @@ export function formatMinutesForJira(seconds: number): string {
 export function shouldAutoSetEstimate(originalEstimateSeconds: number | null | undefined): boolean {
   return !originalEstimateSeconds || originalEstimateSeconds <= 0
 }
+
+/**
+ * Kiểm tra trạng thái hiện tại của issue đã đạt trạng thái đích sau logwork hay chưa
+ * (ví dụ Sub-task đã ở Done, hoặc Bug/US/Task đã ở Chờ kiểm / Done).
+ */
+export function isAlreadyAtHandoffStatus(input: {
+  statusName?: string | null
+  statusCategory?: string | null
+  kind: PostWorklogHandoffKind
+}): boolean {
+  const statusName = (input.statusName ?? '').trim()
+  const category = (input.statusCategory ?? '').trim().toLowerCase()
+  if (category === 'done' || DONE_PATTERN.test(statusName)) return true
+  if (input.kind === 'review' && REVIEW_PATTERN.test(statusName)) return true
+  return false
+}
+
+export type JiraUserIdentityLike = {
+  name?: string | null
+  key?: string | null
+  accountId?: string | null
+  emailAddress?: string | null
+  displayName?: string | null
+} | null | undefined
+
+function sameTextCi(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase())
+}
+
+export function sameJiraUser(left: JiraUserIdentityLike, right: JiraUserIdentityLike): boolean {
+  if (!left || !right) return false
+  if (sameTextCi(left.accountId, right.accountId)) return true
+  if (sameTextCi(left.name, right.name) || sameTextCi(left.key, right.key) || sameTextCi(left.name, right.key) || sameTextCi(left.key, right.name)) {
+    return true
+  }
+  if (sameTextCi(left.emailAddress, right.emailAddress)) return true
+  if (!left.name && !left.accountId && !left.emailAddress && !right.name && !right.accountId && !right.emailAddress) {
+    return sameTextCi(left.displayName, right.displayName)
+  }
+  return false
+}

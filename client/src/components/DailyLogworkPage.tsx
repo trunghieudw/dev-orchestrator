@@ -1,12 +1,14 @@
-import { AlertTriangle, ChartNoAxesColumn, CreditCard, Loader2, Logs, NotebookPen, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, ChartNoAxesColumn, CreditCard, Loader2, Logs, NotebookPen, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   deleteWorklog,
   errorText,
   getDailyHistory,
   getDailyPlan,
+  postTaskDirectHandoff,
   submitDailyLogwork,
   undoDailyBatch,
+  updateWorklog,
 } from '../api/client'
 import type {
   AdhocPlanNote,
@@ -20,7 +22,7 @@ import type {
 } from '../types'
 import { formatHoursMinutes, rebalanceDraftSeconds } from '../../../server/src/services/daily-allocate'
 import { parseJiraStarted, tryParseDuration } from '../../../server/src/utils/jira-time'
-import { dailyBarSegments, dailyBatchStatusTone, dailySourceTone } from '../semantic'
+import { dailyBarSegments, dailyBatchStatusTone, dailySourceTone, jiraStatusTone } from '../semantic'
 import { AutoConfigDrawer } from './AutoConfigDrawer'
 import { ConfirmModal } from './ConfirmModal'
 import { DatePicker, DateTimePicker } from './DatePicker'
@@ -30,6 +32,8 @@ type Props = {
   currentUser: CurrentJiraUser | null
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onTodayProgress: (progress: { loggedSeconds: number; targetSeconds: number }) => void
+  onOpenTask?: (issueKey: string) => void
+  onJiraChanged?: () => void
   seedDate?: string | null
   configSignal?: number
   reloadKey?: number
@@ -131,7 +135,7 @@ function rowFromDraft(entry: DailyDraft, index: number): EditableRow {
     reporterName: entry.reporterName ?? null,
     recommendedHandoff: entry.recommendedHandoff ?? null,
     autoEstimateIfMissing: entry.originalEstimateSeconds === 0 || entry.originalEstimateSeconds === null,
-    autoHandoff: Boolean(entry.recommendedHandoff),
+    autoHandoff: Boolean(entry.recommendedHandoff && entry.autoHandoffDefault !== false),
   }
 }
 
@@ -146,7 +150,16 @@ function overEstimate(row: EditableRow, seconds: number | null): boolean {
   return seconds > row.remainingEstimateSeconds
 }
 
-export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedDate = null, configSignal = 0, reloadKey = 0 }: Props) {
+export function DailyLogworkPage({
+  currentUser,
+  onNotify,
+  onTodayProgress,
+  onOpenTask,
+  onJiraChanged,
+  seedDate = null,
+  configSignal = 0,
+  reloadKey = 0,
+}: Props) {
   const [date, setDate] = useState(() => (seedDate && /^\d{4}-\d{2}-\d{2}$/.test(seedDate) ? seedDate : todayIso()))
 
   useEffect(() => {
@@ -161,6 +174,14 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
   const [allowOver, setAllowOver] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [handoffingKey, setHandoffingKey] = useState<string | null>(null)
+  const [editingWorklogId, setEditingWorklogId] = useState<string | null>(null)
+  const [editTimeSpent, setEditTimeSpent] = useState('')
+  const [editStarted, setEditStarted] = useState('')
+  const [editComment, setEditComment] = useState('')
+  const [editAdjust, setEditAdjust] = useState<'auto' | 'leave' | 'new'>('auto')
+  const [editNewEstimate, setEditNewEstimate] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
   const [undoingId, setUndoingId] = useState<string | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
   const [adhocKeys, setAdhocKeys] = useState<Record<string, string>>({})
@@ -325,6 +346,76 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
     setConfirmState({ kind: 'delete_worklog', entry, label })
   }
 
+  function startEditExisting(entry: DailyExistingWorklog) {
+    if (!entry.id) return
+    setEditingWorklogId(entry.id)
+    setEditTimeSpent(entry.timeSpent || formatHoursMinutes(entry.timeSpentSeconds))
+    setEditStarted(entry.started ? toDatetimeLocal(entry.started) : `${date}T08:00`)
+    setEditComment(entry.comment || '')
+    setEditAdjust('auto')
+    setEditNewEstimate('')
+  }
+
+  async function saveEditExisting(entry: DailyExistingWorklog) {
+    if (!entry.id) return
+    const parsed = tryParseDuration(editTimeSpent)
+    if (!parsed.ok) {
+      onNotify(parsed.error, 'err')
+      return
+    }
+    if (editAdjust === 'new' && !tryParseDuration(editNewEstimate).ok) {
+      onNotify('Cần remaining mới hợp lệ', 'err')
+      return
+    }
+    if (!editStarted) {
+      onNotify('Thiếu giờ bắt đầu', 'err')
+      return
+    }
+    setSavingEdit(true)
+    try {
+      await updateWorklog(entry.issueKey, entry.id, {
+        timeSpent: editTimeSpent.trim(),
+        started: editStarted,
+        comment: editComment,
+        adjustEstimate: editAdjust,
+        newEstimate: editAdjust === 'new' ? editNewEstimate.trim() : undefined,
+      })
+      setEditingWorklogId(null)
+      onNotify(`Đã cập nhật worklog ${entry.issueKey}`, 'ok')
+      await loadPlan(date)
+      onJiraChanged?.()
+    } catch (saveError) {
+      onNotify(errorText(saveError), 'err')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  async function handoffExisting(entry: DailyExistingWorklog) {
+    if (!entry.recommendedHandoff || (!entry.needsTransition && !entry.needsAssignToReporter)) return
+    setHandoffingKey(entry.issueKey)
+    try {
+      const res = await postTaskDirectHandoff(entry.issueKey, {
+        autoTransition: Boolean(entry.needsTransition),
+        assignToReporter: Boolean(entry.needsAssignToReporter),
+      })
+      if (res.warnings.length > 0) {
+        onNotify(res.warnings.join(' · '), 'err')
+      } else {
+        const parts: string[] = []
+        if (res.transition?.ok) parts.push(`chuyển ${res.transition.targetName || entry.recommendedHandoff.targetLabel}`)
+        if (res.assigned?.ok) parts.push(`giao ${res.assigned.assignee}`)
+        onNotify(parts.length > 0 ? `${entry.issueKey}: đã ${parts.join(' · ')}` : `Đã cập nhật ${entry.issueKey}`, 'ok')
+      }
+      await loadPlan(date)
+      onJiraChanged?.()
+    } catch (handoffError) {
+      onNotify(errorText(handoffError), 'err')
+    } finally {
+      setHandoffingKey(null)
+    }
+  }
+
   async function confirmRemoveExisting(entry: DailyExistingWorklog) {
     if (!entry.id) return
     setDeletingId(entry.id)
@@ -333,6 +424,7 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
       onNotify('Đã xóa worklog', 'ok')
       setConfirmState(null)
       await loadPlan(date)
+      onJiraChanged?.()
     } catch (removeError) {
       onNotify(errorText(removeError), 'err')
     } finally {
@@ -376,11 +468,15 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
         })),
       })
       const okCount = run.entries.filter((entry) => entry.ok).length
-      onNotify(
-        run.status === 'submitted' ? `Đã ghi ${okCount} worklog` : `Ghi ${okCount}/${run.entries.length}. ${run.warning ?? ''}`.trim(),
-        run.status === 'failed' ? 'err' : 'ok',
-      )
+      if (run.status === 'submitted' && !run.warning) {
+        onNotify(`Đã ghi ${okCount} worklog`, 'ok')
+      } else if (run.status === 'submitted' && run.warning) {
+        onNotify(`Đã ghi ${okCount} worklog · Lưu ý: ${run.warning}`, 'err')
+      } else {
+        onNotify(`Ghi ${okCount}/${run.entries.length}. ${run.warning ?? ''}`.trim(), run.status === 'failed' ? 'err' : 'err')
+      }
       await Promise.all([loadPlan(date), loadHistory()])
+      onJiraChanged?.()
     } catch (submitError) {
       onNotify(errorText(submitError), 'err')
     } finally {
@@ -399,6 +495,7 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
       onNotify(updated.status === 'reverted' ? 'Đã hoàn tác batch' : 'Hoàn tác một phần — xem lỗi từng dòng', updated.status === 'reverted' ? 'ok' : 'err')
       setConfirmState(null)
       await Promise.all([loadPlan(date), loadHistory()])
+      onJiraChanged?.()
     } catch (undoError) {
       onNotify(errorText(undoError), 'err')
     } finally {
@@ -483,13 +580,29 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
             {loading ? <p className="meta mt-2">Đang đọc Jira...</p> : null}
             {!loading && (plan?.existingWorklogs.length ?? 0) === 0 ? <p className="meta mt-2">Chưa có worklog của bạn trong ngày này.</p> : null}
             <ul className="mt-3 space-y-2">
-              {(plan?.existingWorklogs ?? []).map((entry) => {
-                const own = isOwnWorklog(entry.author, currentUser)
+              {(() => {
+                const seenHandoffKeys = new Set<string>()
+                return (plan?.existingWorklogs ?? []).map((entry) => {
+                  const own = isOwnWorklog(entry.author, currentUser)
+                  const editing = Boolean(entry.id && editingWorklogId === entry.id)
+                  const canonKey = entry.issueKey.trim().toUpperCase()
+                  const firstForIssue = !seenHandoffKeys.has(canonKey)
+                  seenHandoffKeys.add(canonKey)
+                  const canQuickHandoff = Boolean(
+                    firstForIssue && entry.recommendedHandoff && (entry.needsTransition || entry.needsAssignToReporter),
+                  )
+                const handoffLabel = entry.recommendedHandoff
+                  ? entry.needsTransition && entry.needsAssignToReporter
+                    ? `Chuyển ${entry.recommendedHandoff.targetLabel} · Giao ${entry.reporterName || 'người tạo'}`
+                    : entry.needsTransition
+                      ? `Chuyển ${entry.recommendedHandoff.targetLabel}`
+                      : `Giao ${entry.reporterName || 'người tạo'}`
+                  : ''
                 return (
                   <li key={`${entry.issueKey}-${entry.id}`} className="border-t border-[var(--line)] py-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex min-w-0 items-baseline gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
                           {entry.url ? (
                             <a href={entry.url} target="_blank" rel="noreferrer" className="key link shrink-0" title={entry.issueKey}>
                               {entry.issueKey}
@@ -497,18 +610,61 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
                           ) : (
                             <span className="key shrink-0" title={entry.issueKey}>{entry.issueKey}</span>
                           )}
+                          {entry.statusName ? (
+                            <StatusBadge tone={jiraStatusTone(entry.statusName, entry.statusCategory ?? null)}>
+                              {entry.statusName}
+                            </StatusBadge>
+                          ) : null}
                           <span className="min-w-0 truncate text-[13px]" title={entry.summary}>{entry.summary}</span>
                         </div>
-                        <div className="meta mt-1">
-                          {entry.authorDisplayName || entry.author?.displayName || 'Bạn'} · {formatWhen(entry.started)}
+                        <div className="meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>{entry.authorDisplayName || entry.author?.displayName || 'Bạn'} · {formatWhen(entry.started)}</span>
+                          {entry.assigneeName ? <span>· Đang giao: {entry.assigneeName}</span> : null}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <span className="font-mono text-xs nums">{entry.timeSpent || formatHoursMinutes(entry.timeSpentSeconds)}</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {canQuickHandoff ? (
+                          <button
+                            type="button"
+                            disabled={handoffingKey === entry.issueKey}
+                            onClick={() => void handoffExisting(entry)}
+                            className="btn btn-xs btn-soft"
+                            title="Cập nhật trạng thái / bàn giao trên Jira mà không cần ghi thêm worklog"
+                          >
+                            {handoffingKey === entry.issueKey ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Send size={12} strokeWidth={1.5} />
+                            )}
+                            <span>{handoffLabel}</span>
+                          </button>
+                        ) : null}
+                        {onOpenTask ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenTask(entry.issueKey)}
+                            className="btn btn-xs btn-ghost"
+                            title="Mở tab Logwork & Bàn giao để đổi người kiểm hoặc thêm phiếu QA"
+                          >
+                            <span>Đổi người kiểm / Chi tiết</span>
+                            <ArrowUpRight size={12} strokeWidth={1.5} />
+                          </button>
+                        ) : null}
+                        <span className="px-1 font-mono text-xs nums">{entry.timeSpent || formatHoursMinutes(entry.timeSpentSeconds)}</span>
+                        {own && entry.id && !editing ? (
+                          <button
+                            type="button"
+                            onClick={() => startEditExisting(entry)}
+                            className="icon-btn icon-btn-sm"
+                            title="Sửa worklog của bạn"
+                          >
+                            <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </button>
+                        ) : null}
                         {own && entry.id ? (
                           <button
                             type="button"
-                            disabled={deletingId === entry.id}
+                            disabled={deletingId === entry.id || savingEdit}
                             onClick={() => void removeExisting(entry)}
                             className="icon-btn icon-btn-sm icon-btn-bad"
                             title="Xóa worklog của bạn"
@@ -518,10 +674,87 @@ export function DailyLogworkPage({ currentUser, onNotify, onTodayProgress, seedD
                         ) : null}
                       </div>
                     </div>
-                    <p className="mt-1 whitespace-pre-wrap text-xs text-[var(--muted)]" title={entry.comment || undefined}>{entry.comment || '—'}</p>
+                    {editing ? (
+                      <div className="inset mt-2 space-y-2 p-2.5">
+                        <div className="grid gap-2 md:grid-cols-4">
+                          <label className="label">
+                            Thời lượng
+                            <input
+                              value={editTimeSpent}
+                              onChange={(event) => setEditTimeSpent(event.target.value)}
+                              placeholder="1h 30m"
+                              className="field mt-1 font-mono"
+                            />
+                          </label>
+                          <div className="label">
+                            Bắt đầu
+                            <DateTimePicker
+                              value={editStarted}
+                              onChange={setEditStarted}
+                              ariaLabel={`Giờ bắt đầu ${entry.issueKey}`}
+                              className="mt-1"
+                            />
+                          </div>
+                          <label className="label">
+                            Remaining
+                            <select
+                              value={editAdjust}
+                              onChange={(event) => setEditAdjust(event.target.value as 'auto' | 'leave' | 'new')}
+                              className="field mt-1"
+                            >
+                              <option value="auto">auto — tự trừ</option>
+                              <option value="leave">leave — giữ nguyên</option>
+                              <option value="new">new — đặt mới</option>
+                            </select>
+                          </label>
+                          {editAdjust === 'new' ? (
+                            <label className="label">
+                              Remaining mới
+                              <input
+                                value={editNewEstimate}
+                                onChange={(event) => setEditNewEstimate(event.target.value)}
+                                placeholder="2h"
+                                className="field mt-1 font-mono"
+                              />
+                            </label>
+                          ) : null}
+                        </div>
+                        <label className="label">
+                          Mô tả
+                          <textarea
+                            value={editComment}
+                            onChange={(event) => setEditComment(event.target.value)}
+                            rows={2}
+                            className="field mt-1 font-normal"
+                          />
+                        </label>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingEdit}
+                            onClick={() => setEditingWorklogId(null)}
+                            className="btn btn-xs btn-ghost"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingEdit}
+                            onClick={() => void saveEditExisting(entry)}
+                            className="btn btn-xs btn-primary"
+                          >
+                            {savingEdit ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                            <span>Lưu thay đổi</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-1 whitespace-pre-wrap text-xs text-[var(--muted)]" title={entry.comment || undefined}>{entry.comment || '—'}</p>
+                    )}
                   </li>
                 )
-              })}
+                })
+              })()}
             </ul>
           </section>
 

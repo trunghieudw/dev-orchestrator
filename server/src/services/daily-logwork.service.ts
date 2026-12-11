@@ -2,6 +2,7 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { CURRENT_SCHEMA_VERSION, getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
 import { ApiError } from '../utils/http'
+import { getActiveSubmissionsCount, withActiveSubmission } from '../utils/active-submissions'
 import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
 import { ensureJiraDcTimestamp, jiraStartedLocalDate, tryParseDuration } from '../utils/jira-time'
 import { readDailyConfig, type DailyConfig } from './daily-config.service'
@@ -30,7 +31,7 @@ import {
   type IssueHandoffMeta,
   type WorklogEntry,
 } from './jira.service'
-import { resolvePostWorklogRule } from '../utils/handoff-rules'
+import { isAlreadyAtHandoffStatus, resolvePostWorklogRule, sameJiraUser } from '../utils/handoff-rules'
 import { listTimers, type TimerView } from './timer.service'
 import { listAdhocPlanNotes, markNoteLogged, type AdhocPlanNote } from './notes.service'
 import type { DailyCommitScan } from './git.service'
@@ -53,20 +54,36 @@ export type BatchLogworkIo = {
   recordHistory?: (run: HistoryRun) => Promise<void>
 }
 
+export type RecommendedHandoffSummary = {
+  kind: 'done' | 'review'
+  targetLabel: string
+  assignToReporter: boolean
+}
+
+export type EnrichedExistingSlot = ExistingSlot & {
+  issueType?: string | null
+  subtask?: boolean
+  statusName?: string | null
+  statusCategory?: 'todo' | 'inprogress' | 'done' | 'unknown'
+  assigneeName?: string | null
+  reporterName?: string | null
+  recommendedHandoff?: RecommendedHandoffSummary | null
+  needsTransition?: boolean
+  needsAssignToReporter?: boolean
+}
+
 export type EnrichedDraftEntry = DraftEntry & {
   url: string
   issueType?: string | null
   subtask?: boolean
   originalEstimateSeconds?: number | null
   reporterName?: string | null
-  recommendedHandoff?: {
-    kind: 'done' | 'review'
-    targetLabel: string
-    assignToReporter: boolean
-  } | null
+  recommendedHandoff?: RecommendedHandoffSummary | null
+  autoHandoffDefault?: boolean
 }
 
-export type DailyPlan = Omit<DailyPlanCore, 'draftEntries'> & {
+export type DailyPlan = Omit<DailyPlanCore, 'draftEntries' | 'existingWorklogs'> & {
+  existingWorklogs: EnrichedExistingSlot[]
   draftEntries: EnrichedDraftEntry[]
   adhocNotes: AdhocPlanNote[]
   config: Pick<DailyConfig, 'dailyTargetHours' | 'respectRemainingEstimate' | 'defaultAdjustEstimate' | 'autoEnabled' | 'autoMode' | 'fallbackTaskKey'>
@@ -359,7 +376,14 @@ export async function buildDailyPlan(dateStr: string, now = new Date(), io: Dail
   const handoffByKey = new Map<string, IssueHandoffMeta>()
   const fetchMeta = io.getIssueHandoffMeta ?? (Object.keys(io).length === 0 ? getIssueHandoffMeta : null)
   if (fetchMeta) {
-    const keysToInspect = Array.from(new Set(combinedDrafts.map((entry) => entry.issueKey)))
+    const keysToInspect = Array.from(
+      new Set(
+        [
+          ...combinedDrafts.map((entry) => entry.issueKey.trim().toUpperCase()),
+          ...plan.existingWorklogs.map((entry) => entry.issueKey.trim().toUpperCase()),
+        ].filter(Boolean),
+      ),
+    )
     const settled = await Promise.allSettled(keysToInspect.map(async (key) => [key, await fetchMeta(key)] as const))
     for (const item of settled) {
       if (item.status === 'fulfilled') {
@@ -370,8 +394,38 @@ export async function buildDailyPlan(dateStr: string, now = new Date(), io: Dail
 
   return {
     ...plan,
+    existingWorklogs: plan.existingWorklogs.map((entry) => {
+      const meta = handoffByKey.get(entry.issueKey.trim().toUpperCase())
+      if (!meta) return entry
+      const rule = resolvePostWorklogRule({ issueType: meta.issueType, subtask: meta.subtask })
+      const atTargetStatus = isAlreadyAtHandoffStatus({
+        statusName: meta.statusName,
+        statusCategory: meta.statusCategory,
+        kind: rule.kind,
+      })
+      const hasReporter = Boolean(meta.reporter && (meta.reporter.name || meta.reporter.accountId))
+      const alreadyAssignedReporter = hasReporter && sameJiraUser(meta.assignee, meta.reporter)
+      const needsTransition = !atTargetStatus
+      const needsAssignToReporter = Boolean(rule.assignToReporter && hasReporter && !alreadyAssignedReporter)
+      return {
+        ...entry,
+        issueType: meta.issueType,
+        subtask: meta.subtask,
+        statusName: meta.statusName,
+        statusCategory: meta.statusCategory ?? 'unknown',
+        assigneeName: meta.assignee?.displayName || meta.assignee?.name || null,
+        reporterName: meta.reporter?.displayName || meta.reporter?.name || null,
+        recommendedHandoff: {
+          kind: rule.kind,
+          targetLabel: rule.targetLabel,
+          assignToReporter: rule.assignToReporter,
+        },
+        needsTransition,
+        needsAssignToReporter,
+      }
+    }),
     draftEntries: combinedDrafts.map((entry) => {
-      const meta = handoffByKey.get(entry.issueKey)
+      const meta = handoffByKey.get(entry.issueKey.trim().toUpperCase())
       const rule = meta
         ? resolvePostWorklogRule({ issueType: meta.issueType, subtask: meta.subtask })
         : null
@@ -382,14 +436,14 @@ export async function buildDailyPlan(dateStr: string, now = new Date(), io: Dail
         subtask: meta?.subtask ?? false,
         originalEstimateSeconds: meta?.originalEstimateSeconds ?? null,
         reporterName: meta?.reporter?.displayName || meta?.reporter?.name || null,
-        recommendedHandoff:
-          entry.source === 'git' && rule
-            ? {
-                kind: rule.kind,
-                targetLabel: rule.targetLabel,
-                assignToReporter: rule.assignToReporter,
-              }
-            : null,
+        recommendedHandoff: rule
+          ? {
+              kind: rule.kind,
+              targetLabel: rule.targetLabel,
+              assignToReporter: rule.assignToReporter,
+            }
+          : null,
+        autoHandoffDefault: entry.source === 'git',
       }
     }),
     adhocNotes: pendingAdhoc,
@@ -404,10 +458,8 @@ export async function buildDailyPlan(dateStr: string, now = new Date(), io: Dail
   }
 }
 
-let activeSubmissionsCount = 0
-
 export function getActiveLogworkSubmissions(): number {
-  return activeSubmissionsCount
+  return getActiveSubmissionsCount()
 }
 
 export async function executeBatchLogwork(
@@ -416,8 +468,7 @@ export async function executeBatchLogwork(
   options: { allowOverTarget?: boolean; mode?: HistoryRun['mode'] } = {},
   io: BatchLogworkIo = {},
 ): Promise<HistoryRun> {
-  activeSubmissionsCount += 1
-  try {
+  return withActiveSubmission(async () => {
     const date = assertIsoDate(dateStr)
   const config = await readDailyConfig()
   const targetSeconds = targetSecondsFromHours(config.dailyTargetHours)
@@ -542,33 +593,33 @@ export async function executeBatchLogwork(
     if (io.recordHistory) await io.recordHistory(run)
     else await appendHistory(run)
     return run
-  } finally {
-    activeSubmissionsCount = Math.max(0, activeSubmissionsCount - 1)
-  }
+  })
 }
 
 export async function undoBatch(runId: string): Promise<HistoryRun> {
   if (!/^[\w-]+$/.test(runId)) throw new ApiError(400, 'runId không hợp lệ')
-  return withFileLock('daily-history', async () => {
-    const runs = await readRuns()
-    const run = runs.find((item) => item.runId === runId)
-    if (!run) throw new ApiError(404, 'Không thấy batch')
-    for (const entry of run.entries) {
-      if (!entry.ok || !entry.worklogId || entry.reverted) continue
-      try {
-        await deleteWorklog(entry.issueKey, entry.worklogId)
-        entry.reverted = true
-        entry.error = null
-      } catch (error) {
-        entry.error = messageOf(error)
+  return withActiveSubmission(() =>
+    withFileLock('daily-history', async () => {
+      const runs = await readRuns()
+      const run = runs.find((item) => item.runId === runId)
+      if (!run) throw new ApiError(404, 'Không thấy batch')
+      for (const entry of run.entries) {
+        if (!entry.ok || !entry.worklogId || entry.reverted) continue
+        try {
+          await deleteWorklog(entry.issueKey, entry.worklogId)
+          entry.reverted = true
+          entry.error = null
+        } catch (error) {
+          entry.error = messageOf(error)
+        }
       }
-    }
-    const stuck = run.entries.some((entry) => entry.ok && entry.worklogId && !entry.reverted)
-    run.status = stuck ? 'partial' : 'reverted'
-    if (!stuck) run.warning = null
-    await writeRuns(runs)
-    return run
-  })
+      const stuck = run.entries.some((entry) => entry.ok && entry.worklogId && !entry.reverted)
+      run.status = stuck ? 'partial' : 'reverted'
+      if (!stuck) run.warning = null
+      await writeRuns(runs)
+      return run
+    }),
+  )
 }
 
 export async function savePendingNoActivity(dateStr: string, drafts: DraftEntry[], warning: string): Promise<HistoryRun> {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { ApiError } from '../utils/http'
+import { getActiveLogworkSubmissions } from './daily-logwork.service'
 import { executeDirectHandoff, type DirectHandoffIo, type WorklogAuthor } from './jira.service'
 
 const REPORTER: WorklogAuthor = {
@@ -125,5 +126,77 @@ describe('executeDirectHandoff', () => {
       () => executeDirectHandoff('ACME-1042', { commentBody: '   ', transitionId: '', assignToReporter: false }),
       (error: unknown) => error instanceof ApiError && error.status === 400,
     )
+  })
+
+  it('reassigns to a custom reviewer even without transition or comment', async () => {
+    let assignedTarget: Pick<WorklogAuthor, 'name' | 'accountId'> | null = null
+    const io: DirectHandoffIo = {
+      getIssueHandoffMeta: async () => {
+        throw new Error('meta lookup not needed for explicit assignee')
+      },
+      assignIssueToUser: async (_key, user) => {
+        assignedTarget = user
+      },
+    }
+
+    const result = await executeDirectHandoff(
+      'ACME-1042',
+      { assignee: { name: 'qa.linh', displayName: 'Linh Tester' } },
+      io,
+    )
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.assigned, { ok: true, assignee: 'Linh Tester' })
+    assert.deepEqual(assignedTarget, { name: 'qa.linh', accountId: null, displayName: 'Linh Tester' })
+  })
+
+  it('supports autoTransition and skips transition cleanly when issue is already in Chờ kiểm while still assigning reviewer', async () => {
+    let transitionCalled = false
+    let assignedKey = ''
+    const io: DirectHandoffIo = {
+      getIssueHandoffMeta: async () => ({
+        issueType: 'Bug',
+        subtask: false,
+        statusName: 'Chờ kiểm',
+        statusCategory: 'inprogress',
+        originalEstimateSeconds: 3600,
+        reporter: REPORTER,
+        assignee: { name: 'dev.me', key: 'dev.me', displayName: 'Dev Me', emailAddress: null, accountId: null },
+      }),
+      getTransitions: async () => [{ id: '11', name: 'In Progress', toName: 'In Progress', toCategory: 'inprogress' }],
+      transitionIssue: async () => {
+        transitionCalled = true
+      },
+      assignIssueToUser: async (key) => {
+        assignedKey = key
+      },
+    }
+
+    const result = await executeDirectHandoff(
+      'ACME-1042',
+      { autoTransition: true, assignToReporter: true },
+      io,
+    )
+    assert.equal(result.ok, true)
+    assert.equal(transitionCalled, false)
+    assert.deepEqual(result.transition, { ok: true, targetName: 'Chờ kiểm' })
+    assert.deepEqual(result.assigned, { ok: true, assignee: 'QA Lead' })
+    assert.equal(assignedKey, 'ACME-1042')
+    assert.deepEqual(result.warnings, [])
+  })
+
+  it('tracks activeSubmissions while executeDirectHandoff is in-flight and clears on finish', async () => {
+    let observedInFlight = 0
+    assert.equal(getActiveLogworkSubmissions(), 0)
+    await executeDirectHandoff(
+      'ACME-1042',
+      { assignee: { name: 'qa.linh', displayName: 'Linh Tester' } },
+      {
+        assignIssueToUser: async () => {
+          observedInFlight = getActiveLogworkSubmissions()
+        },
+      },
+    )
+    assert.equal(observedInFlight, 1)
+    assert.equal(getActiveLogworkSubmissions(), 0)
   })
 })

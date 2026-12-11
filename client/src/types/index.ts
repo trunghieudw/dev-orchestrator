@@ -280,12 +280,20 @@ export type JiraTransition = {
   toCategory?: 'todo' | 'inprogress' | 'done' | 'unknown'
 }
 
+export type AssigneeTarget = {
+  name?: string | null
+  accountId?: string | null
+  displayName?: string | null
+}
+
 export type IssueHandoffMeta = {
   issueType: string | null
   subtask: boolean
   statusName: string | null
+  statusCategory?: 'todo' | 'inprogress' | 'done' | 'unknown'
   originalEstimateSeconds: number | null
   reporter: WorklogAuthor | null
+  assignee?: WorklogAuthor | null
 }
 
 export type WorklogView = {
@@ -365,6 +373,12 @@ export type DailyConfig = {
   gitAuthor: string
 }
 
+export type RecommendedHandoffSummary = {
+  kind: 'done' | 'review'
+  targetLabel: string
+  assignToReporter: boolean
+}
+
 export type DailyExistingWorklog = {
   issueKey: string
   id?: string
@@ -377,6 +391,15 @@ export type DailyExistingWorklog = {
   remainingEstimateSeconds?: number | null
   url?: string
   author?: WorklogAuthor
+  issueType?: string | null
+  subtask?: boolean
+  statusName?: string | null
+  statusCategory?: 'todo' | 'inprogress' | 'done' | 'unknown'
+  assigneeName?: string | null
+  reporterName?: string | null
+  recommendedHandoff?: RecommendedHandoffSummary | null
+  needsTransition?: boolean
+  needsAssignToReporter?: boolean
 }
 
 export type DailyDraft = {
@@ -395,11 +418,8 @@ export type DailyDraft = {
   subtask?: boolean
   originalEstimateSeconds?: number | null
   reporterName?: string | null
-  recommendedHandoff?: {
-    kind: 'done' | 'review'
-    targetLabel: string
-    assignToReporter: boolean
-  } | null
+  recommendedHandoff?: RecommendedHandoffSummary | null
+  autoHandoffDefault?: boolean
 }
 
 export type DailyPlan = {
@@ -598,8 +618,18 @@ export type LogWorkBody = {
   transitionId?: string
   autoEstimateIfMissing?: boolean
   assignToReporter?: boolean
+  assignee?: AssigneeTarget
   alsoPostComment?: boolean
   commentBody?: string
+}
+
+export type UpdateWorklogBody = {
+  timeSpent?: string
+  timeSpentSeconds?: number
+  started: string
+  comment?: string
+  adjustEstimate?: 'auto' | 'leave' | 'new'
+  newEstimate?: string
 }
 
 export type ActivityDay = {
@@ -778,7 +808,7 @@ export type QaHandoffReport = {
 export type DirectHandoffResult = {
   ok: boolean
   comment: { ok: boolean; error?: string } | null
-  transition: { ok: boolean; error?: string } | null
+  transition: { ok: boolean; targetName?: string; error?: string } | null
   assigned?: { ok: true; assignee: string } | { ok: false; error: string } | null
   warnings: string[]
 }

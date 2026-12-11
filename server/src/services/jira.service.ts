@@ -1,6 +1,7 @@
 import { getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
 import { mapPool } from '../utils/async-pool'
 import { ApiError, axiosFailure, createPatClient } from '../utils/http'
+import { withActiveSubmission } from '../utils/active-submissions'
 import { buildMyTasksJql } from '../utils/jql'
 import { htmlToMarkdown } from '../utils/markdown'
 import { slugify } from '../utils/slugify'
@@ -22,6 +23,7 @@ import { inspectRepos, listRemoteBranches } from './git.service'
 import { resolveRepoBaseBranch } from '../utils/git-ref'
 import {
   formatMinutesForJira,
+  isAlreadyAtHandoffStatus,
   resolvePostWorklogRule,
   shouldAutoSetEstimate,
   type PostWorklogRule,
@@ -624,8 +626,16 @@ export type IssueHandoffMeta = {
   issueType: string | null
   subtask: boolean
   statusName: string | null
+  statusCategory?: 'todo' | 'inprogress' | 'done' | 'unknown'
   originalEstimateSeconds: number | null
   reporter: WorklogAuthor | null
+  assignee?: WorklogAuthor | null
+}
+
+export type AssigneeTargetInput = {
+  name?: string | null
+  accountId?: string | null
+  displayName?: string | null
 }
 
 export type AddWorklogPayload = {
@@ -709,17 +719,20 @@ function mapWorklog(entry: JiraWorklogJson): WorklogEntry {
 type IssueHandoffFields = {
   timetracking?: Record<string, unknown>
   issuetype?: { name?: string; subtask?: boolean }
-  status?: { name?: string }
+  status?: { name?: string; statusCategory?: { key?: string } }
   reporter?: JiraUserJson | null
+  assignee?: JiraUserJson | null
 }
 
 function mapHandoffMeta(fields: IssueHandoffFields | undefined): IssueHandoffMeta {
   const tracking = fields?.timetracking ?? {}
   const reporter = fields?.reporter
+  const assignee = fields?.assignee
   return {
     issueType: nullableText(fields?.issuetype?.name),
     subtask: Boolean(fields?.issuetype?.subtask),
     statusName: nullableText(fields?.status?.name),
+    statusCategory: mapTransitionCategory(fields?.status?.statusCategory?.key),
     originalEstimateSeconds: nullableSeconds(tracking.originalEstimateSeconds),
     reporter: reporter
       ? {
@@ -728,6 +741,15 @@ function mapHandoffMeta(fields: IssueHandoffFields | undefined): IssueHandoffMet
           displayName: nullableText(reporter.displayName),
           emailAddress: nullableText(reporter.emailAddress),
           accountId: nullableText(reporter.accountId),
+        }
+      : null,
+    assignee: assignee
+      ? {
+          name: nullableText(assignee.name),
+          key: nullableText(assignee.key),
+          displayName: nullableText(assignee.displayName),
+          emailAddress: nullableText(assignee.emailAddress),
+          accountId: nullableText(assignee.accountId),
         }
       : null,
   }
@@ -740,7 +762,7 @@ export async function getWorklogs(
   const client = jiraClient()
   const [issueRes, worklogs] = await Promise.all([
     client.get<{ fields?: IssueHandoffFields }>(`/rest/api/2/issue/${encodeURIComponent(key)}`, {
-      params: { fields: 'timetracking,issuetype,status,reporter' },
+      params: { fields: 'timetracking,issuetype,status,reporter,assignee' },
     }),
     fetchAllWorklogs(key),
   ])
@@ -764,7 +786,7 @@ export async function getIssueHandoffMeta(rawKey: string): Promise<IssueHandoffM
   const key = normalizeIssueKey(rawKey)
   const res = await jiraClient().get<{ fields?: IssueHandoffFields }>(
     `/rest/api/2/issue/${encodeURIComponent(key)}`,
-    { params: { fields: 'timetracking,issuetype,status,reporter' } },
+    { params: { fields: 'timetracking,issuetype,status,reporter,assignee' } },
   )
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
   return mapHandoffMeta(res.data.fields)
@@ -840,6 +862,75 @@ export async function deleteWorklog(rawKey: string, worklogId: string): Promise<
   const res = await client.delete(`/rest/api/2/issue/${encodeURIComponent(key)}/worklog/${encodeURIComponent(worklogId)}`)
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
   recordLocalMutation(key, { touched: true })
+}
+
+export async function updateWorklog(
+  rawKey: string,
+  worklogId: string,
+  payload: AddWorklogPayload,
+): Promise<WorklogEntry> {
+  const key = normalizeIssueKey(rawKey)
+  if (!/^\d+$/.test(worklogId)) throw new ApiError(400, 'worklogId không hợp lệ')
+  if (!Number.isFinite(payload.timeSpentSeconds) || payload.timeSpentSeconds <= 0) {
+    throw new ApiError(400, 'Thời gian phải lớn hơn 0')
+  }
+  const params: Record<string, string> = { adjustEstimate: payload.adjustEstimate }
+  if (payload.adjustEstimate === 'new') {
+    const estimate = payload.newEstimate?.trim()
+    if (!estimate) throw new ApiError(400, 'Cần newEstimate khi adjustEstimate=new')
+    params.newEstimate = estimate
+  }
+  return withActiveSubmission(async () => {
+    const client = jiraClient()
+    const [mine, existing] = await Promise.all([
+      client.get<JiraUserJson>('/rest/api/2/myself'),
+      client.get<JiraWorklogJson>(`/rest/api/2/issue/${encodeURIComponent(key)}/worklog/${encodeURIComponent(worklogId)}`),
+    ])
+    if (mine.status >= 400) throw axiosFailure(mine.status, mine.data)
+    if (existing.status >= 400) throw axiosFailure(existing.status, existing.data)
+    if (!isOwnAuthor(existing.data?.author, mine.data ?? {})) {
+      throw new ApiError(403, 'Chỉ sửa được worklog của bạn')
+    }
+    const body: { timeSpentSeconds: number; started: string; comment: string } = {
+      timeSpentSeconds: Math.round(payload.timeSpentSeconds),
+      started: payload.started,
+      comment: (payload.comment ?? '').trim(),
+    }
+    const res = await client.put<JiraWorklogJson>(
+      `/rest/api/2/issue/${encodeURIComponent(key)}/worklog/${encodeURIComponent(worklogId)}`,
+      body,
+      { params },
+    )
+    if (res.status >= 400) throw axiosFailure(res.status, res.data)
+    recordLocalMutation(key, { touched: true })
+    return mapWorklog(res.data ?? {})
+  })
+}
+
+export async function searchAssignableUsers(rawKey: string, rawQuery: string): Promise<WorklogAuthor[]> {
+  const key = normalizeIssueKey(rawKey)
+  const query = rawQuery.trim()
+  const client = jiraClient()
+  let res = await client.get<JiraUserJson[]>('/rest/api/2/user/assignable/search', {
+    params: { issueKey: key, username: query, maxResults: 15 },
+  })
+  if (res.status === 400) {
+    res = await client.get<JiraUserJson[]>('/rest/api/2/user/assignable/search', {
+      params: { issueKey: key, query, maxResults: 15 },
+    })
+  }
+  if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  const list = Array.isArray(res.data) ? res.data : []
+  const seen = new Set<string>()
+  const users: WorklogAuthor[] = []
+  for (const raw of list) {
+    const mapped = mapAuthor(raw)
+    const id = (mapped.name || mapped.accountId || mapped.key || mapped.emailAddress || '').toLowerCase()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    users.push(mapped)
+  }
+  return users
 }
 
 function mapTransitionCategory(raw: string | undefined): 'todo' | 'inprogress' | 'done' | 'unknown' {
@@ -937,6 +1028,7 @@ export async function applyPostWorklogHandoff(
     transitionId?: string
     autoTransition?: boolean
     assignToReporter?: boolean
+    assignee?: AssigneeTargetInput | null
     knownMeta?: IssueHandoffMeta
   },
 ): Promise<{
@@ -950,7 +1042,15 @@ export async function applyPostWorklogHandoff(
   let assigned: { ok: true; assignee: string } | { ok: false; error: string } | null = null
   let rule: PostWorklogRule | null = null
 
-  const needsMeta = Boolean(options.autoTransition || options.assignToReporter)
+  const explicitAssignee =
+    options.assignee && (options.assignee.name?.trim() || options.assignee.accountId?.trim())
+      ? {
+          name: options.assignee.name?.trim() || null,
+          accountId: options.assignee.accountId?.trim() || null,
+          displayName: options.assignee.displayName?.trim() || null,
+        }
+      : null
+  const needsMeta = Boolean(options.autoTransition || (options.assignToReporter && !explicitAssignee))
   let meta: IssueHandoffMeta | null = options.knownMeta ?? null
   if (needsMeta && !meta) {
     try {
@@ -979,6 +1079,15 @@ export async function applyPostWorklogHandoff(
       if (!effectiveTransitionId && rule.transitionId) {
         effectiveTransitionId = rule.transitionId
         targetLabel = rule.targetLabel
+      } else if (
+        !effectiveTransitionId &&
+        isAlreadyAtHandoffStatus({
+          statusName: meta.statusName,
+          statusCategory: meta.statusCategory,
+          kind: rule.kind,
+        })
+      ) {
+        transition = { ok: true, targetName: meta.statusName ?? rule.targetLabel }
       } else if (!effectiveTransitionId) {
         const msg = `Không tìm thấy transition "${rule.targetLabel}" khả dụng cho ${rawKey}`
         transition = { ok: false, error: msg }
@@ -1002,25 +1111,39 @@ export async function applyPostWorklogHandoff(
     }
   }
 
-  const shouldAssign =
-    Boolean(options.assignToReporter) && (rule ? rule.assignToReporter : meta ? !meta.subtask : false)
-  if (shouldAssign) {
-    const reporter = meta?.reporter
-    if (!reporter || (!reporter.name && !reporter.accountId)) {
-      const msg = 'Issue chưa có thông tin người tạo (reporter) để assign lại'
+  if (explicitAssignee) {
+    try {
+      await assignIssueToUser(rawKey, explicitAssignee)
+      assigned = {
+        ok: true,
+        assignee: explicitAssignee.displayName || explicitAssignee.name || explicitAssignee.accountId || 'Assignee',
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Lỗi đổi người xử lý'
       assigned = { ok: false, error: msg }
-      warnings.push(msg)
-    } else {
-      try {
-        await assignIssueToUser(rawKey, reporter)
-        assigned = {
-          ok: true,
-          assignee: reporter.displayName || reporter.name || reporter.accountId || 'Reporter',
-        }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Lỗi assign lại người tạo'
+      warnings.push(`Đổi người xử lý thất bại: ${msg}`)
+    }
+  } else {
+    const shouldAssign =
+      Boolean(options.assignToReporter) && (rule ? rule.assignToReporter : meta ? !meta.subtask : false)
+    if (shouldAssign) {
+      const reporter = meta?.reporter
+      if (!reporter || (!reporter.name && !reporter.accountId)) {
+        const msg = 'Issue chưa có thông tin người tạo (reporter) để assign lại'
         assigned = { ok: false, error: msg }
-        warnings.push(`Assign lại người tạo thất bại: ${msg}`)
+        warnings.push(msg)
+      } else {
+        try {
+          await assignIssueToUser(rawKey, reporter)
+          assigned = {
+            ok: true,
+            assignee: reporter.displayName || reporter.name || reporter.accountId || 'Reporter',
+          }
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Lỗi assign lại người tạo'
+          assigned = { ok: false, error: msg }
+          warnings.push(`Assign lại người tạo thất bại: ${msg}`)
+        }
       }
     }
   }
@@ -1030,6 +1153,7 @@ export async function applyPostWorklogHandoff(
 
 export type DirectHandoffIo = {
   addComment?: typeof addComment
+  getTransitions?: typeof getTransitions
   transitionIssue?: typeof transitionIssue
   getIssueHandoffMeta?: typeof getIssueHandoffMeta
   assignIssueToUser?: typeof assignIssueToUser
@@ -1038,7 +1162,7 @@ export type DirectHandoffIo = {
 export type DirectHandoffServiceResult = {
   ok: boolean
   comment: { ok: boolean; error?: string } | null
-  transition: { ok: boolean; error?: string } | null
+  transition: { ok: boolean; targetName?: string; error?: string } | null
   assigned: { ok: true; assignee: string } | { ok: false; error: string } | null
   warnings: string[]
 }
@@ -1048,76 +1172,145 @@ export async function executeDirectHandoff(
   input: {
     commentBody?: string
     transitionId?: string
+    autoTransition?: boolean
     assignToReporter?: boolean
+    assignee?: AssigneeTargetInput | null
   },
   io: DirectHandoffIo = {},
 ): Promise<DirectHandoffServiceResult> {
   const key = normalizeIssueKey(rawKey)
   const commentBody = input.commentBody?.trim() || ''
-  const transitionId = input.transitionId?.trim() || ''
-  const wantAssign = Boolean(input.assignToReporter)
+  let transitionId = input.transitionId?.trim() || ''
+  const autoTransition = Boolean(input.autoTransition) && !transitionId
+  const explicitAssignee =
+    input.assignee && (input.assignee.name?.trim() || input.assignee.accountId?.trim())
+      ? {
+          name: input.assignee.name?.trim() || null,
+          accountId: input.assignee.accountId?.trim() || null,
+          displayName: input.assignee.displayName?.trim() || null,
+        }
+      : null
+  const wantAssignReporter = Boolean(input.assignToReporter) && !explicitAssignee
 
-  if (!commentBody && !transitionId && !wantAssign) {
-    throw new ApiError(400, 'Cần nội dung comment QA, transition hoặc tùy chọn giao lại cho người tạo để bàn giao')
+  if (!commentBody && !transitionId && !autoTransition && !wantAssignReporter && !explicitAssignee) {
+    throw new ApiError(400, 'Cần nội dung comment QA, transition hoặc tùy chọn giao người xử lý để bàn giao')
   }
 
-  const runAddComment = io.addComment ?? addComment
-  const runTransition = io.transitionIssue ?? transitionIssue
-  const runGetMeta = io.getIssueHandoffMeta ?? getIssueHandoffMeta
-  const runAssign = io.assignIssueToUser ?? assignIssueToUser
+  return withActiveSubmission(async () => {
+    const runAddComment = io.addComment ?? addComment
+    const runGetTransitions = io.getTransitions ?? getTransitions
+    const runTransition = io.transitionIssue ?? transitionIssue
+    const runGetMeta = io.getIssueHandoffMeta ?? getIssueHandoffMeta
+    const runAssign = io.assignIssueToUser ?? assignIssueToUser
 
-  let comment: { ok: boolean; error?: string } | null = null
-  let transition: { ok: boolean; error?: string } | null = null
-  let assigned: { ok: true; assignee: string } | { ok: false; error: string } | null = null
-  const warnings: string[] = []
+    let comment: { ok: boolean; error?: string } | null = null
+    let transition: { ok: boolean; targetName?: string; error?: string } | null = null
+    let assigned: { ok: true; assignee: string } | { ok: false; error: string } | null = null
+    const warnings: string[] = []
+    let cachedMeta: IssueHandoffMeta | null = null
+    let transitionTargetName: string | undefined
 
-  if (commentBody) {
-    try {
-      await runAddComment(key, commentBody)
-      comment = { ok: true }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Lỗi gửi comment QA'
-      comment = { ok: false, error: message }
-      warnings.push(`Không gửi được comment QA: ${message}`)
+    const loadMeta = async (): Promise<IssueHandoffMeta> => {
+      if (!cachedMeta) cachedMeta = await runGetMeta(key)
+      return cachedMeta
     }
-  }
 
-  if (transitionId) {
-    try {
-      await runTransition(key, transitionId)
-      transition = { ok: true }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Lỗi chuyển trạng thái'
-      transition = { ok: false, error: message }
-      warnings.push(`Không chuyển được trạng thái: ${message}`)
+    if (commentBody) {
+      try {
+        await runAddComment(key, commentBody)
+        comment = { ok: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Lỗi gửi comment QA'
+        comment = { ok: false, error: message }
+        warnings.push(`Không gửi được comment QA: ${message}`)
+      }
     }
-  }
 
-  if (wantAssign) {
-    try {
-      const meta = await runGetMeta(key)
-      if (!meta.subtask) {
-        const reporter = meta.reporter
-        if (!reporter || (!reporter.name && !reporter.accountId)) {
-          const msg = 'Issue chưa có thông tin người tạo (reporter) để assign lại'
-          assigned = { ok: false, error: msg }
-          warnings.push(msg)
+    if (autoTransition) {
+      try {
+        const [meta, transitions] = await Promise.all([loadMeta(), runGetTransitions(key)])
+        const rule = resolvePostWorklogRule({
+          issueType: meta.issueType,
+          subtask: meta.subtask,
+          transitions: transitions.map((item) => ({
+            id: item.id,
+            name: item.name,
+            toName: item.toName ?? item.name,
+            toCategory: item.toCategory ?? 'unknown',
+          })),
+        })
+        if (rule.transitionId) {
+          transitionId = rule.transitionId
+          transitionTargetName = rule.targetLabel
+        } else if (
+          isAlreadyAtHandoffStatus({
+            statusName: meta.statusName,
+            statusCategory: meta.statusCategory,
+            kind: rule.kind,
+          })
+        ) {
+          transition = { ok: true, targetName: meta.statusName ?? rule.targetLabel }
         } else {
-          await runAssign(key, reporter)
-          assigned = {
-            ok: true,
-            assignee: reporter.displayName || reporter.name || reporter.accountId || 'Reporter',
+          const msg = `Không tìm thấy transition "${rule.targetLabel}" khả dụng cho ${key}`
+          transition = { ok: false, error: msg }
+          warnings.push(msg)
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Lỗi lấy danh sách transition'
+        transition = { ok: false, error: message }
+        warnings.push(`Không chuyển được trạng thái: ${message}`)
+      }
+    }
+
+    if (transitionId) {
+      try {
+        await runTransition(key, transitionId)
+        transition = transitionTargetName ? { ok: true, targetName: transitionTargetName } : { ok: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Lỗi chuyển trạng thái'
+        transition = { ok: false, error: message }
+        warnings.push(`Không chuyển được trạng thái: ${message}`)
+      }
+    }
+
+    if (explicitAssignee) {
+      try {
+        await runAssign(key, explicitAssignee)
+        assigned = {
+          ok: true,
+          assignee: explicitAssignee.displayName || explicitAssignee.name || explicitAssignee.accountId || 'Assignee',
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Lỗi đổi người xử lý'
+        assigned = { ok: false, error: msg }
+        warnings.push(`Đổi người xử lý thất bại: ${msg}`)
+      }
+    } else if (wantAssignReporter) {
+      try {
+        const meta = await loadMeta()
+        if (!meta.subtask) {
+          const reporter = meta.reporter
+          if (!reporter || (!reporter.name && !reporter.accountId)) {
+            const msg = 'Issue chưa có thông tin người tạo (reporter) để assign lại'
+            assigned = { ok: false, error: msg }
+            warnings.push(msg)
+          } else {
+            await runAssign(key, reporter)
+            assigned = {
+              ok: true,
+              assignee: reporter.displayName || reporter.name || reporter.accountId || 'Reporter',
+            }
           }
         }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Lỗi assign lại người tạo'
+        assigned = { ok: false, error: msg }
+        warnings.push(`Assign lại người tạo thất bại: ${msg}`)
       }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Lỗi assign lại người tạo'
-      assigned = { ok: false, error: msg }
-      warnings.push(`Assign lại người tạo thất bại: ${msg}`)
     }
-  }
 
-  return { ok: warnings.length === 0, comment, transition, assigned, warnings }
+    return { ok: warnings.length === 0, comment, transition, assigned, warnings }
+  })
 }
 
 export async function addComment(rawKey: string, body: string): Promise<void> {
