@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-14
+
+### Added
+
+- **Leader Execution Cockpit (`v1.2.0` Phase 1–3):**
+  - 3-tier Jira DC `/rest/api/2/mypermissions?projectKey=<KEY>` capability detection, opt-in/auto/off toggle, local team/BA configuration (`workspace.config.json` `schemaVersion: 2`), BA Triage Queue, Team Workload Matrix & Capacity Radar with consolidated anti-N+1 JQL and 90s RAM caching.
+  - Team Logwork 9h Compliance matrix (`GET /api/leader/logwork-compliance`), Over-Estimate tracking, Bottleneck & Stale Radar (`staleInProgress`, `staleReview`, `overdue`, `dueSoon`, `missingInput`), and `Needs Leader Action` filter.
+  - 1-click Standup / EOD Digest Markdown generator (`GET /api/leader/standup-digest`), Scope Creep & Sprint Health Bar, external QA handoff tracking (`WAS IN` with `400` fallback), and `Chỉ Sprint hiện tại` toggle.
+- **Execution Notebook (`v1.2.5` Dev Notes & Quick Note):**
+  - Unified `Dev Notes` & `Quick Note` via shared `NotesContext`, frameless Electron Quick Note window bound to global `Ctrl+Alt+N` (`desktop-settings.json` `schemaVersion: 2`), and custom Grok-style **Slash Note Card** icon (`DevNotesIcon`).
+  - `DevNote` v2 schema with auto-migration, 1-way YAML-frontmatter Markdown export to `data/notes/{daybook,tasks,playbook}/`, Vietnamese accent-insensitive RAM full-text search, 3 dev templates, `/` commands, `[[KEY-123]]` references, Context Switch Breadcrumbs, and 1-click integration with `WorklogPanel`, `DailyReportPage`, `TaskPackBuilder`, `ApiTestPanel`, and `LeaderBoardPage`.
+  - Shared 2-level Secret Guard (`server/src/utils/secret-guard.ts`): local warnings + 1-click mask in notes, and mandatory server-side redaction when exporting to Task Pack, Jira comments, Debug Recipes, or Diagnostics.
+- **Unified Grok Build UI & App Update Experience:**
+  - Standardized `SelectDropdown` and `SlidingTabs` (`underline` & slim `pill`) with `.scroll-stable` and `.panel-enter` across all screens.
+  - Upgraded App Update UX across `AboutModal` (direct download & install without leaving modal), `UpdateChangelogModal`, `OverviewPage` action & *What's New* banner, `Sidebar` ambient version/update pill, `AutoConfigSettingsPage`, and `StorageGuardScreen` (1-click in-app update & install-over), backed by `deferred-busy` active Jira submission locking and `installLaterOnQuit`.
+
+### Changed
+
+- **Worklog Timestamp Normalization (`DO-026`):** Consolidated `POST`/`PUT /tasks/:key/worklogs` timestamp parsing onto `ensureJiraDcTimestamp` with round-trip `+0700` unit tests.
+- **Showcase & Documentation (`DO-007`, `DO-009`):** Regenerated clean `ACME-1042` showcase screenshots (`assets/screenshots/*.png` and `social-preview.png`) and synchronized `README.md` (`448 passing`), `docs/STATUS.md`, `docs/install-guide.md`, and `docs/documentation-map.md`.
+
 ## [1.0.4] - 2026-12-11
 
 ### Fixed
