@@ -23,7 +23,7 @@
   <a href="https://github.com/trunghieudw/dev-orchestrator/releases/latest">
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg" alt="Platform: Windows x64" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-364%20passing-166534.svg" alt="Tests: 364 passing" />
+  <img src="https://img.shields.io/badge/Tests-446%20passing-166534.svg" alt="Tests: 446 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
@@ -149,7 +149,7 @@ On first launch, **Welcome Onboarding** walks you through connecting Jira Data C
 | [docs/documentation-map.md](./docs/documentation-map.md) | Everyone | Documentation map & source-of-truth hierarchy |
 | [docs/architecture.md](./docs/architecture.md) | Developers & Maintainers | Single-Server Mode, `%USERPROFILE%\.dev-orchestrator\`, services & build stamp |
 | [docs/development.md](./docs/development.md) | Contributors | Prerequisites, dev/prod modes, Clean Machine Testing, signing scripts |
-| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `v1.0.0` feature matrix & roadmap (Electron Phase 3–4) |
+| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `1.2.0-beta.1` feature matrix & pending smoke tests |
 | [DESIGN.md](./DESIGN.md) | UI Designers & Frontend Devs | Grok Monochrome Tonal Minimalism design contract |
 | [AGENTS.md](./AGENTS.md) | AI Coding Agents & Cursor | Engineering invariants, Zero-Leak rules, and required CI gates |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Contributors | Branching, Conventional Commits, and PR checklist |
