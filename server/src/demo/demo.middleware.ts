@@ -7,6 +7,9 @@ import { ApiError } from '../utils/http'
 import type { JiraSyncStatus } from '../services/jira-sync.service'
 import { buildDemoFixtures } from './demo-fixtures'
 import { applyLeaderBoardFilter, type LeaderBoardFilter } from '../utils/leader-board'
+import { parseSmartNoteCapture } from '../utils/note-parser'
+import { detectSecrets, redactText } from '../utils/secret-guard'
+import { buildNoteSearchDocument, matchSearchDocument } from '../services/notes-logic'
 
 function demoJiraSyncStatus(): JiraSyncStatus {
   const config = defaultJiraSyncConfig()
@@ -66,6 +69,9 @@ function demoJiraNotifications(): { items: JiraNotificationItem[]; unreadCount: 
 const demoEventStream = createEventStreamHandler({ hub: new EventHub(), initialStatus: demoJiraSyncStatus })
 
 export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' | 'dev'; appHomeDir?: string }): express.RequestHandler {
+  const initialFx = buildDemoFixtures(new Date(), options)
+  let demoNotes = [...initialFx.notes]
+
   return (req, res, next) => {
     // Chỉ hoạt động khi DEV_ORCHESTRATOR_DEMO_MODE=true; giữ tường rào bảo vệ hai lớp.
     if (process.env.DEV_ORCHESTRATOR_DEMO_MODE !== 'true') {
@@ -404,26 +410,373 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
 
     if (method === 'GET' && p === '/notes') {
       const linked = typeof req.query.linkedIssueKey === 'string' ? req.query.linkedIssueKey.trim().toUpperCase() : ''
-      const includeClosed = req.query.includeClosed === 'true'
-      const filtered = fx.notes.filter((note) => {
+      const scope = typeof req.query.scope === 'string' ? req.query.scope.trim() : ''
+      const kind = typeof req.query.kind === 'string' ? req.query.kind.trim() : ''
+      const tag = typeof req.query.tag === 'string' ? req.query.tag.trim().toLowerCase() : ''
+      const member = typeof req.query.member === 'string' ? req.query.member.trim().toLowerCase() : ''
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : ''
+      const includeClosed = req.query.includeClosed === 'true' || req.query.includeClosed === '1'
+      const archivedParam =
+        req.query.archived === 'true' || req.query.archived === '1'
+          ? true
+          : req.query.archived === 'false' || req.query.archived === '0'
+            ? false
+            : null
+      const includeArchived = req.query.includeArchived === 'true' || req.query.includeArchived === '1'
+
+      const filtered = demoNotes.filter((note) => {
+        if (archivedParam === true && !note.archived) return false
+        if (archivedParam === false && note.archived) return false
+        if (archivedParam === null && !includeArchived && note.archived) return false
+        if (scope && note.scope !== scope) return false
+        if (kind && note.kind !== kind) return false
+        if (tag && !(note.tags ?? []).includes(tag)) return false
+        if (member && (note.targetMemberUsername ?? '').toLowerCase() !== member) return false
         if (linked && note.linkedIssueKey !== linked) return false
-        if (!includeClosed && (note.status === 'done' || note.status === 'skipped')) return false
+        if (!includeClosed && archivedParam !== true && note.scope !== 'playbook' && (note.status === 'done' || note.status === 'skipped')) {
+          return false
+        }
+        if (q) {
+          const doc = buildNoteSearchDocument(note)
+          if (!matchSearchDocument(doc, q)) return false
+        }
         return true
       })
       res.json({ notes: filtered, today: fx.today })
       return
     }
     if (method === 'GET' && (p === '/notes/standup-summary' || p === '/notes/standup')) {
+      const done = demoNotes.filter((n) => n.status === 'done')
       res.json({
         date: fx.today,
-        summary: '- Implement Batch Receipt API & Idempotency (ACME-1042)\n- Fix warehouse stock rounding (ACME-1048)',
-        notes: fx.notes.slice(0, 2).map((n) => ({ id: n.id, title: n.title, linkedIssueKey: n.linkedIssueKey })),
+        summary: done.map((n) => `- ${n.title}${n.linkedIssueKey ? ` (${n.linkedIssueKey})` : ''}`).join('\n') || '- Implement Batch Receipt API & Idempotency (ACME-1042)',
+        notes: (done.length > 0 ? done : demoNotes.slice(0, 2)).map((n) => ({
+          id: n.id,
+          title: n.title,
+          linkedIssueKey: n.linkedIssueKey,
+        })),
         commits: ['Add batch receipt endpoint & DTO validation'],
       })
       return
     }
     if (method === 'GET' && p === '/notes/due-reminders') {
       res.json({ notes: [] })
+      return
+    }
+    if (method === 'POST' && p === '/notes/promote') {
+      const body = (req.body ?? {}) as {
+        id?: string
+        scope?: 'daybook' | 'task' | 'playbook'
+        linkedIssueKey?: string | null
+        category?: 'urgent' | 'todo' | 'waiting' | 'tech'
+        pinned?: boolean
+        archived?: boolean
+      }
+      const idx = demoNotes.findIndex((n) => n.id === body.id)
+      if (idx < 0) {
+        res.status(404).json({ error: 'Không thấy ghi chú', detail: null, status: 404 })
+        return
+      }
+      const current = demoNotes[idx]!
+      const updated = {
+        ...current,
+        scope: body.scope ?? current.scope,
+        linkedIssueKey: body.linkedIssueKey !== undefined ? body.linkedIssueKey : current.linkedIssueKey,
+        category: body.category ?? (body.scope === 'playbook' ? 'tech' : current.category),
+        pinned: body.pinned !== undefined ? body.pinned : current.pinned,
+        archived: body.archived !== undefined ? body.archived : false,
+        status: body.scope === 'playbook' ? 'todo' : current.status,
+        updatedAt: new Date().toISOString(),
+      }
+      demoNotes = demoNotes.map((n, i) => (i === idx ? updated : n))
+      res.json(updated)
+      return
+    }
+    if (method === 'POST' && p === '/notes/from-api-test') {
+      const body = (req.body ?? {}) as {
+        taskKey?: string | null
+        scope?: 'daybook' | 'task' | 'playbook'
+        title?: string
+        method?: string
+        url?: string
+        environmentName?: string | null
+        status?: number | null
+        durationMs?: number | null
+        body?: string
+        responseBody?: string
+        curl?: string
+      }
+      const safeUrl = redactText(body.url ?? '')
+      const nowIso = new Date().toISOString()
+      const created = {
+        id: `note-demo-${Date.now().toString(36)}`,
+        title: (body.title?.trim() || `${body.method || 'GET'} ${safeUrl}`).slice(0, 300),
+        body: redactText(`**Endpoint:** \`${body.method || 'GET'} ${safeUrl}\`\n\n${body.responseBody ?? ''}`).slice(0, 8000),
+        category: 'tech' as const,
+        status: 'todo' as const,
+        scope: body.scope ?? (body.taskKey ? ('task' as const) : ('playbook' as const)),
+        kind: 'debug_recipe' as const,
+        pinned: false,
+        linkedIssueKey: body.taskKey ? body.taskKey.trim().toUpperCase() : null,
+        targetMemberUsername: null,
+        tags: ['api', 'recipe'],
+        checklist: [],
+        trackedSeconds: 0,
+        runningSince: null,
+        remindAt: null,
+        reminderFired: false,
+        targetDate: fx.today,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: null,
+        loggedToWorklog: false,
+        queuedForWorklog: false,
+        sortOrder: -demoNotes.length,
+        archived: false,
+        gitContext: null,
+        debugRecipe: {
+          method: (body.method || 'GET').toUpperCase(),
+          url: safeUrl,
+          environmentName: body.environmentName ?? null,
+          status: body.status ?? null,
+          durationMs: body.durationMs ?? null,
+          requestSummary: redactText(body.body ?? ''),
+          responseSnippet: redactText(body.responseBody ?? ''),
+        },
+        secretWarnings: [],
+        sensitiveRedacted: true,
+        mdRelativePath: null,
+        overdueDays: 0,
+        displaySeconds: 0,
+        running: false,
+      }
+      demoNotes = [created, ...demoNotes]
+      res.json(created)
+      return
+    }
+    if (method === 'POST' && p === '/notes/checkpoint') {
+      const body = (req.body ?? {}) as { title?: string; body?: string; linkedIssueKey?: string | null }
+      const nowIso = new Date().toISOString()
+      const linked = body.linkedIssueKey ? body.linkedIssueKey.trim().toUpperCase() : null
+      const created = {
+        id: `note-demo-${Date.now().toString(36)}`,
+        title: (body.title ?? '').trim() || 'Checkpoint',
+        body: (body.body ?? '').trim(),
+        category: 'todo' as const,
+        status: 'todo' as const,
+        scope: linked ? ('task' as const) : ('daybook' as const),
+        kind: 'breadcrumb' as const,
+        pinned: true,
+        linkedIssueKey: linked,
+        targetMemberUsername: null,
+        tags: ['checkpoint'],
+        checklist: [],
+        trackedSeconds: 0,
+        runningSince: null,
+        remindAt: null,
+        reminderFired: false,
+        targetDate: fx.today,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: null,
+        loggedToWorklog: false,
+        queuedForWorklog: false,
+        sortOrder: -demoNotes.length,
+        archived: false,
+        gitContext: null,
+        debugRecipe: null,
+        secretWarnings: [],
+        sensitiveRedacted: false,
+        mdRelativePath: null,
+        overdueDays: 0,
+        displaySeconds: 0,
+        running: false,
+      }
+      demoNotes = [created, ...demoNotes]
+      res.json(created)
+      return
+    }
+    if (method === 'POST' && p === '/notes/clear-done') {
+      let clearedCount = 0
+      demoNotes = demoNotes.map((n) => {
+        if (n.status === 'done' && !n.archived && n.scope !== 'playbook') {
+          clearedCount += 1
+          return { ...n, archived: true }
+        }
+        return n
+      })
+      res.json({ clearedCount })
+      return
+    }
+    if (method === 'POST' && p === '/notes/reorder') {
+      const orderedIds = Array.isArray((req.body as { orderedIds?: unknown })?.orderedIds)
+        ? ((req.body as { orderedIds: string[] }).orderedIds)
+        : []
+      const rank = new Map(orderedIds.map((id, idx) => [id, idx]))
+      demoNotes = [...demoNotes].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999))
+      res.json({ notes: demoNotes, today: fx.today })
+      return
+    }
+    if (method === 'POST' && p === '/notes') {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const rawText = typeof body.rawInput === 'string' ? body.rawInput : typeof body.raw === 'string' ? body.raw : ''
+      const parsed = rawText.trim() ? parseSmartNoteCapture(rawText) : null
+      const title = (parsed?.title || (typeof body.title === 'string' ? body.title : '')).trim() || 'Ghi chú Demo'
+      const rawBody = typeof body.body === 'string' ? body.body : parsed?.body ?? ''
+      const linked = (parsed?.linkedIssueKey || (typeof body.linkedIssueKey === 'string' ? body.linkedIssueKey.trim().toUpperCase() : '') || null) as string | null
+      const nowIso = new Date().toISOString()
+      const mask = body.maskSecrets === true
+      const safeTitle = mask ? redactText(title) : title
+      const safeBody = mask ? redactText(rawBody) : rawBody
+      const category = (parsed?.category === 'urgent' ? 'urgent' : typeof body.category === 'string' ? body.category : parsed?.category ?? 'todo') as 'urgent' | 'todo' | 'waiting' | 'tech'
+      const scope = (typeof body.scope === 'string' ? body.scope : linked ? 'task' : category === 'tech' ? 'playbook' : 'daybook') as 'daybook' | 'task' | 'playbook'
+      const created = {
+        id: `note-demo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        title: safeTitle,
+        body: safeBody,
+        category,
+        status: 'todo' as const,
+        scope,
+        kind: (typeof body.kind === 'string' ? body.kind : 'note') as 'note' | 'breadcrumb' | 'debug_recipe' | 'leader_private',
+        pinned: body.pinned === true || parsed?.pinned === true,
+        linkedIssueKey: linked,
+        targetMemberUsername: typeof body.targetMemberUsername === 'string' ? body.targetMemberUsername : null,
+        tags: [...(parsed?.tags ?? []), ...(Array.isArray(body.tags) ? (body.tags as string[]) : [])],
+        checklist: Array.isArray(body.checklist)
+          ? (body.checklist as Array<{ id?: string; text: string; done?: boolean }>).map((c, idx) => ({
+              id: c.id || `chk-${Date.now()}-${idx}`,
+              text: c.text,
+              done: c.done === true,
+            }))
+          : [],
+        trackedSeconds: 0,
+        runningSince: null,
+        remindAt: parsed?.remindAt ?? (typeof body.remindAt === 'string' ? body.remindAt : null),
+        reminderFired: false,
+        targetDate: typeof body.targetDate === 'string' && body.targetDate ? body.targetDate : fx.today,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: null,
+        loggedToWorklog: false,
+        queuedForWorklog: false,
+        sortOrder: -demoNotes.length,
+        archived: false,
+        gitContext: null,
+        debugRecipe: null,
+        secretWarnings: detectSecrets(`${safeTitle}\n${safeBody}`),
+        sensitiveRedacted: mask,
+        mdRelativePath: null,
+        overdueDays: 0,
+        displaySeconds: 0,
+        running: false,
+      }
+      demoNotes = [created, ...demoNotes]
+      res.json(created)
+      return
+    }
+    const noteQueueMatch = p.match(/^\/notes\/([^/]+)\/queue-worklog$/)
+    if (method === 'POST' && noteQueueMatch) {
+      const id = safeDecode(noteQueueMatch[1]!)
+      const idx = demoNotes.findIndex((n) => n.id === id)
+      if (idx < 0) {
+        res.status(404).json({ error: 'Không thấy ghi chú', detail: null, status: 404 })
+        return
+      }
+      const current = demoNotes[idx]!
+      const bodyKey = typeof (req.body as { issueKey?: string | null })?.issueKey === 'string'
+        ? (req.body as { issueKey: string }).issueKey.trim().toUpperCase()
+        : null
+      const targetKey = bodyKey || current.linkedIssueKey || 'ACME-1042'
+      const updated = { ...current, linkedIssueKey: targetKey, queuedForWorklog: true, updatedAt: new Date().toISOString() }
+      demoNotes = demoNotes.map((n, i) => (i === idx ? updated : n))
+      res.json({ note: updated, issueKey: targetKey })
+      return
+    }
+    const noteTimerMatch = p.match(/^\/notes\/([^/]+)\/timer\/(start|pause|reset)$/)
+    if (method === 'POST' && noteTimerMatch) {
+      const id = safeDecode(noteTimerMatch[1]!)
+      const action = noteTimerMatch[2]!
+      const idx = demoNotes.findIndex((n) => n.id === id)
+      if (idx < 0) {
+        res.status(404).json({ error: 'Không thấy ghi chú', detail: null, status: 404 })
+        return
+      }
+      const nowMs = Date.now()
+      demoNotes = demoNotes.map((n, i) => {
+        if (i !== idx) {
+          return action === 'start' && n.runningSince != null
+            ? { ...n, trackedSeconds: Math.round(n.trackedSeconds + (nowMs - n.runningSince) / 1000), runningSince: null, running: false }
+            : n
+        }
+        if (action === 'reset') return { ...n, trackedSeconds: 0, displaySeconds: 0, runningSince: null, running: false }
+        if (action === 'pause') {
+          const secs = n.runningSince != null ? Math.round(n.trackedSeconds + (nowMs - n.runningSince) / 1000) : n.trackedSeconds
+          return { ...n, trackedSeconds: secs, displaySeconds: secs, runningSince: null, running: false }
+        }
+        return n.runningSince == null ? { ...n, runningSince: nowMs, running: true } : n
+      })
+      res.json(demoNotes[idx])
+      return
+    }
+    const noteIdMatch = p.match(/^\/notes\/([^/]+)$/)
+    if (noteIdMatch && (method === 'GET' || method === 'PATCH' || method === 'DELETE')) {
+      const id = safeDecode(noteIdMatch[1]!)
+      const idx = demoNotes.findIndex((n) => n.id === id)
+      if (idx < 0) {
+        res.status(404).json({ error: 'Không thấy ghi chú', detail: null, status: 404 })
+        return
+      }
+      if (method === 'GET') {
+        res.json(demoNotes[idx])
+        return
+      }
+      if (method === 'DELETE') {
+        demoNotes = demoNotes.filter((n) => n.id !== id)
+        res.json({ ok: true })
+        return
+      }
+      const current = demoNotes[idx]!
+      const patch = (req.body ?? {}) as Record<string, unknown>
+      const rawTitle = typeof patch.title === 'string' ? patch.title : current.title
+      const rawBody = typeof patch.body === 'string' ? patch.body : current.body
+      const mask = patch.maskSecrets === true
+      const nextStatus = typeof patch.status === 'string' ? patch.status : current.status
+      const updated = {
+        ...current,
+        title: mask ? redactText(rawTitle) : rawTitle,
+        body: mask ? redactText(rawBody) : rawBody,
+        category: (typeof patch.category === 'string' ? patch.category : current.category) as 'urgent' | 'todo' | 'waiting' | 'tech',
+        status: nextStatus as 'todo' | 'in_progress' | 'done' | 'skipped',
+        scope: (typeof patch.scope === 'string' ? patch.scope : current.scope) as 'daybook' | 'task' | 'playbook',
+        kind: (typeof patch.kind === 'string' ? patch.kind : current.kind) as 'note' | 'breadcrumb' | 'debug_recipe' | 'leader_private',
+        pinned: typeof patch.pinned === 'boolean' ? patch.pinned : current.pinned,
+        linkedIssueKey: patch.linkedIssueKey !== undefined ? (typeof patch.linkedIssueKey === 'string' ? patch.linkedIssueKey.trim().toUpperCase() || null : null) : current.linkedIssueKey,
+        tags: Array.isArray(patch.tags) ? (patch.tags as string[]) : current.tags,
+        checklist: Array.isArray(patch.checklist) ? (patch.checklist as Array<{ id?: string; text: string; done?: boolean }>).map((c, cIdx) => ({ id: c.id || `chk-${cIdx}`, text: c.text, done: c.done === true })) : current.checklist,
+        archived: typeof patch.archived === 'boolean' ? patch.archived : nextStatus !== 'done' ? false : current.archived,
+        completedAt: nextStatus === 'done' ? (current.completedAt ?? new Date().toISOString()) : null,
+        updatedAt: new Date().toISOString(),
+        sensitiveRedacted: mask || current.sensitiveRedacted,
+        secretWarnings: detectSecrets(`${mask ? redactText(rawTitle) : rawTitle}\n${mask ? redactText(rawBody) : rawBody}`),
+      }
+      demoNotes = demoNotes.map((n, i) => (i === idx ? updated : n))
+      res.json(updated)
+      return
+    }
+    if (method === 'POST' && p === '/task-pack/append-note') {
+      const body = (req.body ?? {}) as { folderKey?: string; targetFile?: 'spec.md' | 'kickoff-prompt.md'; title?: string; body?: string }
+      const safeTitle = redactText((body.title ?? '').trim())
+      const safeBody = redactText((body.body ?? '').trim())
+      const appendedMarkdown = safeBody ? `### ${safeTitle}\n\n${safeBody}` : `### ${safeTitle}`
+      res.json({
+        ok: true,
+        folderKey: (body.folderKey || 'ACME-1042').toUpperCase(),
+        targetFile: body.targetFile === 'kickoff-prompt.md' ? 'kickoff-prompt.md' : 'spec.md',
+        targetPath: `~/.dev-orchestrator/tasks/${(body.folderKey || 'ACME-1042').toUpperCase()}/${body.targetFile === 'kickoff-prompt.md' ? 'kickoff-prompt.md' : 'spec.md'}`,
+        existed: true,
+        appendedMarkdown,
+        secretsRedacted: safeTitle !== (body.title ?? '').trim() || safeBody !== (body.body ?? '').trim(),
+      })
       return
     }
 

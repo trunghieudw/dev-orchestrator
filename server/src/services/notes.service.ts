@@ -1,17 +1,33 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { CURRENT_SCHEMA_VERSION, getConfig, ISSUE_KEY_RE } from '../config'
-import { recordDiagnosticLog } from '../utils/diagnostics'
+import { getConfig, ISSUE_KEY_RE } from '../config'
+import { collectRuntimeSecretsList, recordDiagnosticLog } from '../utils/diagnostics'
 import { ApiError } from '../utils/http'
-import { readJsonFile, withFileLock, writeJsonAtomic } from '../utils/json-file'
-import { SchemaVersionTooNewError } from '../utils/storage-guard'
+import { readJsonFile, withFileLock, writeJsonAtomic, writeTextAtomic } from '../utils/json-file'
 import { formatJiraDcTimestamp, localDateString, parseJiraStarted, roundUpToQuarterSeconds } from '../utils/jira-time'
 import { nextWorkDayIso } from '../utils/jira-sprint'
-import { parseSmartNoteCapture } from '../utils/note-parser'
+import { normalizeTag, parseSmartNoteCapture } from '../utils/note-parser'
+import { detectSecrets, redactText, type SecretWarning } from '../utils/secret-guard'
+import { extractSchemaVersion, NOTES_SCHEMA_VERSION, SchemaVersionTooNewError } from '../utils/storage-guard'
 import { readDailyConfig } from './daily-config.service'
 import { getDailyCommitsByTask } from './git.service'
-import { localDateOfIso, noteDisplaySeconds, overdueDays } from './notes-logic'
+import {
+  buildNoteSearchDocument,
+  localDateOfIso,
+  matchSearchDocument,
+  noteDisplaySeconds,
+  overdueDays,
+  renderNoteMarkdownFile,
+  resolveMdRelativePath,
+  type NoteDebugRecipe,
+  type NoteGitContext,
+  type NoteIndexDocument,
+  type NoteKind,
+  type NoteScope,
+} from './notes-logic'
+
+export type { NoteDebugRecipe, NoteGitContext, NoteKind, NoteScope }
 
 export type NoteCategory = 'urgent' | 'todo' | 'waiting' | 'tech'
 export type NoteStatus = 'todo' | 'in_progress' | 'done' | 'skipped'
@@ -28,8 +44,12 @@ export type DevNote = {
   body: string
   category: NoteCategory
   status: NoteStatus
+  scope: NoteScope
+  kind: NoteKind
   pinned: boolean
   linkedIssueKey: string | null
+  targetMemberUsername: string | null
+  tags: string[]
   checklist: NoteChecklistItem[]
   trackedSeconds: number
   runningSince: number | null
@@ -37,11 +57,17 @@ export type DevNote = {
   reminderFired: boolean
   targetDate: string
   createdAt: string
+  updatedAt: string
   completedAt: string | null
   loggedToWorklog: boolean
   queuedForWorklog: boolean
   sortOrder: number | null
   archived: boolean
+  gitContext: NoteGitContext | null
+  debugRecipe: NoteDebugRecipe | null
+  secretWarnings: SecretWarning[]
+  sensitiveRedacted: boolean
+  mdRelativePath: string | null
 }
 
 export type NoteView = DevNote & {
@@ -79,11 +105,18 @@ export type NoteWriteInput = {
   body?: string
   category?: NoteCategory
   status?: NoteStatus
+  scope?: NoteScope
+  kind?: NoteKind
   linkedIssueKey?: string | null
+  targetMemberUsername?: string | null
+  tags?: string[]
   pinned?: boolean
   remindAt?: string | null
   targetDate?: string | null
   checklist?: Array<{ id?: string; text: string; done?: boolean }>
+  gitContext?: NoteGitContext | null
+  debugRecipe?: NoteDebugRecipe | null
+  maskSecrets?: boolean
 }
 
 export type NotePatch = {
@@ -91,39 +124,91 @@ export type NotePatch = {
   body?: string
   category?: NoteCategory
   status?: NoteStatus
+  scope?: NoteScope
+  kind?: NoteKind
   pinned?: boolean
   linkedIssueKey?: string | null
+  targetMemberUsername?: string | null
+  tags?: string[]
   checklist?: Array<{ id?: string; text: string; done?: boolean }>
   remindAt?: string | null
   targetDate?: string | null
   loggedToWorklog?: boolean
   queuedForWorklog?: boolean
   archived?: boolean
+  gitContext?: NoteGitContext | null
+  debugRecipe?: NoteDebugRecipe | null
+  maskSecrets?: boolean
 }
 
 export type NoteQuery = {
   category?: NoteCategory
   status?: NoteStatus
+  scope?: NoteScope
+  kind?: NoteKind
+  tag?: string
+  member?: string
   pinned?: boolean
   linkedIssueKey?: string
   q?: string
   includeClosed?: boolean
   includeArchived?: boolean
+  archived?: boolean
+}
+
+export type DebugRecipeInput = {
+  taskKey?: string | null
+  scope?: NoteScope
+  title?: string
+  method: string
+  url: string
+  environmentName?: string | null
+  status?: number | null
+  durationMs?: number | null
+  headers?: Array<{ key: string; value: string; enabled?: boolean }>
+  queryParams?: Array<{ key: string; value: string; enabled?: boolean }>
+  body?: string
+  responseBody?: string
+  curl?: string
+  tags?: string[]
 }
 
 const LOCK = 'dev-notes'
+const MAX_BODY_CHARS = 100_000
 const CATEGORIES = new Set<NoteCategory>(['urgent', 'todo', 'waiting', 'tech'])
 const STATUSES = new Set<NoteStatus>(['todo', 'in_progress', 'done', 'skipped'])
+const SCOPES = new Set<NoteScope>(['daybook', 'task', 'playbook'])
+const KINDS = new Set<NoteKind>(['note', 'breadcrumb', 'debug_recipe', 'leader_private'])
 
 let notesFileOverride: string | null = null
 
+// Incremental RAM Full-Text Search Index keyed by resolved notes file path.
+let searchIndexPath: string | null = null
+let searchIndexDocs = new Map<string, NoteIndexDocument>()
+
 export function setNotesFileForTests(file: string | null): void {
   notesFileOverride = file
+  searchIndexPath = null
+  searchIndexDocs.clear()
 }
 
 function notesPath(): string {
-  if (notesFileOverride) return notesFileOverride
-  return path.join(getConfig().dataDir, 'dev-notes.json')
+  if (notesFileOverride) return path.resolve(notesFileOverride)
+  return path.resolve(path.join(getConfig().dataDir, 'dev-notes.json'))
+}
+
+function notesMarkdownRoot(): string {
+  return path.join(path.dirname(notesPath()), 'notes')
+}
+
+function resolveSafeMdAbsPath(relPath: string): string {
+  const root = path.resolve(notesMarkdownRoot())
+  const abs = path.resolve(root, relPath)
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`
+  if (!abs.toLowerCase().startsWith(prefix.toLowerCase())) {
+    throw new ApiError(400, 'Đường dẫn Markdown ghi chú không hợp lệ')
+  }
+  return abs
 }
 
 function newId(prefix: string): string {
@@ -137,6 +222,40 @@ function asCategory(value: unknown): NoteCategory {
 
 function asStatus(value: unknown): NoteStatus {
   return typeof value === 'string' && STATUSES.has(value as NoteStatus) ? (value as NoteStatus) : 'todo'
+}
+
+function inferScope(input: {
+  scope?: unknown
+  kind?: NoteKind
+  category: NoteCategory
+  linkedIssueKey: string | null
+}): NoteScope {
+  if (typeof input.scope === 'string' && SCOPES.has(input.scope as NoteScope)) {
+    return input.scope as NoteScope
+  }
+  if (input.linkedIssueKey) return 'task'
+  if (input.kind === 'debug_recipe' || input.category === 'tech') return 'playbook'
+  return 'daybook'
+}
+
+function asKind(value: unknown, debugRecipe: NoteDebugRecipe | null): NoteKind {
+  if (typeof value === 'string' && KINDS.has(value as NoteKind)) {
+    return value as NoteKind
+  }
+  if (debugRecipe) return 'debug_recipe'
+  return 'note'
+}
+
+function sanitizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const tag = normalizeTag(item)
+    if (tag) seen.add(tag)
+    if (seen.size >= 15) break
+  }
+  return [...seen]
 }
 
 function sanitizeChecklist(value: unknown): NoteChecklistItem[] {
@@ -154,10 +273,109 @@ function sanitizeChecklist(value: unknown): NoteChecklistItem[] {
   return items
 }
 
+function sanitizeGitContext(value: unknown): NoteGitContext | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const branch = typeof row.branch === 'string' ? row.branch.trim().slice(0, 200) : ''
+  if (!branch) return null
+  const dirtyFiles = Array.isArray(row.dirtyFiles)
+    ? row.dirtyFiles
+        .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        .map((f) => f.trim().slice(0, 300))
+        .slice(0, 30)
+    : undefined
+  return {
+    branch,
+    repoName: typeof row.repoName === 'string' && row.repoName.trim() ? row.repoName.trim().slice(0, 120) : null,
+    ...(dirtyFiles && dirtyFiles.length > 0 ? { dirtyFiles } : {}),
+    commitSha: typeof row.commitSha === 'string' && row.commitSha.trim() ? row.commitSha.trim().slice(0, 64) : null,
+  }
+}
+
+function sanitizeDebugRecipe(value: unknown): NoteDebugRecipe | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const method = typeof row.method === 'string' ? row.method.trim().toUpperCase().slice(0, 16) : ''
+  const url = typeof row.url === 'string' ? row.url.trim().slice(0, 2000) : ''
+  if (!method || !url) return null
+  return {
+    method,
+    url,
+    environmentName: typeof row.environmentName === 'string' && row.environmentName.trim() ? row.environmentName.trim().slice(0, 80) : null,
+    status: typeof row.status === 'number' && Number.isFinite(row.status) ? Math.round(row.status) : null,
+    durationMs: typeof row.durationMs === 'number' && Number.isFinite(row.durationMs) ? Math.max(0, Math.round(row.durationMs)) : null,
+    requestSummary: typeof row.requestSummary === 'string' ? row.requestSummary.slice(0, 8000) : undefined,
+    responseSnippet: typeof row.responseSnippet === 'string' ? row.responseSnippet.slice(0, 12_000) : undefined,
+    curl: typeof row.curl === 'string' ? row.curl.slice(0, 4000) : undefined,
+  }
+}
+
 function dateFromCreated(createdAt: string): string {
   const parsed = new Date(createdAt)
   if (Number.isNaN(parsed.getTime())) return localDateString(new Date())
   return localDateString(parsed)
+}
+
+function noteTextForSecretScan(note: {
+  title: string
+  body: string
+  checklist: ReadonlyArray<{ text: string }>
+  debugRecipe?: NoteDebugRecipe | null
+}): string {
+  return [
+    note.title,
+    note.body,
+    ...note.checklist.map((c) => c.text),
+    note.debugRecipe?.url ?? '',
+    note.debugRecipe?.curl ?? '',
+    note.debugRecipe?.requestSummary ?? '',
+    note.debugRecipe?.responseSnippet ?? '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function scanNoteSecrets(note: {
+  title: string
+  body: string
+  checklist: ReadonlyArray<{ text: string }>
+  debugRecipe?: NoteDebugRecipe | null
+}): SecretWarning[] {
+  return detectSecrets(noteTextForSecretScan(note), {
+    runtimeSecrets: collectRuntimeSecretsList(),
+    includeEmailsAndPaths: false,
+  })
+}
+
+function applySecretMask(note: DevNote): DevNote {
+  const runtimeSecrets = collectRuntimeSecretsList()
+  const opts = { runtimeSecrets, includeEmailsAndPaths: false }
+  const maskedBody = redactText(note.body, opts)
+  const maskedTitle = redactText(note.title, opts) || note.title
+  const maskedChecklist = note.checklist.map((item) => ({
+    ...item,
+    text: redactText(item.text, opts),
+  }))
+  const maskedRecipe = note.debugRecipe
+    ? {
+        ...note.debugRecipe,
+        url: redactText(note.debugRecipe.url, opts),
+        requestSummary: note.debugRecipe.requestSummary ? redactText(note.debugRecipe.requestSummary, opts) : undefined,
+        responseSnippet: note.debugRecipe.responseSnippet ? redactText(note.debugRecipe.responseSnippet, opts) : undefined,
+        curl: note.debugRecipe.curl ? redactText(note.debugRecipe.curl, opts) : undefined,
+      }
+    : null
+  const updated: DevNote = {
+    ...note,
+    title: maskedTitle,
+    body: maskedBody,
+    checklist: maskedChecklist,
+    debugRecipe: maskedRecipe,
+    sensitiveRedacted: true,
+    secretWarnings: [],
+  }
+  updated.secretWarnings = scanNoteSecrets(updated)
+  return updated
 }
 
 function sanitizeNote(value: unknown): DevNote | null {
@@ -168,29 +386,104 @@ function sanitizeNote(value: unknown): DevNote | null {
   const trackedSeconds = typeof row.trackedSeconds === 'number' && Number.isFinite(row.trackedSeconds) ? Math.max(0, Math.round(row.trackedSeconds)) : 0
   const runningSince = typeof row.runningSince === 'number' && Number.isFinite(row.runningSince) ? row.runningSince : null
   const createdAt = typeof row.createdAt === 'string' && row.createdAt ? row.createdAt : new Date().toISOString()
+  const completedAt = typeof row.completedAt === 'string' && row.completedAt ? row.completedAt : null
+  const updatedAt = typeof row.updatedAt === 'string' && row.updatedAt ? row.updatedAt : (completedAt ?? createdAt)
   const linkedRaw = typeof row.linkedIssueKey === 'string' ? row.linkedIssueKey.trim().toUpperCase() : ''
   const linked = linkedRaw && ISSUE_KEY_RE.test(linkedRaw) ? linkedRaw : null
   const targetDate = typeof row.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.targetDate) ? row.targetDate : dateFromCreated(createdAt)
-  return {
+  const category = asCategory(row.category)
+  const debugRecipe = sanitizeDebugRecipe(row.debugRecipe)
+  const kind = asKind(row.kind, debugRecipe)
+  const scope = inferScope({ scope: row.scope, kind, category, linkedIssueKey: linked })
+  const title = row.title.trim().slice(0, 300)
+  const body = typeof row.body === 'string' ? row.body.slice(0, MAX_BODY_CHARS) : ''
+  const checklist = sanitizeChecklist(row.checklist)
+  const mdRelativePath =
+    typeof row.mdRelativePath === 'string' && row.mdRelativePath.trim()
+      ? row.mdRelativePath.trim().replace(/\\/g, '/')
+      : resolveMdRelativePath({ id: row.id, title, scope, linkedIssueKey: linked })
+
+  const note: DevNote = {
     id: row.id,
-    title: row.title.trim().slice(0, 300),
-    body: typeof row.body === 'string' ? row.body.slice(0, 8000) : '',
-    category: asCategory(row.category),
+    title,
+    body,
+    category,
     status: asStatus(row.status),
+    scope,
+    kind,
     pinned: row.pinned === true,
     linkedIssueKey: linked,
-    checklist: sanitizeChecklist(row.checklist),
+    targetMemberUsername:
+      typeof row.targetMemberUsername === 'string' && row.targetMemberUsername.trim()
+        ? row.targetMemberUsername.trim().slice(0, 80)
+        : null,
+    tags: sanitizeTags(row.tags),
+    checklist,
     trackedSeconds,
     runningSince,
     remindAt: typeof row.remindAt === 'string' && row.remindAt ? row.remindAt : null,
     reminderFired: row.reminderFired === true,
     targetDate,
     createdAt,
-    completedAt: typeof row.completedAt === 'string' && row.completedAt ? row.completedAt : null,
+    updatedAt,
+    completedAt,
     loggedToWorklog: row.loggedToWorklog === true,
     queuedForWorklog: row.queuedForWorklog === true,
     sortOrder: typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder) ? row.sortOrder : null,
     archived: row.archived === true,
+    gitContext: sanitizeGitContext(row.gitContext),
+    debugRecipe,
+    secretWarnings: Array.isArray(row.secretWarnings) ? (row.secretWarnings as SecretWarning[]) : scanNoteSecrets({ title, body, checklist, debugRecipe }),
+    sensitiveRedacted: row.sensitiveRedacted === true,
+    mdRelativePath,
+  }
+  return note
+}
+
+function rebuildSearchIndex(notes: readonly DevNote[]): void {
+  searchIndexPath = notesPath()
+  searchIndexDocs = new Map()
+  for (const note of notes) {
+    searchIndexDocs.set(note.id, buildNoteSearchDocument(note))
+  }
+}
+
+function updateSearchIndexOne(note: DevNote): void {
+  if (searchIndexPath !== notesPath()) return
+  searchIndexDocs.set(note.id, buildNoteSearchDocument(note))
+}
+
+function removeSearchIndexOne(id: string): void {
+  if (searchIndexPath !== notesPath()) return
+  searchIndexDocs.delete(id)
+}
+
+async function writeNoteMarkdown(note: DevNote, previousRelPath?: string | null): Promise<DevNote> {
+  const relPath = resolveMdRelativePath({
+    id: note.id,
+    title: note.title,
+    scope: note.scope,
+    linkedIssueKey: note.linkedIssueKey,
+  })
+  const updatedNote = note.mdRelativePath === relPath ? note : { ...note, mdRelativePath: relPath }
+  const abs = resolveSafeMdAbsPath(relPath)
+  await writeTextAtomic(abs, renderNoteMarkdownFile(updatedNote))
+  if (previousRelPath && previousRelPath !== relPath) {
+    try {
+      await fs.unlink(resolveSafeMdAbsPath(previousRelPath))
+    } catch {
+      // Ignore missing legacy file
+    }
+  }
+  return updatedNote
+}
+
+async function deleteNoteMarkdown(relPath: string | null | undefined): Promise<void> {
+  if (!relPath) return
+  try {
+    await fs.unlink(resolveSafeMdAbsPath(relPath))
+  } catch {
+    // Ignore missing file
   }
 }
 
@@ -209,7 +502,7 @@ async function readAll(): Promise<DevNote[]> {
   const target = notesPath()
   let raw: unknown
   try {
-    raw = await readJsonFile(target)
+    raw = await readJsonFile(target, { supportedVersion: NOTES_SCHEMA_VERSION })
   } catch (error) {
     if (error instanceof SchemaVersionTooNewError) throw error
     if (error instanceof SyntaxError) {
@@ -222,14 +515,39 @@ async function readAll(): Promise<DevNote[]> {
           : 'File dev-notes.json bị lỗi JSON; tạm trả danh sách rỗng.',
       )
     }
+    rebuildSearchIndex([])
     return []
   }
-  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && Array.isArray((raw as { notes?: unknown }).notes) ? (raw as { notes: unknown[] }).notes : []
-  return list.map(sanitizeNote).filter((note): note is DevNote => note !== null)
+
+  if (raw === null) {
+    rebuildSearchIndex([])
+    return []
+  }
+
+  const foundVersion = extractSchemaVersion(raw)
+  const isLegacyV1 = foundVersion === null || foundVersion < NOTES_SCHEMA_VERSION
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { notes?: unknown }).notes)
+      ? (raw as { notes: unknown[] }).notes
+      : []
+
+  let sanitized = list.map(sanitizeNote).filter((note): note is DevNote => note !== null)
+  if (isLegacyV1 && sanitized.length > 0) {
+    const migrated: DevNote[] = []
+    for (const item of sanitized) {
+      migrated.push(await writeNoteMarkdown(item))
+    }
+    sanitized = migrated
+    await writeJsonAtomic(target, { schemaVersion: NOTES_SCHEMA_VERSION, notes: sanitized })
+  }
+  rebuildSearchIndex(sanitized)
+  return sanitized
 }
 
 async function writeAll(notes: DevNote[]): Promise<void> {
-  await writeJsonAtomic(notesPath(), { schemaVersion: CURRENT_SCHEMA_VERSION, notes })
+  await writeJsonAtomic(notesPath(), { schemaVersion: NOTES_SCHEMA_VERSION, notes })
+  rebuildSearchIndex(notes)
 }
 
 function parseKey(value: string | null | undefined): string | null {
@@ -296,20 +614,34 @@ function leadRank(note: DevNote): number {
 export async function listNotes(query: NoteQuery = {}, now = new Date()): Promise<{ notes: NoteView[]; today: string }> {
   const notes = await readAll()
   const today = localDateString(now)
-  const needle = query.q?.trim().toLowerCase() ?? ''
+  const qRaw = query.q?.trim() ?? ''
+  const tagNeedle = query.tag ? normalizeTag(query.tag) : null
+  const memberNeedle = query.member?.trim().toLowerCase() ?? ''
+
   const filtered = notes.filter((note) => {
-    if (!query.includeArchived && note.archived) return false
+    if (query.archived === true) {
+      if (!note.archived) return false
+    } else if (query.archived === false || !query.includeArchived) {
+      if (note.archived) return false
+    }
+    if (query.scope && note.scope !== query.scope) return false
+    if (query.kind && note.kind !== query.kind) return false
     if (query.category && note.category !== query.category) return false
     if (query.status && note.status !== query.status) return false
-    if (!query.includeClosed && !query.status && isClosed(note)) return false
+    if (!query.includeClosed && !query.status && !query.archived && note.scope !== 'playbook' && isClosed(note)) {
+      return false
+    }
     if (query.pinned != null && note.pinned !== query.pinned) return false
     if (query.linkedIssueKey && note.linkedIssueKey !== query.linkedIssueKey.trim().toUpperCase()) return false
-    if (needle) {
-      const haystack = [note.title, note.body, note.linkedIssueKey ?? '', ...note.checklist.map((item) => item.text)].join('\n').toLowerCase()
-      if (!haystack.includes(needle)) return false
+    if (tagNeedle && !note.tags.includes(tagNeedle)) return false
+    if (memberNeedle && (note.targetMemberUsername ?? '').toLowerCase() !== memberNeedle) return false
+    if (qRaw) {
+      const doc = searchIndexDocs.get(note.id) ?? buildNoteSearchDocument(note)
+      if (!matchSearchDocument(doc, qRaw)) return false
     }
     return true
   })
+
   filtered.sort((left, right) => {
     if (left.sortOrder != null && right.sortOrder != null && left.sortOrder !== right.sortOrder) {
       return left.sortOrder - right.sortOrder
@@ -323,6 +655,13 @@ export async function listNotes(query: NoteQuery = {}, now = new Date()): Promis
   return { notes: filtered.map((note) => toView(note, now)), today }
 }
 
+export async function getNoteById(id: string, now = new Date()): Promise<NoteView> {
+  const notes = await readAll()
+  const found = notes.find((n) => n.id === id)
+  if (!found) throw new ApiError(404, 'Không thấy ghi chú')
+  return toView(found, now)
+}
+
 export async function createNote(input: NoteWriteInput, now = new Date()): Promise<NoteView> {
   const rawText = input.rawInput ?? input.raw ?? ''
   const parsed = rawText.trim() ? parseSmartNoteCapture(rawText, now) : null
@@ -331,35 +670,70 @@ export async function createNote(input: NoteWriteInput, now = new Date()): Promi
   if (!title) throw new ApiError(400, 'Thiếu tiêu đề')
   if (input.category && !CATEGORIES.has(input.category)) throw new ApiError(400, 'category không hợp lệ')
   if (input.status && !STATUSES.has(input.status)) throw new ApiError(400, 'status không hợp lệ')
+  if (input.scope && !SCOPES.has(input.scope)) throw new ApiError(400, 'scope không hợp lệ')
+  if (input.kind && !KINDS.has(input.kind)) throw new ApiError(400, 'kind không hợp lệ')
+
   const today = localDateString(now)
   const status = input.status ?? 'todo'
-  const note: DevNote = {
-    id: newId('note'),
+  const linkedIssueKey =
+    parsed?.linkedIssueKey && ISSUE_KEY_RE.test(parsed.linkedIssueKey)
+      ? parsed.linkedIssueKey
+      : parseKey(input.linkedIssueKey)
+  const category = markedUrgent ? 'urgent' : (input.category ?? parsed?.category ?? 'todo')
+  const debugRecipe = sanitizeDebugRecipe(input.debugRecipe)
+  const kind = asKind(input.kind, debugRecipe)
+  const scope = inferScope({ scope: input.scope, kind, category, linkedIssueKey })
+  const mergedTags = sanitizeTags([...(parsed?.tags ?? []), ...(input.tags ?? [])])
+  const checklist = sanitizeChecklist(input.checklist ?? [])
+  const id = newId('note')
+  const nowIso = now.toISOString()
+
+  let note: DevNote = {
+    id,
     title: title.slice(0, 300),
-    body: (input.body ?? parsed?.body ?? '').slice(0, 8000),
-    category: markedUrgent ? 'urgent' : (input.category ?? parsed?.category ?? 'todo'),
+    body: (input.body ?? parsed?.body ?? '').slice(0, MAX_BODY_CHARS),
+    category,
     status,
+    scope,
+    kind,
     pinned: markedUrgent ? true : input.pinned === true,
-    linkedIssueKey: parsed?.linkedIssueKey && ISSUE_KEY_RE.test(parsed.linkedIssueKey) ? parsed.linkedIssueKey : parseKey(input.linkedIssueKey),
-    checklist: sanitizeChecklist(input.checklist ?? []),
+    linkedIssueKey,
+    targetMemberUsername: input.targetMemberUsername?.trim() ? input.targetMemberUsername.trim().slice(0, 80) : null,
+    tags: mergedTags,
+    checklist,
     trackedSeconds: 0,
     runningSince: null,
     remindAt: parsed?.remindAt ?? parseRemind(input.remindAt),
     reminderFired: false,
     targetDate: parseTargetDate(input.targetDate, today),
-    createdAt: now.toISOString(),
-    completedAt: status === 'done' ? now.toISOString() : null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    completedAt: status === 'done' ? nowIso : null,
     loggedToWorklog: false,
     queuedForWorklog: false,
     sortOrder: null,
     archived: false,
+    gitContext: sanitizeGitContext(input.gitContext),
+    debugRecipe,
+    secretWarnings: [],
+    sensitiveRedacted: false,
+    mdRelativePath: null,
   }
+
+  if (input.maskSecrets) {
+    note = applySecretMask(note)
+  } else {
+    note.secretWarnings = scanNoteSecrets(note)
+  }
+
   return withFileLock(LOCK, async () => {
     const notes = await readAll()
     const orders = notes.map((item) => item.sortOrder).filter((val): val is number => val != null)
     if (orders.length > 0) note.sortOrder = Math.min(...orders) - 1
+    note = await writeNoteMarkdown(note)
     notes.push(note)
     await writeAll(notes)
+    updateSearchIndexOne(note)
     return toView(note, now)
   })
 }
@@ -371,19 +745,33 @@ export async function updateNote(id: string, patch: NotePatch, now = new Date())
     if (index < 0) throw new ApiError(404, 'Không thấy ghi chú')
     const current = notes[index]
     if (!current) throw new ApiError(404, 'Không thấy ghi chú')
-    let next: DevNote = { ...current }
+    const prevMdPath = current.mdRelativePath
+    let next: DevNote = { ...current, updatedAt: now.toISOString() }
+
     if (patch.title != null) {
       const title = patch.title.trim()
       if (!title) throw new ApiError(400, 'Thiếu tiêu đề')
       next.title = title.slice(0, 300)
     }
-    if (patch.body != null) next.body = patch.body.slice(0, 8000)
+    if (patch.body != null) next.body = patch.body.slice(0, MAX_BODY_CHARS)
     if (patch.category != null) {
       if (!CATEGORIES.has(patch.category)) throw new ApiError(400, 'category không hợp lệ')
       next.category = patch.category
     }
+    if (patch.scope != null) {
+      if (!SCOPES.has(patch.scope)) throw new ApiError(400, 'scope không hợp lệ')
+      next.scope = patch.scope
+    }
+    if (patch.kind != null) {
+      if (!KINDS.has(patch.kind)) throw new ApiError(400, 'kind không hợp lệ')
+      next.kind = patch.kind
+    }
     if (patch.pinned != null) next.pinned = patch.pinned
     if (patch.linkedIssueKey !== undefined) next.linkedIssueKey = parseKey(patch.linkedIssueKey)
+    if (patch.targetMemberUsername !== undefined) {
+      next.targetMemberUsername = patch.targetMemberUsername?.trim() ? patch.targetMemberUsername.trim().slice(0, 80) : null
+    }
+    if (patch.tags != null) next.tags = sanitizeTags(patch.tags)
     if (patch.checklist != null) next.checklist = sanitizeChecklist(patch.checklist)
     if (patch.remindAt !== undefined) {
       const remindAt = parseRemind(patch.remindAt)
@@ -394,26 +782,131 @@ export async function updateNote(id: string, patch: NotePatch, now = new Date())
     if (patch.loggedToWorklog != null) next.loggedToWorklog = patch.loggedToWorklog
     if (patch.queuedForWorklog != null) next.queuedForWorklog = patch.queuedForWorklog
     if (patch.archived != null) next.archived = patch.archived
+    if (patch.gitContext !== undefined) next.gitContext = sanitizeGitContext(patch.gitContext)
+    if (patch.debugRecipe !== undefined) next.debugRecipe = sanitizeDebugRecipe(patch.debugRecipe)
     if (patch.status != null && patch.status !== current.status) {
       if (!STATUSES.has(patch.status)) throw new ApiError(400, 'status không hợp lệ')
       if (patch.status === 'done' || patch.status === 'skipped') next = pauseOne(next, now.getTime())
       next.status = patch.status
       next.completedAt = patch.status === 'done' ? (current.completedAt ?? now.toISOString()) : null
-      if (patch.status !== 'done') next.archived = false
+      if (patch.status !== 'done' && patch.archived == null) next.archived = false
     }
+
+    if (patch.maskSecrets) {
+      next = applySecretMask(next)
+    } else {
+      next.secretWarnings = scanNoteSecrets(next)
+    }
+
+    next = await writeNoteMarkdown(next, prevMdPath)
     notes[index] = next
     await writeAll(notes)
+    updateSearchIndexOne(next)
     return toView(next, now)
   })
 }
 
+export async function promoteNote(
+  id: string,
+  options: {
+    scope: NoteScope
+    linkedIssueKey?: string | null
+    category?: NoteCategory
+    pinned?: boolean
+    archived?: boolean
+  },
+  now = new Date(),
+): Promise<NoteView> {
+  if (!SCOPES.has(options.scope)) throw new ApiError(400, 'scope không hợp lệ')
+  const patch: NotePatch = {
+    scope: options.scope,
+    ...(options.linkedIssueKey !== undefined ? { linkedIssueKey: options.linkedIssueKey } : {}),
+    ...(options.category ? { category: options.category } : options.scope === 'playbook' ? { category: 'tech' } : {}),
+    ...(options.pinned !== undefined ? { pinned: options.pinned } : {}),
+    ...(options.archived !== undefined ? { archived: options.archived } : { archived: false }),
+  }
+  if (options.scope === 'playbook') {
+    patch.status = 'todo'
+  }
+  return updateNote(id, patch, now)
+}
+
+export async function createDebugRecipeNote(input: DebugRecipeInput, now = new Date()): Promise<NoteView> {
+  const method = input.method.trim().toUpperCase()
+  const rawUrl = input.url.trim()
+  if (!method || !rawUrl) throw new ApiError(400, 'Thiếu method hoặc URL endpoint')
+
+  const runtimeSecrets = collectRuntimeSecretsList()
+  const redact = (txt: string) => redactText(txt, { runtimeSecrets, includeEmailsAndPaths: false })
+  const linkedIssueKey = parseKey(input.taskKey)
+  const safeUrl = redact(rawUrl)
+
+  const headerLines = (input.headers ?? [])
+    .filter((h) => h.enabled !== false && h.key.trim())
+    .map((h) => {
+      const k = h.key.trim()
+      const sensitiveHeader = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i.test(k)
+      const val = sensitiveHeader ? (h.value.includes('{{') ? h.value.trim() : '[REDACTED]') : redact(h.value)
+      return `- \`${k}: ${val}\``
+    })
+
+  const queryLines = (input.queryParams ?? [])
+    .filter((q) => q.enabled !== false && q.key.trim())
+    .map((q) => `- \`${q.key.trim()} = ${redact(q.value)}\``)
+
+  const reqSummary = redact((input.body ?? '').trim()).slice(0, 8000)
+  const resSnippet = redact((input.responseBody ?? '').trim()).slice(0, 12_000)
+  const cleanCurl = input.curl ? redact(input.curl.trim()).slice(0, 4000) : undefined
+
+  const title = (input.title?.trim() || `${method} ${safeUrl}`).slice(0, 300)
+  const bodyParts: string[] = [
+    `**Endpoint:** \`${method} ${safeUrl}\`${input.status != null ? ` · HTTP ${input.status}` : ''}${input.durationMs != null ? ` (${input.durationMs}ms)` : ''}`,
+  ]
+  if (input.environmentName?.trim()) bodyParts.push(`**Môi trường:** ${input.environmentName.trim()}`)
+  if (headerLines.length > 0) bodyParts.push('', '### Headers', ...headerLines)
+  if (queryLines.length > 0) bodyParts.push('', '### Query Params', ...queryLines)
+  if (reqSummary) bodyParts.push('', '### Request Body', '```json', reqSummary, '```')
+  if (resSnippet) bodyParts.push('', '### Response Body', '```json', resSnippet, '```')
+
+  const scope: NoteScope = input.scope && SCOPES.has(input.scope) ? input.scope : linkedIssueKey ? 'task' : 'playbook'
+
+  return createNote(
+    {
+      title,
+      body: bodyParts.join('\n'),
+      category: 'tech',
+      scope,
+      kind: 'debug_recipe',
+      linkedIssueKey,
+      tags: ['api', ...(input.tags ?? [])],
+      maskSecrets: true,
+      debugRecipe: {
+        method,
+        url: safeUrl,
+        environmentName: input.environmentName?.trim() || null,
+        status: input.status ?? null,
+        durationMs: input.durationMs ?? null,
+        requestSummary: reqSummary || undefined,
+        responseSnippet: resSnippet || undefined,
+        curl: cleanCurl,
+      },
+    },
+    now,
+  )
+}
+
 export async function deleteNote(id: string): Promise<void> {
+  let removedRelPath: string | null = null
   await withFileLock(LOCK, async () => {
     const notes = await readAll()
+    const target = notes.find((note) => note.id === id)
+    if (!target) throw new ApiError(404, 'Không thấy ghi chú')
+    removedRelPath = target.mdRelativePath
     const next = notes.filter((note) => note.id !== id)
-    if (next.length === notes.length) throw new ApiError(404, 'Không thấy ghi chú')
     await writeAll(next)
+    removeSearchIndexOne(id)
   })
+  await deleteNoteMarkdown(removedRelPath)
 }
 
 export async function applyNoteTimer(id: string, action: 'start' | 'pause' | 'reset', now = new Date()): Promise<NoteView> {
@@ -426,9 +919,9 @@ export async function applyNoteTimer(id: string, action: 'start' | 'pause' | 're
     const current = next[index]
     if (!current) throw new ApiError(404, 'Không thấy ghi chú')
     if (action === 'reset') {
-      next[index] = { ...current, trackedSeconds: 0, runningSince: null }
+      next[index] = { ...current, trackedSeconds: 0, runningSince: null, updatedAt: now.toISOString() }
     } else if (action === 'pause') {
-      next[index] = pauseOne(current, nowMs)
+      next[index] = { ...pauseOne(current, nowMs), updatedAt: now.toISOString() }
     } else {
       for (let cursor = 0; cursor < next.length; cursor += 1) {
         if (cursor === index) continue
@@ -436,7 +929,9 @@ export async function applyNoteTimer(id: string, action: 'start' | 'pause' | 're
         if (other) next[cursor] = pauseOne(other, nowMs)
       }
       const paused = next[index] ?? current
-      if (paused.runningSince == null) next[index] = { ...paused, runningSince: nowMs }
+      if (paused.runningSince == null) {
+        next[index] = { ...paused, runningSince: nowMs, updatedAt: now.toISOString() }
+      }
     }
     await writeAll(next)
     const saved = next[index]
@@ -461,7 +956,7 @@ export async function ackReminder(id: string, now = new Date()): Promise<NoteVie
     if (index < 0) throw new ApiError(404, 'Không thấy ghi chú')
     const current = notes[index]
     if (!current) throw new ApiError(404, 'Không thấy ghi chú')
-    const next = { ...current, reminderFired: true }
+    const next = { ...current, reminderFired: true, updatedAt: now.toISOString() }
     notes[index] = next
     await writeAll(notes)
     return toView(next, now)
@@ -477,7 +972,7 @@ export async function snoozeReminder(id: string, minutes: number, now = new Date
     const current = notes[index]
     if (!current) throw new ApiError(404, 'Không thấy ghi chú')
     const nextRemindAt = formatJiraDcTimestamp(new Date(now.getTime() + mins * 60_000))
-    const next: DevNote = { ...current, remindAt: nextRemindAt, reminderFired: false }
+    const next: DevNote = { ...current, remindAt: nextRemindAt, reminderFired: false, updatedAt: now.toISOString() }
     notes[index] = next
     await writeAll(notes)
     return toView(next, now)
@@ -509,13 +1004,16 @@ export async function clearDoneNotes(now = new Date()): Promise<{ clearedCount: 
   return withFileLock(LOCK, async () => {
     const notes = await readAll()
     let clearedCount = 0
-    const next = notes.map((note) => {
-      if (note.status === 'done' && !note.archived) {
+    const next: DevNote[] = []
+    for (const note of notes) {
+      if (note.status === 'done' && !note.archived && note.scope !== 'playbook') {
         clearedCount += 1
-        return { ...note, archived: true }
+        const updated = await writeNoteMarkdown({ ...note, archived: true, updatedAt: now.toISOString() })
+        next.push(updated)
+      } else {
+        next.push(note)
       }
-      return note
-    })
+    }
     if (clearedCount > 0) await writeAll(next)
     return { clearedCount }
   })
@@ -539,11 +1037,14 @@ export async function queueNoteForWorklog(
     if (!targetKey || !ISSUE_KEY_RE.test(targetKey)) {
       throw new ApiError(400, 'Cần gắn mã issue (#ACME-1042) hoặc đặt Task dự phòng trước khi nạp vào 9h')
     }
-    const next: DevNote = {
+    const prevMdPath = current.mdRelativePath
+    let next: DevNote = {
       ...current,
       linkedIssueKey: overrideKey ?? current.linkedIssueKey ?? targetKey,
       queuedForWorklog: true,
+      updatedAt: now.toISOString(),
     }
+    next = await writeNoteMarkdown(next, prevMdPath)
     notes[index] = next
     await writeAll(notes)
     return { note: toView(next, now), issueKey: targetKey }
@@ -561,13 +1062,17 @@ export async function createCheckpointNote(
   const parsed = parseSmartNoteCapture(input.title, now)
   const cleanTitle = parsed.title || input.title.trim()
   if (!cleanTitle) throw new ApiError(400, 'Nhập nội dung cần làm cho ngày làm việc kế tiếp')
+  const linkedIssueKey = parsed.linkedIssueKey ?? parseKey(input.linkedIssueKey)
   return createNote(
     {
       title: cleanTitle,
       body: (input.body ?? parsed.body ?? '').trim(),
       category: 'todo',
+      scope: linkedIssueKey ? 'task' : 'daybook',
+      kind: 'breadcrumb',
       pinned: true,
-      linkedIssueKey: parsed.linkedIssueKey ?? parseKey(input.linkedIssueKey),
+      linkedIssueKey,
+      tags: parsed.tags,
       targetDate: nextDate,
       remindAt: parsed.remindAt,
     },

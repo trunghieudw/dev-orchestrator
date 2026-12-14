@@ -25,7 +25,16 @@ export type DesktopSettings = {
   startHidden: boolean
   updateChannel: DesktopUpdateChannel
   lastBootedVersion: string
+  quickCaptureEnabled: boolean
+  quickCaptureHotkey: string
 }
+
+export const QUICK_CAPTURE_HOTKEY_OPTIONS = [
+  { value: 'CommandOrControl+Alt+N', label: 'Ctrl + Alt + N (Mặc định)' },
+  { value: 'Alt+Shift+N', label: 'Alt + Shift + N' },
+  { value: 'CommandOrControl+Shift+J', label: 'Ctrl + Shift + J' },
+  { value: 'CommandOrControl+Alt+Space', label: 'Ctrl + Alt + Space' },
+] as const
 
 export type DesktopUpdateStatus =
   | 'idle'
@@ -60,6 +69,8 @@ type DesktopBridgeGlobal = {
     autoLaunch?: boolean
     startHidden?: boolean
     updateChannel?: DesktopUpdateChannel
+    quickCaptureEnabled?: boolean
+    quickCaptureHotkey?: string
   }) => Promise<DesktopSettings>
   getUpdateState: () => Promise<DesktopUpdateInfo>
   checkForUpdates: () => Promise<DesktopUpdateInfo>
@@ -68,6 +79,9 @@ type DesktopBridgeGlobal = {
   openExternal: (url: string) => Promise<void>
   openHomeDir: () => Promise<void>
   retryBoot: () => Promise<void>
+  openQuickCapture?: () => Promise<void>
+  hideQuickCapture?: () => Promise<void>
+  notifyNotesChanged?: () => Promise<void>
   onUpdateState: (listener: (state: DesktopUpdateInfo) => void) => () => void
   onQuickNote: (listener: () => void) => () => void
   onOpenUpdateModal: (listener: () => void) => () => void
@@ -75,6 +89,8 @@ type DesktopBridgeGlobal = {
   notifyJiraSync?: (payload: DesktopJiraNotifyPayload) => Promise<DesktopJiraNotifyResult>
   onOpenIssue?: (listener: (issueKey: string) => void) => () => void
   onWindowVisibility?: (listener: (visible: boolean) => void) => () => void
+  onNotesChanged?: (listener: () => void) => () => void
+  onFocusQuickCapture?: (listener: () => void) => () => void
 }
 
 declare global {
@@ -97,15 +113,25 @@ export type UseDesktopBridgeResult = {
     autoLaunch?: boolean
     startHidden?: boolean
     updateChannel?: DesktopUpdateChannel
+    quickCaptureEnabled?: boolean
+    quickCaptureHotkey?: string
   }) => Promise<DesktopSettings | null>
   openExternal: (url: string) => Promise<void>
+  hideQuickCapture: () => Promise<void>
+  openQuickCapture: () => Promise<void>
+  notifyNotesChanged: () => Promise<void>
   /** Gửi thông báo Windows qua Electron; `null` khi không chạy trong desktop shell. */
   notifyJiraSync: (payload: DesktopJiraNotifyPayload) => Promise<DesktopJiraNotifyResult | null>
 }
 
 const ISSUE_KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/
 
-export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIssue?: (issueKey: string) => void }): UseDesktopBridgeResult {
+export function useDesktopBridge(options?: {
+  onQuickNote?: () => void
+  onOpenIssue?: (issueKey: string) => void
+  onNotesChanged?: () => void
+  onFocusQuickCapture?: () => void
+}): UseDesktopBridgeResult {
   const api = typeof window !== 'undefined' ? window.devOrchestratorDesktop : undefined
   const isDesktop = Boolean(api?.isDesktop)
   const [settings, setSettings] = useState<DesktopSettings | null>(null)
@@ -115,6 +141,10 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIss
   onQuickNoteRef.current = options?.onQuickNote
   const onOpenIssueRef = useRef(options?.onOpenIssue)
   onOpenIssueRef.current = options?.onOpenIssue
+  const onNotesChangedRef = useRef(options?.onNotesChanged)
+  onNotesChangedRef.current = options?.onNotesChanged
+  const onFocusQuickCaptureRef = useRef(options?.onFocusQuickCapture)
+  onFocusQuickCaptureRef.current = options?.onFocusQuickCapture
 
   useEffect(() => {
     if (!api) return
@@ -142,6 +172,14 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIss
         const key = typeof issueKey === 'string' ? issueKey.trim().toUpperCase() : ''
         if (active && ISSUE_KEY_RE.test(key)) onOpenIssueRef.current?.(key)
       }) ?? (() => undefined)
+    const offNotesChanged =
+      api.onNotesChanged?.(() => {
+        if (active) onNotesChangedRef.current?.()
+      }) ?? (() => undefined)
+    const offFocusQuickCapture =
+      api.onFocusQuickCapture?.(() => {
+        if (active) onFocusQuickCaptureRef.current?.()
+      }) ?? (() => undefined)
 
     return () => {
       active = false
@@ -149,6 +187,8 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIss
       offQuickNote()
       offOpenModal()
       offOpenIssue()
+      offNotesChanged()
+      offFocusQuickCapture()
     }
   }, [api])
 
@@ -172,7 +212,13 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIss
   }, [api])
 
   const updateSettings = useCallback(
-    async (patch: { autoLaunch?: boolean; startHidden?: boolean; updateChannel?: DesktopUpdateChannel }) => {
+    async (patch: {
+      autoLaunch?: boolean
+      startHidden?: boolean
+      updateChannel?: DesktopUpdateChannel
+      quickCaptureEnabled?: boolean
+      quickCaptureHotkey?: string
+    }) => {
       if (!api) return null
       const next = await api.updateSettings(patch)
       setSettings(next)
@@ -180,6 +226,21 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIss
     },
     [api],
   )
+
+  const hideQuickCapture = useCallback(async () => {
+    if (!api?.hideQuickCapture) return
+    await api.hideQuickCapture().catch(() => undefined)
+  }, [api])
+
+  const openQuickCapture = useCallback(async () => {
+    if (!api?.openQuickCapture) return
+    await api.openQuickCapture().catch(() => undefined)
+  }, [api])
+
+  const notifyNotesChanged = useCallback(async () => {
+    if (!api?.notifyNotesChanged) return
+    await api.notifyNotesChanged().catch(() => undefined)
+  }, [api])
 
   const openExternal = useCallback(
     async (url: string) => {
@@ -226,6 +287,9 @@ export function useDesktopBridge(options?: { onQuickNote?: () => void; onOpenIss
     installUpdate,
     updateSettings,
     openExternal,
+    hideQuickCapture,
+    openQuickCapture,
+    notifyNotesChanged,
     notifyJiraSync,
   }
 }

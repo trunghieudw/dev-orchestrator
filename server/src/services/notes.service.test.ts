@@ -11,11 +11,13 @@ import {
   buildStandupSummary,
   clearDoneNotes,
   createCheckpointNote,
+  createDebugRecipeNote,
   createNote,
   deleteNote,
   listAdhocPlanNotes,
   listNotes,
   peekDueReminders,
+  promoteNote,
   queueNoteForWorklog,
   reorderNotes,
   setNotesFileForTests,
@@ -190,5 +192,81 @@ describe('notes service', { concurrency: false }, () => {
     assert.equal(checkpoint.pinned, true)
     assert.equal(checkpoint.linkedIssueKey, 'ACME-1048')
     assert.equal(checkpoint.targetDate, '2026-12-08')
+  })
+
+  it('exports parallel Markdown with YAML frontmatter, moves on promote, deletes .md, and searches diacritic-insensitive', async () => {
+    const now = new Date(2026, 11, 14, 10, 0, 0, 0)
+    const created = await createNote(
+      {
+        rawInput: 'Tối ưu truy vấn bảng tồn kho #ACME-1048 #sql #cache',
+        body: 'SELECT * FROM stock_ledger WHERE warehouse_id = 1;',
+      },
+      now,
+    )
+    assert.equal(created.scope, 'task')
+    assert.ok(created.mdRelativePath?.startsWith('tasks/ACME-1048/'))
+    const mdFirst = path.join(dir, 'data', 'notes', created.mdRelativePath!)
+    const mdRaw = await fs.readFile(mdFirst, 'utf8')
+    assert.match(mdRaw, /^---/)
+    assert.match(mdRaw, /scope: task/)
+    assert.match(mdRaw, /linkedIssueKey: "ACME-1048"/)
+    assert.match(mdRaw, /tags: \["sql", "cache"\]/)
+    assert.match(mdRaw, /SELECT \* FROM stock_ledger/)
+
+    // Accent-insensitive full-text search + tag filter
+    const ftsHit = await listNotes({ q: 'toi uu ton kho', tag: 'sql' }, now)
+    assert.equal(ftsHit.notes.length, 1)
+    assert.equal(ftsHit.notes[0]?.id, created.id)
+
+    // Promote from task -> playbook moves Markdown from tasks/ to playbook/ and keeps open across clearDone
+    const promoted = await promoteNote(created.id, { scope: 'playbook', pinned: true }, now)
+    assert.equal(promoted.scope, 'playbook')
+    assert.ok(promoted.mdRelativePath?.startsWith('playbook/'))
+    const mdSecond = path.join(dir, 'data', 'notes', promoted.mdRelativePath!)
+    assert.equal(await fs.stat(mdSecond).then(() => true), true)
+    assert.equal(await fs.stat(mdFirst).then(() => true).catch(() => false), false)
+
+    await deleteNote(created.id)
+    assert.equal(await fs.stat(mdSecond).then(() => true).catch(() => false), false)
+  })
+
+  it('supports 2-level Secret Guard (warns on raw save, masks on patch/maskSecrets & Debug Recipe)', async () => {
+    const now = new Date(2026, 11, 14, 11, 0, 0, 0)
+    const rawNote = await createNote(
+      {
+        title: 'Debug Bearer failure',
+        body: 'Authorization: Bearer raw-local-debug-token-9988',
+        scope: 'daybook',
+      },
+      now,
+    )
+    assert.ok(rawNote.secretWarnings.length > 0)
+    assert.equal(rawNote.sensitiveRedacted, false)
+    assert.equal(rawNote.body.includes('raw-local-debug-token-9988'), true)
+
+    const masked = await updateNote(rawNote.id, { maskSecrets: true }, now)
+    assert.equal(masked.sensitiveRedacted, true)
+    assert.equal(masked.secretWarnings.length, 0)
+    assert.equal(masked.body.includes('raw-local-debug-token-9988'), false)
+
+    const recipe = await createDebugRecipeNote(
+      {
+        taskKey: 'ACME-1042',
+        method: 'POST',
+        url: 'https://localhost:44300/api/receipts',
+        status: 200,
+        durationMs: 42,
+        headers: [
+          { key: 'Authorization', value: 'Bearer secret-jwt-in-header-1234', enabled: true },
+          { key: 'Accept', value: 'application/json', enabled: true },
+        ],
+        responseBody: '{"access_token":"resp-secret-abc123"}',
+      },
+      now,
+    )
+    assert.equal(recipe.kind, 'debug_recipe')
+    assert.equal(recipe.sensitiveRedacted, true)
+    assert.equal(recipe.body.includes('secret-jwt-in-header-1234'), false)
+    assert.equal(recipe.body.includes('resp-secret-abc123'), false)
   })
 })

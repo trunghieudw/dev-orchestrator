@@ -3,6 +3,8 @@ import path from 'node:path'
 
 export const SUPPORTED_SCHEMA_VERSION = 1
 export const WORKSPACE_SCHEMA_VERSION = 2
+export const NOTES_SCHEMA_VERSION = 2
+export const DESKTOP_SETTINGS_SCHEMA_VERSION = 2
 
 export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'workspace.config.json': WORKSPACE_SCHEMA_VERSION,
@@ -10,13 +12,13 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'daily-logwork-history.json': SUPPORTED_SCHEMA_VERSION,
   'daily-report.config.json': SUPPORTED_SCHEMA_VERSION,
   'daily-report-drafts.json': SUPPORTED_SCHEMA_VERSION,
-  'dev-notes.json': SUPPORTED_SCHEMA_VERSION,
+  'dev-notes.json': NOTES_SCHEMA_VERSION,
   'scheduler-state.json': SUPPORTED_SCHEMA_VERSION,
   'setup-state.json': SUPPORTED_SCHEMA_VERSION,
   'timers.json': SUPPORTED_SCHEMA_VERSION,
   'wip-snapshots.json': SUPPORTED_SCHEMA_VERSION,
   'api-environments.json': SUPPORTED_SCHEMA_VERSION,
-  'desktop-settings.json': SUPPORTED_SCHEMA_VERSION,
+  'desktop-settings.json': DESKTOP_SETTINGS_SCHEMA_VERSION,
   'jira-sync.config.json': SUPPORTED_SCHEMA_VERSION,
   'jira-notifications.json': SUPPORTED_SCHEMA_VERSION,
 }

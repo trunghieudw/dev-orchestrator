@@ -181,11 +181,47 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(compliance.overEstimateIssues.length, 2)
       assert.ok(compliance.overEstimateIssues[0]!.overrunSeconds > 0)
 
-      // Unmatched mutating requests MUST be blocked with 403 and NEVER touch disk storage
-      const blockedMutation = await fetch(`${baseUrl}/api/notes`, {
+      // Stateful in-memory Notes & Task Pack Append work in demo mode WITHOUT touching disk storage
+      const createdNoteRes = await fetch(`${baseUrl}/api/notes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: 'Should not write in demo mode' }),
+        body: JSON.stringify({ rawInput: 'Kiểm tra demo notebook #ACME-1042 #sql' }),
+      })
+      assert.equal(createdNoteRes.status, 200)
+      const createdNote = (await createdNoteRes.json()) as { id: string; scope: string; tags: string[] }
+      assert.equal(createdNote.scope, 'task')
+      assert.deepEqual(createdNote.tags, ['sql'])
+
+      const promotedRes = await fetch(`${baseUrl}/api/notes/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: createdNote.id, scope: 'playbook', pinned: true }),
+      })
+      assert.equal(promotedRes.status, 200)
+      const promotedNote = (await promotedRes.json()) as { scope: string; pinned: boolean }
+      assert.equal(promotedNote.scope, 'playbook')
+      assert.equal(promotedNote.pinned, true)
+
+      const recipeRes = await fetch(`${baseUrl}/api/notes/from-api-test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          taskKey: 'ACME-1042',
+          method: 'POST',
+          url: 'https://localhost:44300/api/receipts',
+          body: '{"token":"demo-secret-1234"}',
+        }),
+      })
+      assert.equal(recipeRes.status, 200)
+      const recipeJson = (await recipeRes.json()) as { kind: string; sensitiveRedacted: boolean; body: string }
+      assert.equal(recipeJson.kind, 'debug_recipe')
+      assert.equal(recipeJson.body.includes('demo-secret-1234'), false)
+
+      // Unmatched mutating requests MUST still be blocked with 403 and NEVER touch disk storage
+      const blockedMutation = await fetch(`${baseUrl}/api/daily-logwork/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries: [] }),
       })
       assert.equal(blockedMutation.status, 403)
       const blockedJson = (await blockedMutation.json()) as { code: string }

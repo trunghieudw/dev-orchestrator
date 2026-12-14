@@ -1,6 +1,8 @@
 import { getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
 import { mapPool } from '../utils/async-pool'
 import { ApiError, axiosFailure, createPatClient } from '../utils/http'
+import { collectRuntimeSecretsList } from '../utils/diagnostics'
+import { redactText } from '../utils/secret-guard'
 import { withActiveSubmission } from '../utils/active-submissions'
 import { buildMyTasksJql } from '../utils/jql'
 import { htmlToMarkdown } from '../utils/markdown'
@@ -1315,8 +1317,12 @@ export async function executeDirectHandoff(
 
 export async function addComment(rawKey: string, body: string): Promise<void> {
   const key = normalizeIssueKey(rawKey)
-  const text = body.trim()
-  if (!text) throw new ApiError(400, 'Nội dung comment trống')
+  const rawText = body.trim()
+  if (!rawText) throw new ApiError(400, 'Nội dung comment trống')
+  const text = redactText(rawText, {
+    runtimeSecrets: collectRuntimeSecretsList(),
+    includeEmailsAndPaths: false,
+  }).trim()
   const res = await jiraClient().post(`/rest/api/2/issue/${encodeURIComponent(key)}/comment`, { body: text })
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
   recordLocalMutation(key, { commentsAdded: 1 })

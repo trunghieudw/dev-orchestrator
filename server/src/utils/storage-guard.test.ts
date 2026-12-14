@@ -11,6 +11,7 @@ import { readJsonFile } from './json-file'
 import {
   assertSchemaNotNewer,
   auditStorageSchemas,
+  NOTES_SCHEMA_VERSION,
   SchemaVersionTooNewError,
   SUPPORTED_SCHEMA_VERSION,
 } from './storage-guard'
@@ -44,7 +45,8 @@ afterEach(() => {
 
 describe('storage-guard', () => {
   it('cho phép schemaVersion <= supported và dữ liệu legacy không có schemaVersion', () => {
-    assert.doesNotThrow(() => assertSchemaNotNewer({ schemaVersion: SUPPORTED_SCHEMA_VERSION, items: [] }, 'dev-notes.json'))
+    assert.doesNotThrow(() => assertSchemaNotNewer({ schemaVersion: SUPPORTED_SCHEMA_VERSION, items: [] }, 'timers.json'))
+    assert.doesNotThrow(() => assertSchemaNotNewer({ schemaVersion: NOTES_SCHEMA_VERSION, notes: [] }, 'dev-notes.json'))
     assert.doesNotThrow(() => assertSchemaNotNewer([{ id: '1' }], 'dev-notes.json'))
     assert.doesNotThrow(() => assertSchemaNotNewer(null, 'dev-notes.json'))
   })
@@ -57,12 +59,14 @@ describe('storage-guard', () => {
         error.code === 'SCHEMA_VERSION_TOO_NEW' &&
         error.fileName === 'dev-notes.json' &&
         error.foundVersion === 99 &&
-        error.supportedVersion === SUPPORTED_SCHEMA_VERSION,
+        error.supportedVersion === NOTES_SCHEMA_VERSION,
     )
   })
 
-  it('auditStorageSchemas phát hiện file v99 nhưng bỏ qua file .bak và .tmp', () => {
+  it('auditStorageSchemas phát hiện file v99 nhưng bỏ qua file .bak, .tmp và data/notes/*.md', () => {
     const home = makeTempHome()
+    fs.mkdirSync(path.join(home, 'data', 'notes', 'daybook'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'data', 'notes', 'daybook', 'sample.md'), '# markdown file\n', 'utf8')
     fs.writeFileSync(path.join(home, 'data', 'dev-notes.json'), JSON.stringify({ schemaVersion: 99, notes: [] }))
     fs.writeFileSync(path.join(home, 'data', 'dev-notes.json.corrupt.bak'), JSON.stringify({ schemaVersion: 99 }))
     fs.writeFileSync(path.join(home, 'data', 'timers.json.tmp'), JSON.stringify({ schemaVersion: 99 }))
@@ -73,7 +77,7 @@ describe('storage-guard', () => {
     assert.deepEqual(result.conflicts[0], {
       relativePath: 'data/dev-notes.json',
       foundVersion: 99,
-      supportedVersion: SUPPORTED_SCHEMA_VERSION,
+      supportedVersion: NOTES_SCHEMA_VERSION,
     })
   })
 

@@ -5,6 +5,7 @@ import { Menu, nativeImage, shell, Tray } from 'electron'
 export type TrayControllerOptions = {
   getPort: () => number
   getAutoLaunch: () => boolean
+  getQuickCaptureLabel?: () => string
   onShowWindow: () => void
   onQuickNote: () => void
   onToggleAutoLaunch: (enabled: boolean) => void
@@ -51,7 +52,7 @@ export class DesktopTrayController {
         click: () => this.options.onShowWindow(),
       },
       {
-        label: 'Ghi chú nhanh (Alt+N)',
+        label: this.options.getQuickCaptureLabel?.() || 'Ghi chú nhanh (Ctrl+Alt+N)',
         click: () => this.options.onQuickNote(),
       },
       {

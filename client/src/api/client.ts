@@ -156,6 +156,15 @@ export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
   return request('/api/task-pack/generate', { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function appendNoteToTaskPack(body: {
+  folderKey: string
+  targetFile?: 'spec.md' | 'kickoff-prompt.md'
+  title: string
+  body?: string
+}): Promise<import('../types').AppendNoteToTaskPackResult> {
+  return request('/api/task-pack/append-note', { method: 'POST', body: JSON.stringify(body) })
+}
+
 export function createBranches(
   items: Array<{ repoId: string; branchName: string; allowDirty?: boolean; baseBranch?: string }>,
 ): Promise<GitResponse> {
@@ -244,18 +253,30 @@ export function getSchedulerStatus(): Promise<SchedulerStatus> {
 export function listNotes(query: {
   category?: NoteCategory
   status?: 'todo' | 'in_progress' | 'done' | 'skipped'
+  scope?: 'daybook' | 'task' | 'playbook'
+  kind?: 'note' | 'breadcrumb' | 'debug_recipe' | 'leader_private'
+  tag?: string
+  member?: string
   pinned?: boolean
   linkedIssueKey?: string
   q?: string
   includeClosed?: boolean
+  includeArchived?: boolean
+  archived?: boolean
 } = {}): Promise<{ notes: DevNote[]; today: string }> {
   const params = new URLSearchParams()
   if (query.category) params.set('category', query.category)
   if (query.status) params.set('status', query.status)
+  if (query.scope) params.set('scope', query.scope)
+  if (query.kind) params.set('kind', query.kind)
+  if (query.tag) params.set('tag', query.tag)
+  if (query.member) params.set('member', query.member)
   if (query.pinned != null) params.set('pinned', query.pinned ? 'true' : 'false')
   if (query.linkedIssueKey) params.set('linkedIssueKey', query.linkedIssueKey)
   if (query.q) params.set('q', query.q)
   if (query.includeClosed) params.set('includeClosed', 'true')
+  if (query.includeArchived) params.set('includeArchived', 'true')
+  if (query.archived != null) params.set('archived', query.archived ? 'true' : 'false')
   const qs = params.toString()
   return request(`/api/notes${qs ? `?${qs}` : ''}`)
 }
@@ -266,13 +287,50 @@ export function createNote(body: {
   title?: string
   body?: string
   category?: NoteCategory
+  scope?: 'daybook' | 'task' | 'playbook'
+  kind?: 'note' | 'breadcrumb' | 'debug_recipe' | 'leader_private'
   linkedIssueKey?: string | null
+  targetMemberUsername?: string | null
+  tags?: string[]
   pinned?: boolean
   remindAt?: string | null
   targetDate?: string | null
   checklist?: Array<{ id?: string; text: string; done?: boolean }>
+  gitContext?: import('../types').NoteGitContext | null
+  debugRecipe?: import('../types').NoteDebugRecipe | null
+  maskSecrets?: boolean
 }): Promise<DevNote> {
   return request('/api/notes', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function promoteNote(body: {
+  id: string
+  scope: 'daybook' | 'task' | 'playbook'
+  linkedIssueKey?: string | null
+  category?: NoteCategory
+  pinned?: boolean
+  archived?: boolean
+}): Promise<DevNote> {
+  return request('/api/notes/promote', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function createDebugRecipeNote(body: {
+  taskKey?: string | null
+  scope?: 'daybook' | 'task' | 'playbook'
+  title?: string
+  method: string
+  url: string
+  environmentName?: string | null
+  status?: number | null
+  durationMs?: number | null
+  headers?: Array<{ key: string; value: string; enabled?: boolean }>
+  queryParams?: Array<{ key: string; value: string; enabled?: boolean }>
+  body?: string
+  responseBody?: string
+  curl?: string
+  tags?: string[]
+}): Promise<DevNote> {
+  return request('/api/notes/from-api-test', { method: 'POST', body: JSON.stringify(body) })
 }
 
 export function patchNote(id: string, body: NotePatch): Promise<DevNote> {

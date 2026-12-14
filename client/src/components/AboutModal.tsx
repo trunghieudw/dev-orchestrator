@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, Check, Copy, Download, ExternalLink, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { errorText, getDiagnosticsBundle } from '../api/client'
-import type { DesktopUpdateChannel, UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
+import { QUICK_CAPTURE_HOTKEY_OPTIONS, type DesktopUpdateChannel, type UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
 import type { AppAboutInfo } from '../types'
+import { SelectDropdown } from './SelectDropdown'
 import {
   resolveAboutUpdateButtonAction,
   resolveAboutUpdateButtonLabel,
@@ -376,6 +377,49 @@ export function AboutModal({ open, info, desktop, onClose, onNotify }: Props) {
                         </button>
                       )
                     })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <div className="min-w-0">
+                    <p className="text-[#3F3F46]">Phím tắt Quick Note toàn cục</p>
+                    <p className="text-[11px] text-[#71717A]">Mở nhanh Quick Note nổi ngay cả khi đang code trong IDE</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Bật phím tắt Quick Capture toàn cục"
+                      aria-checked={desktop.settings.quickCaptureEnabled !== false}
+                      onClick={() => {
+                        const nextVal = !(desktop.settings?.quickCaptureEnabled !== false)
+                        void desktop.updateSettings({ quickCaptureEnabled: nextVal }).then(() => {
+                          onNotify(nextVal ? 'Đã bật phím tắt Quick Capture toàn cục' : 'Đã tắt phím tắt Quick Capture toàn cục', 'ok')
+                        })
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        desktop.settings.quickCaptureEnabled !== false ? 'bg-[#111111]' : 'bg-[#D4D4D8]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                          desktop.settings.quickCaptureEnabled !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                    <div className="w-[170px]">
+                      <SelectDropdown
+                        value={desktop.settings.quickCaptureHotkey || 'CommandOrControl+Alt+N'}
+                        disabled={desktop.settings.quickCaptureEnabled === false}
+                        ariaLabel="Chọn phím tắt Quick Capture"
+                        options={QUICK_CAPTURE_HOTKEY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                        onChange={(nextHotkey) => {
+                          void desktop.updateSettings({ quickCaptureHotkey: nextHotkey }).then(() => {
+                            onNotify(`Đã đổi phím tắt Quick Capture sang ${nextHotkey.replace('CommandOrControl', 'Ctrl')}`, 'ok')
+                          })
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>

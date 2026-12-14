@@ -7,6 +7,8 @@ import type { DesktopUpdateInfo } from './updater'
 const JIRA_NOTIFY_CHANNEL = 'desktop:jira-sync-notify'
 const OPEN_ISSUE_CHANNEL = 'desktop:open-issue'
 const WINDOW_VISIBILITY_CHANNEL = 'desktop:window-visibility'
+const NOTES_CHANGED_CHANNEL = 'desktop:notes-changed'
+const FOCUS_QUICK_CAPTURE_CHANNEL = 'desktop:focus-quick-capture'
 const ISSUE_KEY_RE = /^[A-Z][A-Z0-9]+-[0-9]+$/
 const MAX_ISSUE_KEY_LENGTH = 32
 
@@ -23,14 +25,18 @@ export type DesktopJiraNotifyResult = {
   suppressed: null | 'disabled' | 'dnd' | 'focused' | 'unsupported' | 'empty'
 }
 
+export type DesktopSettingsPatch = {
+  autoLaunch?: boolean
+  startHidden?: boolean
+  updateChannel?: UpdateChannel
+  quickCaptureEnabled?: boolean
+  quickCaptureHotkey?: string
+}
+
 export type DesktopBridgeApi = {
   isDesktop: true
   getSettings: () => Promise<DesktopSettings>
-  updateSettings: (patch: {
-    autoLaunch?: boolean
-    startHidden?: boolean
-    updateChannel?: UpdateChannel
-  }) => Promise<DesktopSettings>
+  updateSettings: (patch: DesktopSettingsPatch) => Promise<DesktopSettings>
   getUpdateState: () => Promise<DesktopUpdateInfo>
   checkForUpdates: () => Promise<DesktopUpdateInfo>
   downloadUpdate: () => Promise<DesktopUpdateInfo>
@@ -38,12 +44,17 @@ export type DesktopBridgeApi = {
   openExternal: (url: string) => Promise<void>
   openHomeDir: () => Promise<void>
   retryBoot: () => Promise<void>
+  openQuickCapture: () => Promise<void>
+  hideQuickCapture: () => Promise<void>
+  notifyNotesChanged: () => Promise<void>
   onUpdateState: (listener: (state: DesktopUpdateInfo) => void) => () => void
   onQuickNote: (listener: () => void) => () => void
   onOpenUpdateModal: (listener: () => void) => () => void
   notifyJiraSync: (payload: DesktopJiraNotifyPayload) => Promise<DesktopJiraNotifyResult>
   onOpenIssue: (listener: (issueKey: string) => void) => () => void
   onWindowVisibility: (listener: (visible: boolean) => void) => () => void
+  onNotesChanged: (listener: () => void) => () => void
+  onFocusQuickCapture: (listener: () => void) => () => void
 }
 
 const bridge: DesktopBridgeApi = {
@@ -57,6 +68,9 @@ const bridge: DesktopBridgeApi = {
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
   openHomeDir: () => ipcRenderer.invoke('desktop:open-home-dir'),
   retryBoot: () => ipcRenderer.invoke('desktop:retry-boot'),
+  openQuickCapture: () => ipcRenderer.invoke('desktop:open-quick-capture'),
+  hideQuickCapture: () => ipcRenderer.invoke('desktop:hide-quick-capture'),
+  notifyNotesChanged: () => ipcRenderer.invoke(NOTES_CHANGED_CHANNEL),
   onUpdateState: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, state: DesktopUpdateInfo) => listener(state)
     ipcRenderer.on('desktop:update-state', handler)
@@ -90,6 +104,16 @@ const bridge: DesktopBridgeApi = {
     }
     ipcRenderer.on(WINDOW_VISIBILITY_CHANNEL, handler)
     return () => ipcRenderer.removeListener(WINDOW_VISIBILITY_CHANNEL, handler)
+  },
+  onNotesChanged: (listener) => {
+    const handler = () => listener()
+    ipcRenderer.on(NOTES_CHANGED_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(NOTES_CHANGED_CHANNEL, handler)
+  },
+  onFocusQuickCapture: (listener) => {
+    const handler = () => listener()
+    ipcRenderer.on(FOCUS_QUICK_CAPTURE_CHANNEL, handler)
+    return () => ipcRenderer.removeListener(FOCUS_QUICK_CAPTURE_CHANNEL, handler)
   },
 }
 

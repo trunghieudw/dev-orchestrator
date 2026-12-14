@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Calendar, Clock, GitBranch, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
+import { Calendar, Clock, GitBranch, Keyboard, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
 import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
+import { QUICK_CAPTURE_HOTKEY_OPTIONS, type UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
 import type { DailyConfig, LeaderCapabilities } from '../types'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 import { LeaderSettingsSection } from './LeaderSettingsSection'
+import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 
 type Props = {
   reloadKey: number
+  desktop?: UseDesktopBridgeResult
   onOpenEditor: () => void
   onSaved: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
@@ -100,6 +103,7 @@ function SettingRowList({ rows }: { rows: SettingRowItem[] }) {
 
 export function AutoConfigSettingsPage({
   reloadKey,
+  desktop,
   onOpenEditor,
   onSaved,
   onNotify,
@@ -421,9 +425,64 @@ export function AutoConfigSettingsPage({
             id="settings-panel-sync"
             role="tabpanel"
             hidden={tab !== 'sync'}
-            className={tab === 'sync' ? 'settings-panel-active' : undefined}
+            className={tab === 'sync' ? 'settings-panel-active space-y-5' : undefined}
           >
             <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
+            {desktop?.isDesktop && desktop.settings ? (
+              <section className="rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
+                <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EAEAEA] text-[#111111] dark:bg-zinc-800 dark:text-zinc-100">
+                      <Keyboard size={18} strokeWidth={1.5} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-medium text-[#111111] dark:text-zinc-100">
+                        Phím tắt Quick Note toàn cục (Desktop)
+                      </p>
+                      <p className="text-[12px] text-[#71717A] dark:text-zinc-400">
+                        Mở cửa sổ Quick Note đè lên IDE mà không kéo cửa sổ chính; nhấn Esc để trả focus lại.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Bật phím tắt Quick Capture toàn cục"
+                      aria-checked={desktop.settings.quickCaptureEnabled !== false}
+                      onClick={() => {
+                        const nextVal = !(desktop.settings?.quickCaptureEnabled !== false)
+                        void desktop.updateSettings({ quickCaptureEnabled: nextVal }).then(() => {
+                          onNotify(nextVal ? 'Đã bật phím tắt Quick Capture toàn cục' : 'Đã tắt phím tắt Quick Capture toàn cục', 'ok')
+                        })
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        desktop.settings.quickCaptureEnabled !== false ? 'bg-[#111111] dark:bg-white' : 'bg-[#D4D4D8] dark:bg-zinc-700'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform dark:bg-zinc-950 ${
+                          desktop.settings.quickCaptureEnabled !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                    <div className="w-[185px]">
+                      <SelectDropdown
+                        value={desktop.settings.quickCaptureHotkey || 'CommandOrControl+Alt+N'}
+                        disabled={desktop.settings.quickCaptureEnabled === false}
+                        ariaLabel="Chọn phím tắt Quick Capture toàn cục"
+                        options={QUICK_CAPTURE_HOTKEY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                        onChange={(nextHotkey) => {
+                          void desktop.updateSettings({ quickCaptureHotkey: nextHotkey }).then(() => {
+                            onNotify(`Đã đổi phím tắt Quick Capture sang ${nextHotkey.replace('CommandOrControl', 'Ctrl')}`, 'ok')
+                          })
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </section>
+            ) : null}
           </div>
           <div
             id="settings-panel-leader"

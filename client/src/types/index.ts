@@ -545,6 +545,32 @@ export type SprintReport = {
 
 export type NoteCategory = 'urgent' | 'todo' | 'waiting' | 'tech'
 export type NoteStatus = 'todo' | 'in_progress' | 'done' | 'skipped'
+export type NoteScope = 'daybook' | 'task' | 'playbook'
+export type NoteKind = 'note' | 'breadcrumb' | 'debug_recipe' | 'leader_private'
+
+export type NoteGitContext = {
+  branch: string
+  repoName?: string | null
+  dirtyFiles?: string[]
+  commitSha?: string | null
+}
+
+export type NoteDebugRecipe = {
+  method: string
+  url: string
+  environmentName?: string | null
+  status?: number | null
+  durationMs?: number | null
+  requestSummary?: string
+  responseSnippet?: string
+  curl?: string
+}
+
+export type SecretWarning = {
+  type: string
+  label: string
+  preview: string
+}
 
 export type NoteChecklistItem = {
   id: string
@@ -558,8 +584,12 @@ export type DevNote = {
   body: string
   category: NoteCategory
   status: NoteStatus
+  scope: NoteScope
+  kind: NoteKind
   pinned: boolean
   linkedIssueKey: string | null
+  targetMemberUsername: string | null
+  tags: string[]
   checklist: NoteChecklistItem[]
   trackedSeconds: number
   runningSince: number | null
@@ -567,11 +597,17 @@ export type DevNote = {
   reminderFired: boolean
   targetDate: string
   createdAt: string
+  updatedAt: string
   completedAt: string | null
   loggedToWorklog: boolean
   queuedForWorklog?: boolean
   sortOrder?: number | null
   archived?: boolean
+  gitContext?: NoteGitContext | null
+  debugRecipe?: NoteDebugRecipe | null
+  secretWarnings?: SecretWarning[]
+  sensitiveRedacted?: boolean
+  mdRelativePath?: string | null
   overdueDays: number
   displaySeconds: number
   running: boolean
@@ -591,14 +627,31 @@ export type NotePatch = {
   body?: string
   category?: NoteCategory
   status?: NoteStatus
+  scope?: NoteScope
+  kind?: NoteKind
   pinned?: boolean
   linkedIssueKey?: string | null
+  targetMemberUsername?: string | null
+  tags?: string[]
   checklist?: Array<{ id?: string; text: string; done?: boolean }>
   remindAt?: string | null
   targetDate?: string | null
   loggedToWorklog?: boolean
   queuedForWorklog?: boolean
   archived?: boolean
+  gitContext?: NoteGitContext | null
+  debugRecipe?: NoteDebugRecipe | null
+  maskSecrets?: boolean
+}
+
+export type AppendNoteToTaskPackResult = {
+  ok: true
+  folderKey: string
+  targetFile: 'spec.md' | 'kickoff-prompt.md'
+  targetPath: string
+  existed: boolean
+  appendedMarkdown: string
+  secretsRedacted: boolean
 }
 
 export type StandupSummary = {
@@ -865,6 +918,7 @@ export type WipRepoState = {
   stashRef: string | null
   stashMessage: string | null
   dirtyFilesCount: number
+  dirtyFiles?: string[]
   includedUntracked: boolean
 }
 
@@ -878,6 +932,7 @@ export type WipSnapshot = {
   restoredAt: string | null
   pausedTaskTimerKey: string | null
   pausedNoteTimerId: string | null
+  breadcrumbNoteId?: string | null
   repos: WipRepoState[]
 }
 

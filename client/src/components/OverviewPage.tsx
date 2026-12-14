@@ -16,12 +16,12 @@ import {
   Clock,
   GitBranch,
   Moon,
-  NotebookPen,
   Pause,
   Play,
   X,
   type LucideIcon,
 } from 'lucide-react'
+import { DevNotesIcon } from './DevNotesIcon'
 import {
   createNote,
   errorText,
@@ -612,8 +612,8 @@ export function OverviewPage({
             [
               { title: 'Task Pack & Git', body: 'Xuất spec, kickoff và tạo nhánh.', icon: Box, onClick: () => onNavigate('workspace') },
               { title: 'Bù Logwork 9h', body: 'Điền phần giờ còn thiếu trong ngày.', icon: ChartNoAxesColumn, onClick: () => onNavigate('daily') },
-              { title: 'Ghi chú nhanh Alt+N', body: 'Ghim việc, nhắc giờ, đếm thời gian.', icon: NotebookPen, onClick: onOpenNotes },
-              { title: 'Copy Standup', body: 'Việc đã xong và commit trong ngày.', icon: NotebookPen, onClick: () => void copyStandup() },
+              { title: 'Ghi chú nhanh Alt+N', body: 'Ghim việc, nhắc giờ, đếm thời gian.', icon: DevNotesIcon, onClick: onOpenNotes },
+              { title: 'Copy Standup', body: 'Việc đã xong và commit trong ngày.', icon: DevNotesIcon, onClick: () => void copyStandup() },
             ] as const
           ).map((card) => (
             <button key={card.title} type="button" onClick={card.onClick} className="rounded-[14px] bg-[#f5f5f5] p-4 text-left hover:bg-[#ececec]">

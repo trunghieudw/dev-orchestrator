@@ -2,7 +2,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-export const DESKTOP_SETTINGS_SCHEMA_VERSION = 1
+export const DESKTOP_SETTINGS_SCHEMA_VERSION = 2
+export const DEFAULT_QUICK_CAPTURE_HOTKEY = 'CommandOrControl+Alt+N'
+export const ALLOWED_QUICK_CAPTURE_HOTKEYS = [
+  'CommandOrControl+Alt+N',
+  'Alt+Shift+N',
+  'CommandOrControl+Shift+J',
+  'CommandOrControl+Alt+Space',
+] as const
 
 export type UpdateChannel = 'stable' | 'beta'
 
@@ -12,6 +19,8 @@ export type DesktopSettings = {
   startHidden: boolean
   updateChannel: UpdateChannel
   lastBootedVersion: string
+  quickCaptureEnabled: boolean
+  quickCaptureHotkey: string
 }
 
 export class DesktopSchemaTooNewError extends Error {
@@ -42,6 +51,16 @@ export function getDesktopSettingsPath(homeDir?: string): string {
   return path.join(resolveDesktopHomeDir(homeDir), 'data', 'desktop-settings.json')
 }
 
+const ACCELERATOR_RE = /^(?:(?:CommandOrControl|CmdOrCtrl|Ctrl|Alt|Option|Shift|Super)\+){1,3}[A-Za-z0-9]$|^(?:(?:CommandOrControl|CmdOrCtrl|Ctrl|Alt|Option|Shift|Super)\+){1,3}(?:Space|Enter|Tab|Up|Down|Left|Right|F[1-9]|F1[0-2])$/i
+
+export function normalizeQuickCaptureHotkey(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_QUICK_CAPTURE_HOTKEY
+  const trimmed = raw.trim()
+  if (!trimmed) return DEFAULT_QUICK_CAPTURE_HOTKEY
+  if (!ACCELERATOR_RE.test(trimmed)) return DEFAULT_QUICK_CAPTURE_HOTKEY
+  return trimmed
+}
+
 export function defaultDesktopSettings(): DesktopSettings {
   return {
     schemaVersion: DESKTOP_SETTINGS_SCHEMA_VERSION,
@@ -49,6 +68,8 @@ export function defaultDesktopSettings(): DesktopSettings {
     startHidden: false,
     updateChannel: 'stable',
     lastBootedVersion: '',
+    quickCaptureEnabled: true,
+    quickCaptureHotkey: DEFAULT_QUICK_CAPTURE_HOTKEY,
   }
 }
 
@@ -81,6 +102,8 @@ export function readDesktopSettings(homeDir?: string): DesktopSettings {
     startHidden: Boolean(record.startHidden),
     updateChannel: record.updateChannel === 'beta' ? 'beta' : 'stable',
     lastBootedVersion: typeof record.lastBootedVersion === 'string' ? record.lastBootedVersion.trim() : '',
+    quickCaptureEnabled: typeof record.quickCaptureEnabled === 'boolean' ? record.quickCaptureEnabled : true,
+    quickCaptureHotkey: normalizeQuickCaptureHotkey(record.quickCaptureHotkey),
   }
 }
 
@@ -99,6 +122,12 @@ export function writeDesktopSettings(
         : current.updateChannel,
     lastBootedVersion:
       typeof patch.lastBootedVersion === 'string' ? patch.lastBootedVersion.trim() : current.lastBootedVersion,
+    quickCaptureEnabled:
+      typeof patch.quickCaptureEnabled === 'boolean' ? patch.quickCaptureEnabled : current.quickCaptureEnabled,
+    quickCaptureHotkey:
+      patch.quickCaptureHotkey !== undefined
+        ? normalizeQuickCaptureHotkey(patch.quickCaptureHotkey)
+        : current.quickCaptureHotkey,
   }
 
   const filePath = getDesktopSettingsPath(homeDir)
