@@ -64,4 +64,11 @@ describe('parseQuickNoteInput', () => {
     assert.equal(parsed.category, 'tech')
     assert.equal(parsed.body, 'SELECT id, qty\nFROM inventory_stock\nWHERE qty < 0;')
   })
+
+  it('extracts #tag tokens and [[KEY-123]] issue links cleanly', () => {
+    const parsed = parseQuickNoteInput('Tối ưu query [[ERP-9100]] #sql #cache-v2', now)
+    assert.equal(parsed.linkedIssueKey, 'ERP-9100')
+    assert.deepEqual(parsed.tags, ['sql', 'cache-v2'])
+    assert.equal(parsed.tags.includes('erp-9100'), false)
+  })
 })

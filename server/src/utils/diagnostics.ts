@@ -4,6 +4,7 @@ import path from 'node:path'
 import { getConfig, resolveAppHomeDir } from '../config'
 import { getBuildInfo, type BuildInfo } from './build-info'
 import { redactSecrets } from './http'
+import { redactText } from './secret-guard'
 import { auditStorageSchemas, SchemaVersionTooNewError, type StorageGuardStatus } from './storage-guard'
 import { evaluateVersionFloor, loadVersionFloor, type VersionFloorEvaluation } from './version-floor'
 
@@ -48,10 +49,6 @@ const GENERIC_REPO_NAMES = new Set(['core', 'node', 'test', 'app', 'api', 'web',
 const SENSITIVE_VAR_KEY_RE = /(?:token|secret|password|passwd|pwd|apikey|api[_-]?key|cookie|auth)/i
 let nextLogId = 1
 const diagnosticLogs: DiagnosticLogEntry[] = []
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 function pushPathVariants(target: string[], rawPath: string): void {
   const trimmed = rawPath.trim()
@@ -119,40 +116,23 @@ function collectRuntimeSecrets(): string[] {
 }
 
 /**
+ * Exported helper so backend services (notes, taskpack, api-test) reuse configured runtime secret list.
+ */
+export function collectRuntimeSecretsList(): string[] {
+  return collectRuntimeSecrets()
+}
+
+/**
  * Redacts PATs, auth headers, cookies, emails, user home paths, and configured internal endpoints.
  */
 export function redactSensitiveText(input: string, extraSecrets: string[] = []): string {
   if (!input) return ''
-  let text = redactSecrets(input)
-
-  const candidates = [...collectRuntimeSecrets(), ...extraSecrets]
-    .map((item) => item.trim())
-    .filter((item) => item.length >= 4)
-    .sort((a, b) => b.length - a.length)
-
-  for (const secret of candidates) {
-    const replacement = secret.startsWith('http://') || secret.startsWith('https://') ? '<INTERNAL_URL>' : '[REDACTED]'
-    text = text.replace(new RegExp(escapeRegExp(secret), 'gi'), replacement)
-  }
-
-  const homeDir = os.homedir()
-  if (homeDir && homeDir.length >= 4) {
-    text = text.replace(new RegExp(escapeRegExp(homeDir), 'gi'), '<USER_HOME>')
-    text = text.replace(new RegExp(escapeRegExp(homeDir.replace(/\\/g, '/')), 'gi'), '<USER_HOME>')
-  }
-
-  text = text
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [REDACTED]')
-    .replace(/\b(Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
-    .replace(/\b(JSESSIONID|atlassian\.xsrf\.token|seraph\.rememberme\.cookie)\s*=\s*[^;\s]+/gi, '$1=[REDACTED]')
-    .replace(
-      /\b([a-z0-9_]*(?:pat|token|secret|password|passwd|apikey|api_key))\b(\s*[:=]\s*)(["']?)([^"'\s,;\r\n]{4,})\3/gi,
-      '$1$2$3[REDACTED]$3',
-    )
-    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]')
-    .replace(/(?:[A-Za-z]:\\Users\\[^\\/\s"']+|[A-Za-z]:\/Users\/[^/\s"']+|\/Users\/[^/\s"']+|\/home\/[^/\s"']+)/gi, '<USER_HOME>')
-
-  return text
+  const redactedByHttp = redactSecrets(input)
+  return redactText(redactedByHttp, {
+    runtimeSecrets: [...collectRuntimeSecrets(), ...extraSecrets],
+    homeDir: os.homedir(),
+    includeEmailsAndPaths: true,
+  })
 }
 
 export function recordDiagnosticLog(level: DiagnosticLogLevel, source: string, message: string): DiagnosticLogEntry {

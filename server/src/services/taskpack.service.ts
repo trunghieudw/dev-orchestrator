@@ -2,8 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { getConfig, normalizeIssueKey } from '../config'
 import { getBuildInfo } from '../utils/build-info'
+import { collectRuntimeSecretsList } from '../utils/diagnostics'
 import { isValidBaseRef, resolveRepoBaseBranch } from '../utils/git-ref'
 import { ApiError } from '../utils/http'
+import { writeTextAtomic } from '../utils/json-file'
+import { redactText } from '../utils/secret-guard'
 import { fetchJiraAttachmentBinary } from './jira.service'
 
 export type PackIssue = {
@@ -502,5 +505,74 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
     wrote: true,
     savedAssets,
     warnings,
+  }
+}
+
+export type AppendNoteToTaskPackInput = {
+  folderKey: string
+  targetFile?: 'spec.md' | 'kickoff-prompt.md'
+  title: string
+  body?: string
+}
+
+export type AppendNoteToTaskPackResult = {
+  ok: true
+  folderKey: string
+  targetFile: 'spec.md' | 'kickoff-prompt.md'
+  targetPath: string
+  existed: boolean
+  appendedMarkdown: string
+  secretsRedacted: boolean
+}
+
+export async function appendNoteToTaskPack(
+  input: AppendNoteToTaskPackInput,
+  io: TaskPackIo = {},
+): Promise<AppendNoteToTaskPackResult> {
+  const folderKey = safeKey(input.folderKey, 'folderKey')
+  const targetFile: 'spec.md' | 'kickoff-prompt.md' =
+    input.targetFile === 'kickoff-prompt.md' ? 'kickoff-prompt.md' : 'spec.md'
+  const rawTitle = input.title.trim()
+  if (!rawTitle) throw new ApiError(400, 'Thiếu tiêu đề ghi chú để gắn vào Task Pack')
+
+  const runtimeSecrets = collectRuntimeSecretsList()
+  const safeTitle = redactText(rawTitle, { runtimeSecrets, includeEmailsAndPaths: false }).trim()
+  const safeBody = redactText((input.body ?? '').trim(), {
+    runtimeSecrets,
+    includeEmailsAndPaths: false,
+  })
+  const secretsRedacted =
+    safeTitle !== rawTitle || safeBody !== (input.body ?? '').trim()
+
+  const blockLines = [`### ${safeTitle}`]
+  if (safeBody) {
+    blockLines.push('', safeBody)
+  }
+  const entryMarkdown = blockLines.join('\n')
+
+  const { dir } = packDir(folderKey, io.tasksRootOverride)
+  const targetPath = path.join(dir, targetFile)
+  if (!fs.existsSync(targetPath)) {
+    throw new ApiError(
+      404,
+      `Chưa tìm thấy ${targetFile} trong ${folderKey} — hãy xuất Task Pack trước hoặc thêm vào Ghi chú bổ sung.`,
+    )
+  }
+
+  const existing = fs.readFileSync(targetPath, 'utf8').replace(/\r\n/g, '\n').trimEnd()
+  const sectionHeader = '## Execution Notes (Local)'
+  const nextContent = existing.includes(sectionHeader)
+    ? `${existing}\n\n${entryMarkdown}\n`
+    : `${existing}\n\n${sectionHeader}\n\n${entryMarkdown}\n`
+
+  await writeTextAtomic(targetPath, nextContent)
+  return {
+    ok: true,
+    folderKey,
+    targetFile,
+    targetPath,
+    existed: true,
+    appendedMarkdown: entryMarkdown,
+    secretsRedacted,
   }
 }

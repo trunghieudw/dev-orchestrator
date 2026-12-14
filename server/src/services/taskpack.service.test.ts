@@ -5,6 +5,7 @@ import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { reloadConfig, resetConfigCacheForTests } from '../config'
 import {
+  appendNoteToTaskPack,
   decodeImageDataUrl,
   generateTaskPack,
   renderKickoff,
@@ -197,6 +198,23 @@ describe('taskpack image assets & Description', () => {
       const jiraStat = await fs.stat(path.join(tempRoot, 'ACME-1040', 'assets', 'jira-10293-bug-inline.png'))
       assert.ok(pastedStat.size > 0)
       assert.ok(jiraStat.size > 0)
+
+      // appendNoteToTaskPack appends under ## Execution Notes (Local) and automatically redacts secrets
+      const appended = await appendNoteToTaskPack(
+        {
+          folderKey: 'ACME-1040',
+          targetFile: 'spec.md',
+          title: 'Root Cause Token Leak Check',
+          body: 'Header Authorization: Bearer super-secret-taskpack-token-9911',
+        },
+        { tasksRootOverride: tempRoot },
+      )
+      assert.equal(appended.ok, true)
+      assert.equal(appended.secretsRedacted, true)
+      const specOnDisk = await fs.readFile(path.join(tempRoot, 'ACME-1040', 'spec.md'), 'utf8')
+      assert.match(specOnDisk, /## Execution Notes \(Local\)/)
+      assert.equal(specOnDisk.includes('super-secret-taskpack-token-9911'), false)
+      assert.match(specOnDisk, /\[REDACTED\]/)
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true })
     }

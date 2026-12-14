@@ -6,6 +6,7 @@ export type ParsedQuickNote = {
   pinned: boolean
   linkedIssueKey: string | null
   remindAt: string | null
+  tags: string[]
 }
 
 export type ParsedSmartCapture = {
@@ -15,10 +16,22 @@ export type ParsedSmartCapture = {
   pinned: boolean
   linkedIssueKey: string | null
   remindAt: string | null
+  tags: string[]
 }
+
+const ISSUE_TOKEN_RE = /^[A-Z][A-Z0-9]+-\d+$/
+const TAG_TOKEN_RE = /(^|\s)#([a-zA-Z][a-zA-Z0-9_-]{0,31})(?=$|\s|[.,;:!?)])/g
 
 function collapseSpace(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
+}
+
+export function normalizeTag(raw: string): string | null {
+  const clean = raw.trim().replace(/^#+/, '').toLowerCase()
+  if (!clean || clean.length > 32) return null
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(clean)) return null
+  if (ISSUE_TOKEN_RE.test(clean.toUpperCase())) return null
+  return clean
 }
 
 export function parseQuickNoteInput(raw: string, now = new Date()): ParsedQuickNote {
@@ -35,9 +48,24 @@ export function parseQuickNoteInput(raw: string, now = new Date()): ParsedQuickN
   }
 
   let linkedIssueKey: string | null = null
+  text = text.replace(/\[\[([A-Z][A-Z0-9]+-\d+)\]\]/g, (_full, key: string) => {
+    if (!linkedIssueKey) linkedIssueKey = key
+    return ' '
+  })
   text = text.replace(/#([A-Z0-9]+-\d+)/, (full, key: string) => {
-    linkedIssueKey = key
+    if (!linkedIssueKey) linkedIssueKey = key
     return full ? ' ' : ' '
+  })
+
+  const tagSet = new Set<string>()
+  text = text.replace(TAG_TOKEN_RE, (_full, lead: string, rawTag: string) => {
+    if (ISSUE_TOKEN_RE.test(rawTag.toUpperCase())) {
+      if (!linkedIssueKey) linkedIssueKey = rawTag.toUpperCase()
+      return lead
+    }
+    const clean = normalizeTag(rawTag)
+    if (clean) tagSet.add(clean)
+    return lead
   })
 
   let remindAt: string | null = null
@@ -58,6 +86,7 @@ export function parseQuickNoteInput(raw: string, now = new Date()): ParsedQuickN
     pinned: urgent,
     linkedIssueKey,
     remindAt,
+    tags: [...tagSet].slice(0, 15),
   }
 }
 
@@ -74,7 +103,7 @@ export function parseSmartNoteCapture(raw: string, now = new Date()): ParsedSmar
     }
   }
   if (firstNonEmpty < 0) {
-    return { title: '', body: '', category: 'todo', pinned: false, linkedIssueKey: null, remindAt: null }
+    return { title: '', body: '', category: 'todo', pinned: false, linkedIssueKey: null, remindAt: null, tags: [] }
   }
   const trimmedLines = rawLines.slice(firstNonEmpty, lastNonEmpty + 1)
   if (trimmedLines.length === 1) {
@@ -96,5 +125,6 @@ export function parseSmartNoteCapture(raw: string, now = new Date()): ParsedSmar
     pinned: head.pinned,
     linkedIssueKey: head.linkedIssueKey,
     remindAt: head.remindAt,
+    tags: head.tags,
   }
 }

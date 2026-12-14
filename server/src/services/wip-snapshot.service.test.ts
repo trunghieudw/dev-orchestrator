@@ -3,6 +3,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { reloadConfig, resetConfigCacheForTests } from '../config'
+import { listNotes, setNotesFileForTests } from './notes.service'
 import { ApiError } from '../utils/http'
 import type { RepoInspection } from './git.service'
 import {
@@ -197,5 +199,60 @@ describe('wip-snapshot.service', () => {
     assert.equal(res.ok, false)
     assert.equal(res.snapshot.status, 'saved')
     assert.ok(res.warnings.some((w) => w.includes('CONFLICT')))
+  })
+
+  it('auto-creates Breadcrumb Note with dirtyFiles & branch on saveWipSnapshot and re-pins it on restore', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'wip-bc-home-'))
+    const prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    try {
+      process.env.DEV_ORCHESTRATOR_HOME = home
+      reloadConfig({ homeDir: home, migrateLegacy: false })
+      setNotesFileForTests(path.join(home, 'data', 'dev-notes.json'))
+
+      const snap = await saveWipSnapshot(
+        {
+          taskKey: 'ACME-1055',
+          checkpoint: 'Đang sửa validation tồn kho ở bước 2',
+        },
+        {
+          now: new Date('2026-12-14T10:00:00+07:00'),
+          inspectRepos: async () => [
+            liveRepo({ id: 'be', name: 'backend-repo', branch: 'feat/ACME-1055-stock', dirty: true, dirtyFiles: [' M StockService.cs', '?? Test.cs'] }),
+          ],
+          createRepoStash: async () => ({ ok: true, stashed: true, stashHash: 'bc-stash-1', error: null }),
+          listTimers: async () => [],
+        },
+      )
+
+      assert.ok(snap.breadcrumbNoteId)
+      assert.deepEqual(snap.repos[0]?.dirtyFiles, [' M StockService.cs', '?? Test.cs'])
+
+      const notesBefore = await listNotes({ kind: 'breadcrumb', includeClosed: true })
+      const createdBc = notesBefore.notes.find((n) => n.id === snap.breadcrumbNoteId)
+      assert.ok(createdBc)
+      assert.equal(createdBc?.pinned, true)
+      assert.equal(createdBc?.linkedIssueKey, 'ACME-1055')
+      assert.equal(createdBc?.gitContext?.branch, 'feat/ACME-1055-stock')
+
+      const res = await restoreWipSnapshot(snap.id, {
+        inspectRepos: async () => [liveRepo({ id: 'be', name: 'backend-repo', branch: 'main', dirty: false })],
+        checkoutRepoBranch: async () => ({ ok: true, error: null }),
+        listRepoStashes: async () => [{ ref: 'stash@{0}', hash: 'bc-stash-1', subject: `dev-orchestrator-wip:${snap.id}:ACME-1055` }],
+        applyAndDropRepoStash: async () => ({ ok: true, applied: true, dropped: true, error: null }),
+        listTimers: async () => [],
+      })
+      assert.equal(res.ok, true)
+
+      const notesAfter = await listNotes({ kind: 'breadcrumb', includeClosed: true })
+      const restoredBc = notesAfter.notes.find((n) => n.id === snap.breadcrumbNoteId)
+      assert.equal(restoredBc?.pinned, true)
+      assert.equal(restoredBc?.status, 'in_progress')
+    } finally {
+      setNotesFileForTests(null)
+      if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+      else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+      resetConfigCacheForTests()
+      await fs.rm(home, { recursive: true, force: true })
+    }
   })
 })

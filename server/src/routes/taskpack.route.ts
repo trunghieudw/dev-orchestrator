@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
-import { generateTaskPack } from '../services/taskpack.service'
+import { appendNoteToTaskPack, generateTaskPack } from '../services/taskpack.service'
 import { fetchPageAsMarkdown } from '../services/confluence.service'
 
 export const taskpackRouter = Router()
@@ -75,6 +75,26 @@ confluenceRouter.post('/preview', async (req, res, next) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ApiError(400, 'Thiếu URL Confluence', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
+taskpackRouter.post('/append-note', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        folderKey: z.string().min(1).max(40),
+        targetFile: z.enum(['spec.md', 'kickoff-prompt.md']).optional(),
+        title: z.string().trim().min(1).max(500),
+        body: z.string().max(100_000).optional(),
+      })
+      .parse(req.body ?? {})
+    res.json(await appendNoteToTaskPack(body))
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Dữ liệu gắn ghi chú không hợp lệ', error.flatten()))
       return
     }
     next(error)

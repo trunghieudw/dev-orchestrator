@@ -13,7 +13,7 @@ import {
   type RepoInspection,
   type StashListEntry,
 } from './git.service'
-import { applyNoteTimer, listNotes, type NoteView } from './notes.service'
+import { applyNoteTimer, createNote, listNotes, updateNote, type NoteView } from './notes.service'
 import { applyTimerAction, listTimers, type TimerView } from './timer.service'
 
 export type WipRepoState = {
@@ -25,6 +25,7 @@ export type WipRepoState = {
   stashRef: string | null
   stashMessage: string | null
   dirtyFilesCount: number
+  dirtyFiles?: string[]
   includedUntracked: boolean
 }
 
@@ -38,6 +39,7 @@ export type WipSnapshot = {
   restoredAt: string | null
   pausedTaskTimerKey: string | null
   pausedNoteTimerId: string | null
+  breadcrumbNoteId?: string | null
   repos: WipRepoState[]
 }
 
@@ -86,6 +88,15 @@ export type WipSnapshotSources = {
   applyTimerAction?: (key: string, action: 'start' | 'pause' | 'reset') => Promise<TimerView>
   listNotes?: () => Promise<{ notes: NoteView[]; today: string }>
   applyNoteTimer?: (id: string, action: 'start' | 'pause' | 'reset', now?: Date) => Promise<NoteView>
+  createBreadcrumbNote?: (input: {
+    title: string
+    body: string
+    linkedIssueKey: string | null
+    branch: string
+    repoName: string | null
+    dirtyFiles: string[]
+  }) => Promise<{ id: string } | null>
+  restoreBreadcrumbNote?: (id: string) => Promise<void>
 }
 
 export const saveWipSnapshotSchema = z.object({
@@ -220,6 +231,7 @@ export async function saveWipSnapshot(
       stashRef: res.stashHash,
       stashMessage: res.stashed ? stashMessage : null,
       dirtyFilesCount: repo.dirtyFiles.length,
+      dirtyFiles: repo.dirtyFiles.slice(0, 30),
       includedUntracked: input.includeUntracked,
     })
   }
@@ -243,6 +255,61 @@ export async function saveWipSnapshot(
     pausedNoteTimerId = runningNote.id
   }
 
+  let breadcrumbNoteId: string | null = null
+  const primaryRepo = repoStates[0]
+  if (primaryRepo) {
+    const repoSummaryLines = repoStates.map((r) => {
+      const filesPart =
+        r.dirtyFiles && r.dirtyFiles.length > 0
+          ? `\n${r.dirtyFiles.slice(0, 15).map((f) => `  - \`${f}\``).join('\n')}`
+          : ''
+      return `- **${r.repoName}**: \`${r.branch}\` (${r.hadDirtyChanges ? `${r.dirtyFilesCount} file stash` : 'nhánh sạch'})${filesPart}`
+    })
+    const allDirty = repoStates.flatMap((r) => r.dirtyFiles ?? []).slice(0, 30)
+    const createBreadcrumb =
+      io.createBreadcrumbNote ??
+      (io.listNotes
+        ? undefined
+        : async (bcInput: {
+            title: string
+            body: string
+            linkedIssueKey: string | null
+            branch: string
+            repoName: string | null
+            dirtyFiles: string[]
+          }) => {
+            const note = await createNote(
+              {
+                title: bcInput.title,
+                body: bcInput.body,
+                category: 'todo',
+                scope: bcInput.linkedIssueKey ? 'task' : 'daybook',
+                kind: 'breadcrumb',
+                pinned: true,
+                linkedIssueKey: bcInput.linkedIssueKey,
+                gitContext: {
+                  branch: bcInput.branch,
+                  repoName: bcInput.repoName,
+                  dirtyFiles: bcInput.dirtyFiles,
+                },
+              },
+              now,
+            )
+            return { id: note.id }
+          })
+    if (createBreadcrumb) {
+      const createdBc = await createBreadcrumb({
+        title: input.checkpoint,
+        body: `**Tạm cất WIP lúc ${now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false })}**\n${repoSummaryLines.join('\n')}`,
+        linkedIssueKey: taskKey,
+        branch: primaryRepo.branch,
+        repoName: primaryRepo.repoName,
+        dirtyFiles: allDirty,
+      }).catch(() => null)
+      breadcrumbNoteId = createdBc?.id ?? null
+    }
+  }
+
   const snapshot: WipSnapshot = {
     id,
     taskKey,
@@ -253,6 +320,7 @@ export async function saveWipSnapshot(
     restoredAt: null,
     pausedTaskTimerKey,
     pausedNoteTimerId,
+    breadcrumbNoteId,
     repos: repoStates,
   }
 
@@ -441,6 +509,18 @@ export async function restoreWipSnapshot(
       const current = await readSnapshots()
       await writeSnapshots(current.map((item) => (item.id === target.id ? updatedSnapshot : item)))
     })
+    if (target.breadcrumbNoteId) {
+      const restoreBc =
+        io.restoreBreadcrumbNote ??
+        (io.applyNoteTimer
+          ? undefined
+          : async (noteId: string) => {
+              await updateNote(noteId, { pinned: true, status: 'in_progress', archived: false }, now)
+            })
+      if (restoreBc) {
+        await restoreBc(target.breadcrumbNoteId).catch(() => undefined)
+      }
+    }
   }
 
   return {
