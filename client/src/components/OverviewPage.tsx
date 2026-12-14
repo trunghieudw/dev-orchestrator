@@ -8,16 +8,20 @@ import {
   Bell,
   Box,
   ChartNoAxesColumn,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleCheck,
   CircleDashed,
   ClipboardList,
   Clock,
+  ExternalLink,
   GitBranch,
   Moon,
   Pause,
   Play,
+  RefreshCw,
+  RotateCcw,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -36,6 +40,12 @@ import {
 } from '../api/client'
 import { shortDayLabel } from '../../../server/src/utils/daily-report-format'
 import type { DesktopUpdateInfo } from '../hooks/useDesktopBridge'
+import {
+  formatTransferProgress,
+  getLatestVersionLabel,
+  getUpdatePercent,
+  STATIC_INSTALLER_PAGE_URL,
+} from '../utils/desktop-update'
 import { formatHoursMinutes, formatNoteClock, liveNoteSeconds, localDay } from '../notes'
 import { dailyBarSegments } from '../semantic'
 import type { ActivityReport, DevNote, HealthRepo, MorningReportResponse, SchedulerStatus, SprintReport, VersionFloorEvaluation, WipSnapshot } from '../types'
@@ -58,6 +68,11 @@ type Props = {
   versionFloor?: VersionFloorEvaluation | null
   desktopUpdate?: DesktopUpdateInfo | null
   onOpenUpdateModal?: () => void
+  onCheckUpdates?: () => Promise<DesktopUpdateInfo | null>
+  onDownloadUpdate?: () => Promise<DesktopUpdateInfo | null>
+  onInstallUpdate?: () => Promise<{ blocked: boolean; reason: string | null }>
+  onDismissJustUpdated?: () => Promise<unknown>
+  onOpenExternal?: (url: string) => Promise<void>
   onNotesChanged: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onNavigate: (view: AppView) => void
@@ -112,6 +127,11 @@ export function OverviewPage({
   versionFloor = null,
   desktopUpdate = null,
   onOpenUpdateModal,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
+  onDismissJustUpdated,
+  onOpenExternal,
   onNotesChanged,
   onNotify,
   onNavigate,
@@ -238,43 +258,6 @@ export function OverviewPage({
     const waitingTriageCount =
       (morningReport?.triage.bugsAndReopen.length ?? 0) + (morningReport?.triage.todoSprint.length ?? 0)
 
-    if (desktopUpdate && onOpenUpdateModal) {
-      if (desktopUpdate.status === 'downloaded') {
-        list.push({
-          id: 'desktop-update-ready',
-          icon: ArrowDownToLine,
-          title: `Đã tải xong Dev Orchestrator v${desktopUpdate.availableVersion ?? 'mới'}`,
-          subtitle: 'Sẵn sàng khởi động lại để cập nhật an toàn (dữ liệu đã được backup tự động).',
-          ctaLabel: 'Cập nhật ngay',
-          onClick: onOpenUpdateModal,
-        })
-      } else if (desktopUpdate.status === 'downloading') {
-        list.push({
-          id: 'desktop-update-downloading',
-          icon: ArrowDownToLine,
-          title: `Đang tải Dev Orchestrator v${desktopUpdate.availableVersion ?? 'mới'} (${desktopUpdate.downloadPercent}%)`,
-          subtitle: 'Quá trình tải diễn ra ngầm từ GitHub Releases — bạn vẫn có thể làm việc bình thường.',
-          ctaLabel: 'Xem tiến trình',
-          onClick: onOpenUpdateModal,
-        })
-      } else if (desktopUpdate.status === 'available' || desktopUpdate.status === 'floor-blocked') {
-        list.push({
-          id: 'desktop-update-available',
-          icon: ArrowDownToLine,
-          title:
-            desktopUpdate.status === 'floor-blocked'
-              ? `Có bản mới v${desktopUpdate.availableVersion ?? ''} (cần tải bộ cài đầy đủ)`
-              : `Đã có Dev Orchestrator v${desktopUpdate.availableVersion ?? 'mới'}`,
-          subtitle:
-            desktopUpdate.status === 'floor-blocked'
-              ? desktopUpdate.floorReason || 'Phiên bản hiện tại nằm dưới sàn cập nhật tự động.'
-              : 'Xem ghi chú phát hành và tải gói cập nhật đã xác thực SHA-512.',
-          ctaLabel: 'Xem chi tiết',
-          onClick: onOpenUpdateModal,
-        })
-      }
-    }
-
     if (!morningCopied && morningReport && (inMorningWindow || yesterdayDoneOrCommit.length > 0)) {
       list.push({
         id: 'morning-daily-report',
@@ -379,7 +362,7 @@ export function OverviewPage({
     }
 
     return list
-  }, [activeRepos, activity, desktopUpdate, missingSeconds, morningCopied, morningReport, onNavigate, onOpenContextSwitch, onOpenRepos, onOpenShutdown, onOpenUpdateModal, savedWipSnapshots, scheduler?.message, scheduler?.reminder, shutdownDone, targetHours, today, todayNotes])
+  }, [activeRepos, activity, missingSeconds, morningCopied, morningReport, onNavigate, onOpenContextSwitch, onOpenRepos, onOpenShutdown, savedWipSnapshots, scheduler?.message, scheduler?.reminder, shutdownDone, targetHours, today, todayNotes])
 
   function toggleChecklistHidden(hidden: boolean) {
     setChecklistHidden(hidden)
@@ -458,9 +441,175 @@ export function OverviewPage({
   return (
     <div className="scroll-stable h-full overflow-y-auto">
       <div className="mx-auto max-w-[1040px] space-y-6 px-8 py-8">
-        <h1 className="text-[24px] font-medium tracking-tight text-[#111]">
-          Xin chào, {shortName(displayName)}. <span className="text-[#71717a]">{dateLabel}</span>
+        <h1 className="text-[24px] font-medium tracking-tight text-[#111] dark:text-zinc-50">
+          Xin chào, {shortName(displayName)}. <span className="text-[#71717a] dark:text-zinc-400">{dateLabel}</span>
         </h1>
+
+        {(() => {
+          if (!desktopUpdate) return null
+          const targetVer = getLatestVersionLabel(desktopUpdate)
+          const pct = getUpdatePercent(desktopUpdate)
+          const transfer = formatTransferProgress(desktopUpdate)
+          const activeJira = desktopUpdate.activeSubmissionsCount ?? 0
+          const showUpdateStatus =
+            desktopUpdate.status === 'available' ||
+            desktopUpdate.status === 'downloading' ||
+            desktopUpdate.status === 'downloaded' ||
+            desktopUpdate.status === 'deferred-busy' ||
+            desktopUpdate.status === 'floor-blocked' ||
+            desktopUpdate.status === 'error'
+          const showWhatsNew = !showUpdateStatus && Boolean(desktopUpdate.justUpdatedFromVersion)
+
+          if (!showUpdateStatus && !showWhatsNew) return null
+
+          if (showWhatsNew) {
+            return (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-2.5 sm:flex-nowrap dark:border-[#27272A] dark:bg-[#18181B]">
+                <CheckCircle2 size={16} strokeWidth={1.5} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                    Đã cập nhật lên v{desktopUpdate.currentVersion} · Dữ liệu cục bộ đã được sao lưu an toàn
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onOpenUpdateModal ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onDismissJustUpdated?.()
+                        onOpenUpdateModal()
+                      }}
+                      className="inline-flex h-7 items-center rounded-full border border-[#E4E4E7] bg-white px-3 text-[11.5px] font-medium text-[#18181B] transition-colors hover:bg-[#F4F4F5] dark:border-[#27272A] dark:bg-[#09090B] dark:text-[#FAFAFA] dark:hover:bg-zinc-800"
+                    >
+                      Xem thay đổi
+                    </button>
+                  ) : null}
+                  {onDismissJustUpdated ? (
+                    <button
+                      type="button"
+                      onClick={() => void onDismissJustUpdated()}
+                      aria-label="Đóng thông báo vừa cập nhật"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[#71717A] transition-colors hover:bg-[#EAEAEA] hover:text-[#111111] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-[#FAFAFA]"
+                    >
+                      <X size={14} strokeWidth={1.5} />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )
+          }
+
+          const toneIcon =
+            desktopUpdate.status === 'error' || desktopUpdate.status === 'floor-blocked' ? (
+              <AlertTriangle size={16} strokeWidth={1.5} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : desktopUpdate.status === 'deferred-busy' ? (
+              <Clock size={16} strokeWidth={1.5} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : desktopUpdate.status === 'downloaded' ? (
+              <RotateCcw size={16} strokeWidth={1.5} className="shrink-0 text-[#3B82F6] dark:text-[#60A5FA]" />
+            ) : (
+              <ArrowDownToLine size={16} strokeWidth={1.5} className="shrink-0 text-[#3B82F6] dark:text-[#60A5FA]" />
+            )
+
+          const headline =
+            desktopUpdate.status === 'downloading'
+              ? `Đang tải Dev Orchestrator${targetVer ? ` v${targetVer}` : ''}`
+              : desktopUpdate.status === 'downloaded'
+                ? `Đã tải xong v${targetVer ?? 'mới'} — sẵn sàng khởi động lại để cập nhật`
+                : desktopUpdate.status === 'deferred-busy'
+                  ? `Đang hoàn tất ${activeJira > 0 ? `${activeJira} ` : ''}tác vụ Jira — sẽ tự mở khóa ngay sau đó`
+                  : desktopUpdate.status === 'floor-blocked'
+                    ? `Cần nâng cấp thủ công lên v${targetVer ?? 'mới'}`
+                    : desktopUpdate.status === 'error'
+                      ? `Kiểm tra/tải bản cập nhật thất bại`
+                      : `Đã có phiên bản mới v${targetVer ?? 'mới'} (SHA-512)`
+
+          const subtext =
+            desktopUpdate.status === 'downloading'
+              ? transfer.summaryLine
+              : desktopUpdate.status === 'error'
+                ? desktopUpdate.error || 'Vui lòng thử lại hoặc tải bộ cài từ GitHub Pages.'
+                : desktopUpdate.status === 'floor-blocked'
+                  ? desktopUpdate.floorReason || 'Phiên bản hiện tại nằm dưới sàn cập nhật tự động.'
+                  : desktopUpdate.status === 'downloaded'
+                    ? 'Tự động sao lưu ~/.dev-orchestrator/data/ trước khi áp dụng.'
+                    : 'Xem ghi chú phát hành hoặc tải xuống ngay.'
+
+          return (
+            <div className="relative overflow-hidden rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-2.5 dark:border-[#27272A] dark:bg-[#18181B]">
+              <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+                {toneIcon}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-[#09090B] dark:text-[#FAFAFA]">{headline}</p>
+                  <p className="truncate text-[11.5px] tabular-nums text-[#71717A] dark:text-zinc-400">{subtext}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {desktopUpdate.status === 'downloading' ? (
+                    <span className="font-mono text-[12px] font-semibold tabular-nums text-[#3B82F6] dark:text-[#60A5FA]">
+                      {pct}%
+                    </span>
+                  ) : null}
+                  {desktopUpdate.status === 'available' && onDownloadUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void onDownloadUpdate()}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#09090B] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#27272A] dark:bg-[#FAFAFA] dark:text-[#09090B] dark:hover:bg-zinc-200"
+                    >
+                      <ArrowDownToLine size={12} strokeWidth={1.5} />
+                      <span>Tải &amp; Cập nhật</span>
+                    </button>
+                  ) : null}
+                  {desktopUpdate.status === 'downloaded' && onInstallUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void onInstallUpdate()}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#09090B] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#27272A] dark:bg-[#FAFAFA] dark:text-[#09090B] dark:hover:bg-zinc-200"
+                    >
+                      <RotateCcw size={12} strokeWidth={1.5} />
+                      <span>Khởi động lại</span>
+                    </button>
+                  ) : null}
+                  {desktopUpdate.status === 'floor-blocked' && onOpenExternal ? (
+                    <button
+                      type="button"
+                      onClick={() => void onOpenExternal(desktopUpdate.downloadUrl || STATIC_INSTALLER_PAGE_URL)}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#09090B] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#27272A] dark:bg-[#FAFAFA] dark:text-[#09090B] dark:hover:bg-zinc-200"
+                    >
+                      <span>Tải bộ cài</span>
+                      <ExternalLink size={12} strokeWidth={1.5} />
+                    </button>
+                  ) : null}
+                  {desktopUpdate.status === 'error' && onCheckUpdates ? (
+                    <button
+                      type="button"
+                      onClick={() => void onCheckUpdates()}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#09090B] px-3 text-[11.5px] font-medium text-white transition-colors hover:bg-[#27272A] dark:bg-[#FAFAFA] dark:text-[#09090B] dark:hover:bg-zinc-200"
+                    >
+                      <RefreshCw size={12} strokeWidth={1.5} />
+                      <span>Thử lại</span>
+                    </button>
+                  ) : null}
+                  {onOpenUpdateModal ? (
+                    <button
+                      type="button"
+                      onClick={onOpenUpdateModal}
+                      className="inline-flex h-7 items-center rounded-full border border-[#E4E4E7] bg-white px-3 text-[11.5px] font-medium text-[#18181B] transition-colors hover:bg-[#F4F4F5] dark:border-[#27272A] dark:bg-[#09090B] dark:text-[#FAFAFA] dark:hover:bg-zinc-800"
+                    >
+                      {desktopUpdate.status === 'downloading' ? 'Chi tiết' : 'Xem thay đổi'}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              {desktopUpdate.status === 'downloading' ? (
+                <div className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] bg-[#E4E4E7] dark:bg-[#27272A]">
+                  <div
+                    className="h-full bg-[#3B82F6] transition-[width] duration-200 motion-reduce:transition-none dark:bg-[#60A5FA]"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          )
+        })()}
 
         {versionFloor && versionFloor.status !== 'ok' ? (
           <div

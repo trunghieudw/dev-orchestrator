@@ -38,7 +38,9 @@ import {
   type QuickDndAction,
   type QuickDndState,
 } from '../quick-dnd'
+import type { DesktopUpdateInfo } from '../hooks/useDesktopBridge'
 import type { AppAboutInfo, ConflictCheckResponse, HealthResponse, JiraNotificationItem } from '../types'
+import { getLatestVersionLabel, getUpdatePercent } from '../utils/desktop-update'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { NotificationInboxPanel } from './NotificationInboxPanel'
 
@@ -58,11 +60,13 @@ type Props = {
   healthError: string | null
   aboutInfo?: AppAboutInfo | null
   hasDesktopUpdate?: boolean
+  desktopUpdate?: DesktopUpdateInfo | null
   onRefresh: () => void
   onView: (view: AppView) => void
   onOpenSearch: () => void
   onOpenWelcome: () => void
   onOpenAbout: () => void
+  onOpenUpdateModal?: () => void
   onOpenContextSwitch: () => void
   onOpenConflictCheck: () => void
   onOpenShutdown: () => void
@@ -122,11 +126,13 @@ export function Sidebar({
   healthError,
   aboutInfo = null,
   hasDesktopUpdate = false,
+  desktopUpdate = null,
   onRefresh,
   onView,
   onOpenSearch,
   onOpenWelcome,
   onOpenAbout,
+  onOpenUpdateModal,
   onOpenContextSwitch,
   onOpenConflictCheck,
   onOpenShutdown,
@@ -823,6 +829,120 @@ export function Sidebar({
             </>
           )}
         </button>
+
+        {/* Ambient Version & Update Pill (chân Sidebar, 1 dòng gọn gàng) */}
+        {(() => {
+          const currentVer = desktopUpdate?.currentVersion || aboutInfo?.version || '1.0.0'
+          const latestVer = getLatestVersionLabel(desktopUpdate)
+          const channel = desktopUpdate?.channel ?? aboutInfo?.channel ?? 'stable'
+          const status = desktopUpdate?.status ?? 'idle'
+          const pct = getUpdatePercent(desktopUpdate)
+          const hasActionUpdate =
+            status === 'available' ||
+            status === 'downloaded' ||
+            status === 'deferred-busy' ||
+            status === 'floor-blocked' ||
+            status === 'error'
+          const isDownloading = status === 'downloading'
+          const openTarget = () => {
+            if ((isDownloading || hasActionUpdate) && onOpenUpdateModal) {
+              onOpenUpdateModal()
+            } else {
+              onOpenAbout()
+            }
+          }
+          const tipText = isDownloading
+            ? `Đang tải bản cập nhật (${pct}%)`
+            : hasActionUpdate
+              ? status === 'floor-blocked'
+                ? 'Cần nâng cấp thủ công'
+                : status === 'error'
+                  ? 'Lỗi kiểm tra cập nhật'
+                  : `Cập nhật v${latestVer ?? 'mới'}`
+              : `Dev Orchestrator v${currentVer} · Xem thông tin & bản quyền`
+
+          return (
+            <button
+              type="button"
+              onClick={openTarget}
+              onMouseEnter={(event) => showTip(tipText, event.currentTarget)}
+              onMouseLeave={hideTip}
+              aria-label={tipText}
+              className={`mt-1 flex h-7 w-full min-w-0 flex-nowrap items-center whitespace-nowrap rounded-lg text-[11px] tabular-nums transition-colors hover:bg-[#EAEAEA] dark:hover:bg-[#18181B] ${
+                collapsed ? 'justify-center px-1' : 'justify-between gap-2 px-2'
+              }`}
+            >
+              {collapsed ? (
+                <span className="relative inline-flex items-center justify-center font-mono text-[10.5px] text-[#71717A] dark:text-zinc-400">
+                  {isDownloading ? `${pct}%` : `v${currentVer.split('.')[0]}`}
+                  {hasActionUpdate ? (
+                    <span
+                      className={`absolute -top-0.5 -right-1 h-1.5 w-1.5 rounded-full ${
+                        status === 'floor-blocked'
+                          ? 'bg-amber-500'
+                          : status === 'error'
+                            ? 'bg-red-500'
+                            : 'bg-[#3B82F6] dark:bg-[#60A5FA]'
+                      }`}
+                    />
+                  ) : null}
+                </span>
+              ) : isDownloading ? (
+                <>
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#E4E4E7] dark:bg-[#27272A]">
+                      <span
+                        className="block h-full rounded-full bg-[#3B82F6] transition-[width] duration-200 motion-reduce:transition-none dark:bg-[#60A5FA]"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] font-medium text-[#3B82F6] dark:text-[#60A5FA]">
+                    {pct}%
+                  </span>
+                </>
+              ) : hasActionUpdate ? (
+                <>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        status === 'floor-blocked'
+                          ? 'bg-amber-500'
+                          : status === 'error'
+                            ? 'bg-red-500'
+                            : 'bg-[#3B82F6] dark:bg-[#60A5FA]'
+                      }`}
+                    />
+                    <span className="truncate font-medium text-[#18181B] dark:text-[#FAFAFA]">
+                      {status === 'floor-blocked'
+                        ? `Nâng cấp v${latestVer ?? 'mới'}`
+                        : status === 'error'
+                          ? 'Lỗi cập nhật'
+                          : `Cập nhật v${latestVer ?? 'mới'}`}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10.5px] text-[#71717A] dark:text-zinc-400">
+                    v{currentVer}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="flex min-w-0 items-center gap-1.5 text-[#71717A] dark:text-zinc-400">
+                    <span className="truncate font-mono">v{currentVer}</span>
+                    {channel === 'beta' ? (
+                      <span className="rounded border border-[#3B82F6]/35 px-1 text-[9.5px] font-semibold leading-tight text-[#3B82F6] dark:text-[#60A5FA]">
+                        BETA
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="shrink-0 truncate text-[10.5px] text-[#9CA3AF] dark:text-zinc-500">
+                    {status === 'checking' ? 'Đang kiểm tra...' : 'Bản quyền'}
+                  </span>
+                </>
+              )}
+            </button>
+          )
+        })()}
       </div>
 
       <NotificationInboxPanel

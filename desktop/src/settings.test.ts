@@ -90,4 +90,18 @@ describe('desktop settings persistence', () => {
     )
     assert.equal(fs.readFileSync(settingsPath, 'utf8'), raw)
   })
+
+  it('lưu và xóa justUpdatedFromVersion cho banner What’s New sau nâng cấp', () => {
+    const home = makeTempHome()
+    const afterUpgrade = writeDesktopSettings(
+      { lastBootedVersion: '1.2.6', justUpdatedFromVersion: '1.2.5' },
+      home,
+    )
+    assert.equal(afterUpgrade.justUpdatedFromVersion, '1.2.5')
+    assert.equal(readDesktopSettings(home).justUpdatedFromVersion, '1.2.5')
+
+    const dismissed = writeDesktopSettings({ justUpdatedFromVersion: null }, home)
+    assert.equal(dismissed.justUpdatedFromVersion, null)
+    assert.equal(readDesktopSettings(home).justUpdatedFromVersion, null)
+  })
 })

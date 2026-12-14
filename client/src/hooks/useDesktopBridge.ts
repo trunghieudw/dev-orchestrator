@@ -25,6 +25,7 @@ export type DesktopSettings = {
   startHidden: boolean
   updateChannel: DesktopUpdateChannel
   lastBootedVersion: string
+  justUpdatedFromVersion?: string | null
   quickCaptureEnabled: boolean
   quickCaptureHotkey: string
 }
@@ -43,6 +44,7 @@ export type DesktopUpdateStatus =
   | 'not-available'
   | 'downloading'
   | 'downloaded'
+  | 'deferred-busy'
   | 'floor-blocked'
   | 'error'
 
@@ -51,15 +53,27 @@ export type DesktopUpdateInfo = {
   channel: DesktopUpdateChannel
   currentVersion: string
   availableVersion: string | null
+  latestVersion?: string | null
   releaseNotes: string | null
   releaseDate: string | null
   downloadPercent: number
+  percent?: number
+  transferredBytes?: number
+  totalBytes?: number
+  bytesPerSecond?: number
+  sha512Verified?: boolean
+  isVersionFloorBlocked?: boolean
+  minimumSupportedVersion?: string | null
+  activeSubmissionsCount?: number
   floorStatus: 'ok' | 'manual_upgrade_required' | 'unsupported' | null
   floorReason: string | null
   downloadUrl: string | null
   blockedReason: string | null
   error: string | null
   checkedAt: string | null
+  lastCheckedAt?: string | null
+  justUpdatedFromVersion?: string | null
+  deferredUntilQuit?: boolean
 }
 
 type DesktopBridgeGlobal = {
@@ -76,6 +90,8 @@ type DesktopBridgeGlobal = {
   checkForUpdates: () => Promise<DesktopUpdateInfo>
   downloadUpdate: () => Promise<DesktopUpdateInfo>
   installUpdate: () => Promise<{ blocked: boolean; reason: string | null }>
+  installLaterOnQuit?: () => Promise<DesktopUpdateInfo>
+  dismissJustUpdated?: () => Promise<DesktopUpdateInfo>
   openExternal: (url: string) => Promise<void>
   openHomeDir: () => Promise<void>
   retryBoot: () => Promise<void>
@@ -109,6 +125,8 @@ export type UseDesktopBridgeResult = {
   checkForUpdates: () => Promise<DesktopUpdateInfo | null>
   downloadUpdate: () => Promise<DesktopUpdateInfo | null>
   installUpdate: () => Promise<{ blocked: boolean; reason: string | null }>
+  installLaterOnQuit: () => Promise<DesktopUpdateInfo | null>
+  dismissJustUpdatedBanner: () => Promise<DesktopUpdateInfo | null>
   updateSettings: (patch: {
     autoLaunch?: boolean
     startHidden?: boolean
@@ -211,6 +229,26 @@ export function useDesktopBridge(options?: {
     return api.installUpdate()
   }, [api])
 
+  const installLaterOnQuit = useCallback(async () => {
+    if (!api?.installLaterOnQuit) {
+      setUpdateState((prev) => (prev ? { ...prev, deferredUntilQuit: true } : prev))
+      return null
+    }
+    const next = await api.installLaterOnQuit()
+    setUpdateState(next)
+    return next
+  }, [api])
+
+  const dismissJustUpdatedBanner = useCallback(async () => {
+    if (!api?.dismissJustUpdated) {
+      setUpdateState((prev) => (prev ? { ...prev, justUpdatedFromVersion: null } : prev))
+      return null
+    }
+    const next = await api.dismissJustUpdated()
+    setUpdateState(next)
+    return next
+  }, [api])
+
   const updateSettings = useCallback(
     async (patch: {
       autoLaunch?: boolean
@@ -272,6 +310,7 @@ export function useDesktopBridge(options?: {
       (updateState.status === 'available' ||
         updateState.status === 'downloading' ||
         updateState.status === 'downloaded' ||
+        updateState.status === 'deferred-busy' ||
         updateState.status === 'floor-blocked'),
   )
 
@@ -285,6 +324,8 @@ export function useDesktopBridge(options?: {
     checkForUpdates,
     downloadUpdate,
     installUpdate,
+    installLaterOnQuit,
+    dismissJustUpdatedBanner,
     updateSettings,
     openExternal,
     hideQuickCapture,

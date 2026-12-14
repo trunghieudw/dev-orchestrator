@@ -1006,6 +1006,7 @@ function AppContent() {
             healthError={healthError}
             aboutInfo={aboutInfo}
             hasDesktopUpdate={desktop.hasBadge}
+            desktopUpdate={desktop.updateState}
             onRefresh={() => {
               setReloadKey((current) => current + 1)
               void refreshHealth()
@@ -1028,6 +1029,7 @@ function AppContent() {
             onOpenSearch={() => setPaletteOpen(true)}
             onOpenWelcome={() => openWelcomeFlow('intro')}
             onOpenAbout={() => setAboutOpen(true)}
+            onOpenUpdateModal={() => desktop.setUpdateModalOpen(true)}
             onOpenContextSwitch={() => {
               setContextSwitchTab(wipSnapshots.length > 0 ? 'restore' : 'save')
               setContextSwitchOpen(true)
@@ -1060,6 +1062,11 @@ function AppContent() {
             versionFloor={aboutInfo?.versionFloor ?? health?.versionFloor ?? null}
             desktopUpdate={desktop.updateState}
             onOpenUpdateModal={() => desktop.setUpdateModalOpen(true)}
+            onCheckUpdates={desktop.checkForUpdates}
+            onDownloadUpdate={desktop.downloadUpdate}
+            onInstallUpdate={desktop.installUpdate}
+            onDismissJustUpdated={desktop.dismissJustUpdatedBanner}
+            onOpenExternal={desktop.openExternal}
             onNotesChanged={bumpNotes}
             onNotify={notify}
             onNavigate={(next) => {
@@ -1163,6 +1170,7 @@ function AppContent() {
             reloadKey={reloadKey}
             desktop={desktop}
             onOpenEditor={() => setAutoConfigOpen(true)}
+            onOpenUpdateModal={() => desktop.setUpdateModalOpen(true)}
             onSaved={onConfigSaved}
             onNotify={notify}
             onLeaderCapabilitiesChanged={handleLeaderCapabilitiesChanged}
@@ -1634,6 +1642,7 @@ function AppContent() {
         onCheck={desktop.checkForUpdates}
         onDownload={desktop.downloadUpdate}
         onInstall={desktop.installUpdate}
+        onInstallLater={desktop.installLaterOnQuit}
         onOpenExternal={desktop.openExternal}
         onNotify={notify}
       />

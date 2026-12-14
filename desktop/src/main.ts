@@ -588,9 +588,13 @@ if (singleInstanceLock) {
   void app.whenReady().then(async () => {
     const currentVersion = app.getVersion()
     let settings = loadSafeDesktopSettings()
+    let bootedJustUpdatedFromVersion = settings.justUpdatedFromVersion ?? null
 
     if (desktopSettingsWritable) {
+      let upgradedFrom: string | null = null
       if (settings.lastBootedVersion && settings.lastBootedVersion !== currentVersion) {
+        upgradedFrom = settings.lastBootedVersion
+        bootedJustUpdatedFromVersion = upgradedFrom
         try {
           backupDataBeforeUpgrade(homeDir, settings.lastBootedVersion, currentVersion)
         } catch {
@@ -598,7 +602,13 @@ if (singleInstanceLock) {
         }
       }
       if (settings.lastBootedVersion !== currentVersion) {
-        settings = writeDesktopSettings({ lastBootedVersion: currentVersion }, homeDir)
+        settings = writeDesktopSettings(
+          {
+            lastBootedVersion: currentVersion,
+            ...(upgradedFrom ? { justUpdatedFromVersion: upgradedFrom } : {}),
+          },
+          homeDir,
+        )
       }
     }
 
@@ -609,10 +619,16 @@ if (singleInstanceLock) {
 
     updater = new DesktopUpdater({
       initialChannel: settings.updateChannel,
+      initialJustUpdatedFromVersion: bootedJustUpdatedFromVersion,
       getPort: () => serverRunner.getPort(),
       stopServer: () => serverRunner.stopServer(),
       markQuitting: () => {
         isQuitting = true
+      },
+      onDismissJustUpdated: () => {
+        if (desktopSettingsWritable) {
+          writeDesktopSettings({ justUpdatedFromVersion: null }, homeDir)
+        }
       },
       onStateChange: (state) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -703,6 +719,14 @@ if (singleInstanceLock) {
     ipcMain.handle('desktop:install-update', (event) => {
       assertTrustedIpcSender(event, serverRunner.getPort())
       return updater!.safeQuitAndInstall()
+    })
+    ipcMain.handle('desktop:install-later', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return updater!.installLaterOnQuit()
+    })
+    ipcMain.handle('desktop:dismiss-just-updated', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return updater!.dismissJustUpdatedBanner()
     })
     ipcMain.handle('desktop:open-external', async (event, url: unknown) => {
       assertTrustedIpcSender(event, serverRunner.getPort())
