@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import {
+  DEFAULT_QUICK_CAPTURE_HOTKEY,
   defaultDesktopSettings,
   DESKTOP_SETTINGS_SCHEMA_VERSION,
   DesktopSchemaTooNewError,
@@ -27,27 +28,49 @@ afterEach(() => {
 })
 
 describe('desktop settings persistence', () => {
-  it('trả về giá trị mặc định schemaVersion=1 khi file chưa tồn tại', () => {
+  it('trả về giá trị mặc định schemaVersion=2 (kèm CommandOrControl+Alt+N) khi file chưa tồn tại', () => {
     const home = makeTempHome()
     const settings = readDesktopSettings(home)
     assert.deepEqual(settings, defaultDesktopSettings())
     assert.equal(settings.schemaVersion, DESKTOP_SETTINGS_SCHEMA_VERSION)
+    assert.equal(settings.quickCaptureEnabled, true)
+    assert.equal(settings.quickCaptureHotkey, DEFAULT_QUICK_CAPTURE_HOTKEY)
   })
 
-  it('ghi và đọc lại cấu hình hợp lệ với schemaVersion=1 trong thư mục tạm', () => {
+  it('tự migrate an toàn file schemaVersion=1 sang v2 và ghi/đọc lại phím tắt mới', () => {
     const home = makeTempHome()
+    const settingsPath = getDesktopSettingsPath(home)
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true })
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({ schemaVersion: 1, autoLaunch: true, updateChannel: 'stable', lastBootedVersion: '1.2.0' }),
+      'utf8',
+    )
+
+    const migrated = readDesktopSettings(home)
+    assert.equal(migrated.schemaVersion, 2)
+    assert.equal(migrated.autoLaunch, true)
+    assert.equal(migrated.quickCaptureEnabled, true)
+    assert.equal(migrated.quickCaptureHotkey, DEFAULT_QUICK_CAPTURE_HOTKEY)
+
     const saved = writeDesktopSettings(
-      { autoLaunch: true, startHidden: true, updateChannel: 'beta', lastBootedVersion: '1.1.0' },
+      {
+        autoLaunch: true,
+        startHidden: true,
+        updateChannel: 'beta',
+        lastBootedVersion: '1.2.5',
+        quickCaptureEnabled: false,
+        quickCaptureHotkey: 'Alt+Shift+N',
+      },
       home,
     )
-    assert.equal(saved.schemaVersion, 1)
-    assert.equal(saved.autoLaunch, true)
-    assert.equal(saved.updateChannel, 'beta')
-    assert.equal(saved.lastBootedVersion, '1.1.0')
+    assert.equal(saved.schemaVersion, 2)
+    assert.equal(saved.quickCaptureEnabled, false)
+    assert.equal(saved.quickCaptureHotkey, 'Alt+Shift+N')
 
     const reloaded = readDesktopSettings(home)
     assert.deepEqual(reloaded, saved)
-    assert.equal(fs.existsSync(getDesktopSettingsPath(home)), true)
+    assert.equal(fs.existsSync(settingsPath), true)
   })
 
   it('từ chối đọc hoặc ghi đè khi schemaVersion lớn hơn bản hỗ trợ', () => {

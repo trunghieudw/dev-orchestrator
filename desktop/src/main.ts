@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, Notification, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Notification, screen, shell, type IpcMainInvokeEvent } from 'electron'
 import { backupDataBeforeUpgrade } from './backup'
 import {
   buildVisibilityRequest,
@@ -19,6 +19,7 @@ import {
   readDesktopSettings,
   resolveDesktopHomeDir,
   writeDesktopSettings,
+  normalizeQuickCaptureHotkey,
   type DesktopSettings,
   type UpdateChannel,
 } from './settings'
@@ -38,7 +39,9 @@ if (!singleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null
+let quickCaptureWindow: BrowserWindow | null = null
 let trayController: DesktopTrayController | null = null
+let registeredQuickCaptureHotkey: string | null = null
 let updater: DesktopUpdater | null = null
 let isQuitting = false
 let desktopSettingsWritable = true
@@ -77,12 +80,20 @@ function parseSettingsPatch(raw: unknown): {
   autoLaunch?: boolean
   startHidden?: boolean
   updateChannel?: UpdateChannel
+  quickCaptureEnabled?: boolean
+  quickCaptureHotkey?: string
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Invalid desktop settings payload')
   }
   const obj = raw as Record<string, unknown>
-  const out: { autoLaunch?: boolean; startHidden?: boolean; updateChannel?: UpdateChannel } = {}
+  const out: {
+    autoLaunch?: boolean
+    startHidden?: boolean
+    updateChannel?: UpdateChannel
+    quickCaptureEnabled?: boolean
+    quickCaptureHotkey?: string
+  } = {}
   if ('autoLaunch' in obj && obj.autoLaunch !== undefined) {
     if (typeof obj.autoLaunch !== 'boolean') throw new Error('Invalid autoLaunch value')
     out.autoLaunch = obj.autoLaunch
@@ -96,6 +107,14 @@ function parseSettingsPatch(raw: unknown): {
       throw new Error('Invalid updateChannel value')
     }
     out.updateChannel = obj.updateChannel
+  }
+  if ('quickCaptureEnabled' in obj && obj.quickCaptureEnabled !== undefined) {
+    if (typeof obj.quickCaptureEnabled !== 'boolean') throw new Error('Invalid quickCaptureEnabled value')
+    out.quickCaptureEnabled = obj.quickCaptureEnabled
+  }
+  if ('quickCaptureHotkey' in obj && obj.quickCaptureHotkey !== undefined) {
+    if (typeof obj.quickCaptureHotkey !== 'string') throw new Error('Invalid quickCaptureHotkey value')
+    out.quickCaptureHotkey = normalizeQuickCaptureHotkey(obj.quickCaptureHotkey)
   }
   return out
 }
@@ -397,11 +416,149 @@ async function bootServerAndLoadWindow(): Promise<void> {
   }
 }
 
+function formatHotkeyForDisplay(accelerator: string): string {
+  return accelerator.replace(/CommandOrControl/gi, 'Ctrl').replace(/CmdOrCtrl/gi, 'Ctrl')
+}
+
+function positionQuickCaptureWindow(win: BrowserWindow): void {
+  const width = 560
+  const height = 340
+  try {
+    const cursor = screen.getCursorScreenPoint()
+    const display = screen.getDisplayNearestPoint(cursor)
+    const { x, y, width: areaW, height: areaH } = display.workArea
+    const left = Math.round(x + Math.max(0, (areaW - width) / 2))
+    const top = Math.round(y + Math.max(24, areaH * 0.22))
+    win.setBounds({ x: left, y: top, width, height })
+  } catch {
+    win.setSize(width, height)
+    win.center()
+  }
+}
+
+function createQuickCaptureWindow(port: number): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 560,
+    height: 340,
+    frame: false,
+    resizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    backgroundColor: '#FFFDF8',
+    icon: resolveWindowIconPath(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+
+  win.setAlwaysOnTop(true, 'floating')
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('will-navigate', (event, url) => {
+    const activePort = serverRunner.getPort()
+    if (isTrustedAppOrigin(url, activePort)) return
+    event.preventDefault()
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url)
+    }
+  })
+
+  win.on('close', (event) => {
+    if (isQuitting) return
+    event.preventDefault()
+    win.hide()
+  })
+
+  void win.loadURL(`http://127.0.0.1:${port}/?mode=quick-capture`)
+  return win
+}
+
+async function showQuickCaptureWindow(): Promise<void> {
+  if (!serverHealthy) {
+    showMainWindow()
+    mainWindow?.webContents.send('desktop:quick-note')
+    return
+  }
+  const port = serverRunner.getPort()
+  if (!quickCaptureWindow || quickCaptureWindow.isDestroyed()) {
+    quickCaptureWindow = createQuickCaptureWindow(port)
+    quickCaptureWindow.once('ready-to-show', () => {
+      if (!quickCaptureWindow || quickCaptureWindow.isDestroyed()) return
+      positionQuickCaptureWindow(quickCaptureWindow)
+      quickCaptureWindow.show()
+      quickCaptureWindow.focus()
+      quickCaptureWindow.webContents.send('desktop:focus-quick-capture')
+    })
+    return
+  }
+  if (quickCaptureWindow.isVisible()) {
+    hideQuickCaptureWindow()
+    return
+  }
+  positionQuickCaptureWindow(quickCaptureWindow)
+  quickCaptureWindow.show()
+  quickCaptureWindow.focus()
+  quickCaptureWindow.webContents.send('desktop:focus-quick-capture')
+}
+
+function hideQuickCaptureWindow(): void {
+  if (!quickCaptureWindow || quickCaptureWindow.isDestroyed()) return
+  if (quickCaptureWindow.isVisible()) {
+    quickCaptureWindow.hide()
+  }
+}
+
+function broadcastNotesChanged(senderWebContentsId?: number): void {
+  for (const win of [mainWindow, quickCaptureWindow]) {
+    if (!win || win.isDestroyed()) continue
+    if (senderWebContentsId !== undefined && win.webContents.id === senderWebContentsId) continue
+    win.webContents.send('desktop:notes-changed')
+  }
+}
+
+function syncQuickCaptureShortcut(settings: DesktopSettings): void {
+  if (registeredQuickCaptureHotkey) {
+    try {
+      globalShortcut.unregister(registeredQuickCaptureHotkey)
+    } catch {
+      // Ignore unregister failure
+    }
+    registeredQuickCaptureHotkey = null
+  }
+  if (!settings.quickCaptureEnabled) return
+  const candidate = normalizeQuickCaptureHotkey(settings.quickCaptureHotkey)
+  try {
+    const ok = globalShortcut.register(candidate, () => {
+      void showQuickCaptureWindow()
+    })
+    if (ok) {
+      registeredQuickCaptureHotkey = candidate
+    }
+  } catch {
+    registeredQuickCaptureHotkey = null
+  }
+}
+
 async function shutdownApp(): Promise<void> {
   if (isQuitting) return
   isQuitting = true
   serverHealthy = false
   updater?.stopSchedule()
+  globalShortcut.unregisterAll()
+  if (quickCaptureWindow && !quickCaptureWindow.isDestroyed()) {
+    quickCaptureWindow.destroy()
+    quickCaptureWindow = null
+  }
   await serverRunner.stopServer()
   trayController?.destroy()
   app.quit()
@@ -418,6 +575,10 @@ if (singleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true
+  })
+
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
   })
 
   app.on('window-all-closed', () => {
@@ -463,10 +624,15 @@ if (singleInstanceLock) {
     trayController = new DesktopTrayController({
       getPort: () => serverRunner.getPort(),
       getAutoLaunch: () => loadSafeDesktopSettings().autoLaunch,
+      getQuickCaptureLabel: () => {
+        const s = loadSafeDesktopSettings()
+        return s.quickCaptureEnabled
+          ? `Ghi chú nhanh (${formatHotkeyForDisplay(s.quickCaptureHotkey)})`
+          : 'Ghi chú nhanh'
+      },
       onShowWindow: () => showMainWindow(),
       onQuickNote: () => {
-        showMainWindow()
-        mainWindow?.webContents.send('desktop:quick-note')
+        void showQuickCaptureWindow()
       },
       onToggleAutoLaunch: (enabled) => {
         if (!desktopSettingsWritable) return
@@ -484,6 +650,7 @@ if (singleInstanceLock) {
       },
     })
     trayController.create()
+    syncQuickCaptureShortcut(settings)
 
     ipcMain.handle('desktop:get-settings', (event) => {
       assertTrustedIpcSender(event, serverRunner.getPort())
@@ -503,7 +670,23 @@ if (singleInstanceLock) {
       if (patch.updateChannel) {
         updater?.applyChannel(next.updateChannel)
       }
+      if (patch.quickCaptureEnabled !== undefined || patch.quickCaptureHotkey !== undefined) {
+        syncQuickCaptureShortcut(next)
+        trayController?.refreshMenu()
+      }
       return next
+    })
+    ipcMain.handle('desktop:open-quick-capture', async (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      await showQuickCaptureWindow()
+    })
+    ipcMain.handle('desktop:hide-quick-capture', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      hideQuickCaptureWindow()
+    })
+    ipcMain.handle('desktop:notes-changed', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      broadcastNotesChanged(event.sender.id)
     })
     ipcMain.handle('desktop:get-update-state', (event) => {
       assertTrustedIpcSender(event, serverRunner.getPort())

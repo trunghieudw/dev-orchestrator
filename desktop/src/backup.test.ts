@@ -11,7 +11,9 @@ function makeTempHome(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-orch-backup-'))
   tempDirs.push(dir)
   fs.mkdirSync(path.join(dir, 'data', 'api-tests'), { recursive: true })
-  fs.writeFileSync(path.join(dir, 'data', 'dev-notes.json'), JSON.stringify({ schemaVersion: 1, notes: [] }), 'utf8')
+  fs.mkdirSync(path.join(dir, 'data', 'notes', 'tasks', 'ACME-101'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'data', 'dev-notes.json'), JSON.stringify({ schemaVersion: 2, notes: [] }), 'utf8')
+  fs.writeFileSync(path.join(dir, 'data', 'notes', 'tasks', 'ACME-101', 'note--1.md'), '# Sample Note\n', 'utf8')
   fs.writeFileSync(path.join(dir, 'data', 'timers.json.tmp'), '{"temp":true}', 'utf8')
   fs.writeFileSync(
     path.join(dir, 'data', 'api-tests', 'ACME-101.json'),
@@ -46,6 +48,7 @@ describe('desktop backupDataBeforeUpgrade', () => {
     assert.ok(result.backupDir)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'dev-notes.json')), true)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'api-tests', 'ACME-101.json')), true)
+    assert.equal(fs.existsSync(path.join(result.backupDir!, 'notes', 'tasks', 'ACME-101', 'note--1.md')), true)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'timers.json.tmp')), false)
     assert.equal(fs.existsSync(path.join(result.backupDir!, 'backup-meta.json')), true)
   })
