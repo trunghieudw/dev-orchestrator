@@ -1,6 +1,15 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { CURRENT_SCHEMA_VERSION, getConfig, reloadConfig, workspaceSchema, type AppConfig, type RepoConfig } from '../config'
+import {
+  CURRENT_SCHEMA_VERSION,
+  WORKSPACE_SCHEMA_VERSION,
+  getConfig,
+  migrateWorkspaceConfig,
+  reloadConfig,
+  workspaceSchema,
+  type AppConfig,
+  type RepoConfig,
+} from '../config'
 import { assertSchemaNotNewer } from '../utils/storage-guard'
 import { invalidateActivityCache } from './activity.service'
 import { probeConfluencePat, type ConfluenceSelfInfo } from './confluence.service'
@@ -239,16 +248,16 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
     const rootDir = activeRootDir()
     const currentWorkspaceRaw = (await fs.readFile(path.join(rootDir, 'workspace.config.json'), 'utf8')).replace(/^\uFEFF/, '')
     const parsedWorkspace = JSON.parse(currentWorkspaceRaw) as unknown
-    assertSchemaNotNewer(parsedWorkspace, 'workspace.config.json')
-    const currentWorkspace = workspaceSchema.parse(parsedWorkspace)
+    const { config: currentWorkspace } = migrateWorkspaceConfig(parsedWorkspace)
 
     const nextWorkspace = workspaceSchema.parse({
-      schemaVersion: CURRENT_SCHEMA_VERSION,
+      schemaVersion: WORKSPACE_SCHEMA_VERSION,
       jiraBaseUrl: input.jiraBaseUrl.trim().replace(/\/+$/, ''),
       confluenceBaseUrl: input.confluenceBaseUrl.trim().replace(/\/+$/, ''),
       aiTasksRoot: input.aiTasksRoot?.trim() || currentWorkspace.aiTasksRoot,
       defaultBaseBranch: input.defaultBaseBranch?.trim() || currentWorkspace.defaultBaseBranch,
       repos: input.repos && input.repos.length > 0 ? input.repos : currentWorkspace.repos,
+      leaderMode: currentWorkspace.leaderMode,
     })
 
     const envUpdates: Record<string, string> = {

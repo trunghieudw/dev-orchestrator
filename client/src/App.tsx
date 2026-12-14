@@ -10,6 +10,8 @@ import {
   getHealth,
   getJiraNotifications,
   getLastGitConflicts,
+  getLeaderBoard,
+  getLeaderCapabilities,
   getMyTasks,
   getSchedulerStatus,
   getSetupStatus,
@@ -37,6 +39,7 @@ import { DailyReportPage } from './components/DailyReportPage'
 import { DevNotesPage } from './components/DevNotesPage'
 import { FloatingNoteAssistant } from './components/FloatingNoteAssistant'
 import { GitResultModal } from './components/GitResultModal'
+import { LeaderBoardPage } from './components/LeaderBoardPage'
 import { LiveSyncBanner } from './components/LiveSyncBanner'
 import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
@@ -70,7 +73,7 @@ import {
 import { isTypingTarget } from './notes'
 import { jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
-import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
+import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, LeaderCapabilities, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
 type Toast = { message: string; tone: 'ok' | 'err' }
 type GitModal = {
@@ -133,6 +136,8 @@ export function App() {
   const [syncBanner, setSyncBanner] = useState<OpenIssueBanner | null>(null)
   const [syncBannerReloading, setSyncBannerReloading] = useState(false)
   const [jiraNotifications, setJiraNotifications] = useState<JiraNotificationItem[]>([])
+  const [leaderCapabilities, setLeaderCapabilities] = useState<LeaderCapabilities | null>(null)
+  const [leaderTriageCount, setLeaderTriageCount] = useState<number | null>(null)
   const jiraUnreadCount = useMemo(() => countUnreadNotifications(jiraNotifications), [jiraNotifications])
   const [openNotifSignal, setOpenNotifSignal] = useState(0)
   const [liveAlert, setLiveAlert] = useState<LiveNotificationAlert | null>(null)
@@ -434,12 +439,33 @@ export function App() {
     }
   }, [])
 
+  const refreshLeaderMeta = useCallback(async () => {
+    try {
+      const caps = await getLeaderCapabilities()
+      setLeaderCapabilities(caps)
+      if (!caps.effectiveEnabled) {
+        setLeaderTriageCount(null)
+        return
+      }
+      try {
+        const board = await getLeaderBoard()
+        setLeaderCapabilities(board.capabilities)
+        setLeaderTriageCount(board.triageQueue.length)
+      } catch {
+        // Giữ badge triage gần nhất nếu JQL tạm lỗi.
+      }
+    } catch {
+      // Bỏ qua nếu chưa cấu hình Jira PAT hoặc server đang khởi động.
+    }
+  }, [])
+
   // Gộp nhiều payload sync liên tiếp thành một lần làm mới ngầm inbox + badge sidebar.
   const runSilentRefreshRef = useRef<() => void>(() => undefined)
   runSilentRefreshRef.current = () => {
     void refreshInboxSilently()
     void refreshSprintBadge()
     void refreshDailyBadge()
+    void refreshLeaderMeta()
     if (inboxMode === 'done' && health?.jira.ok) void refreshDoneAuditSilently(doneRange)
   }
   const silentRefreshRef = useRef<ReturnType<typeof createRefreshCoalescer> | null>(null)
@@ -611,7 +637,8 @@ export function App() {
     void refreshDailyBadge()
     void refreshSprintBadge()
     void refreshScheduler()
-  }, [refreshDailyBadge, refreshScheduler, refreshSprintBadge])
+    void refreshLeaderMeta()
+  }, [refreshDailyBadge, refreshLeaderMeta, refreshScheduler, refreshSprintBadge])
 
   useEffect(() => {
     let cancelled = false
@@ -652,13 +679,14 @@ export function App() {
     void refreshWipSnapshots()
     void refreshLastConflicts()
     void refreshJiraNotifications()
+    void refreshLeaderMeta()
     const timersId = window.setInterval(() => void refreshTimers(), 15000)
     const schedulerId = window.setInterval(() => void refreshScheduler(), 30000)
     return () => {
       window.clearInterval(timersId)
       window.clearInterval(schedulerId)
     }
-  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts, refreshJiraNotifications])
+  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts, refreshJiraNotifications, refreshLeaderMeta])
 
   useEffect(() => {
     void refreshNoteStats()
@@ -943,6 +971,8 @@ export function App() {
             view={view}
             dailyProgress={dailyProgress}
             sprintRemaining={sprintRemaining}
+            leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
+            leaderTriageCount={leaderTriageCount}
             noteCounts={noteCounts}
             savedWipCount={wipSnapshots.length}
             lastConflicts={lastConflicts}
@@ -963,6 +993,7 @@ export function App() {
               void refreshWipSnapshots()
               void refreshLastConflicts()
               void refreshJiraNotifications()
+              void refreshLeaderMeta()
               bumpNotes()
             }}
             onView={(next) => {
@@ -1070,12 +1101,39 @@ export function App() {
             onRemainingTasks={setSprintRemaining}
             onWorklogsChanged={() => void refreshDailyBadge()}
           />
+        ) : view === 'leader' ? (
+          <LeaderBoardPage
+            reloadKey={reloadKey}
+            onOpenTask={(key) => {
+              setPane('pack')
+              setContext((current) => (current?.issue.key === key ? current : null))
+              void openTask(key)
+            }}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'leader')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
+            onNotify={notify}
+            onBoardLoaded={({ capabilities, triageCount }) => {
+              setLeaderCapabilities(capabilities)
+              setLeaderTriageCount(triageCount)
+            }}
+          />
         ) : view === 'settings' ? (
           <AutoConfigSettingsPage
             reloadKey={reloadKey}
             onOpenEditor={() => setAutoConfigOpen(true)}
             onSaved={onConfigSaved}
             onNotify={notify}
+            onLeaderCapabilitiesChanged={(caps) => {
+              setLeaderCapabilities(caps)
+              if (caps.effectiveEnabled) void refreshLeaderMeta()
+              else setLeaderTriageCount(null)
+            }}
           />
         ) : (
           <div className="workspace">
@@ -1439,6 +1497,7 @@ export function App() {
       <CommandPalette
         open={paletteOpen}
         issues={issues}
+        leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
         onClose={() => setPaletteOpen(false)}
         onNavigate={(next) => {
           if (next === 'daily') setDailySeed(null)

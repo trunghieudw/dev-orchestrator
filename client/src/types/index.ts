@@ -1263,3 +1263,204 @@ export type JiraNotificationsListResponse = {
   items: JiraNotificationItem[]
   unreadCount: number
 }
+
+export type LeaderModeSetting = 'auto' | 'on' | 'off'
+
+export type LeaderMemberConfig = {
+  username: string
+  displayName: string
+  role: string
+  dailyTargetHours: number
+}
+
+export type LeaderBaUserConfig = {
+  username: string
+  displayName: string
+}
+
+export type LeaderThresholdsConfig = {
+  staleInProgressDays: number
+  staleReviewDays: number
+  overloadTaskCount: number
+  overloadRemainingHours: number
+  dailyLogworkTargetHours: number
+}
+
+export type LeaderModeConfig = {
+  mode: LeaderModeSetting
+  projectKey: string
+  members: LeaderMemberConfig[]
+  baUsers: LeaderBaUserConfig[]
+  triageJqlOverride: string
+  thresholds: LeaderThresholdsConfig
+}
+
+export type LeaderPermissionFlags = {
+  manageSprints: boolean
+  startStopSprints: boolean
+  administerProjects: boolean
+  assignIssues: boolean
+  editAllWorklogs: boolean
+  transitionIssues: boolean
+}
+
+export type LeaderCapabilitiesSource = 'jira' | 'cache' | 'unconfigured' | 'error'
+
+export type LeaderCapabilities = {
+  mode: LeaderModeSetting
+  projectKey: string
+  autoDetected: boolean
+  effectiveEnabled: boolean
+  permissions: LeaderPermissionFlags
+  actions: {
+    canDispatch: boolean
+    canReassign: boolean
+    canTransition: boolean
+    canEditAllWorklogs: boolean
+  }
+  source: LeaderCapabilitiesSource
+  checkedAt: string
+  reason: string
+  error: string | null
+}
+
+export type LeaderStatusBucket = 'todo' | 'in_progress' | 'waiting_qa' | 'done'
+
+export type CapacityLoadLevel = 'normal' | 'warning' | 'overloaded'
+
+export type LeaderJiraUser = {
+  username: string
+  displayName: string
+  emailAddress?: string | null
+}
+
+export type LeaderPriorityOption = {
+  id: string
+  name: string
+}
+
+export type LeaderTaskCard = {
+  key: string
+  summary: string
+  issueType: string
+  statusName: string
+  statusCategory: string
+  statusBucket: LeaderStatusBucket
+  priority: string | null
+  assigneeUsername: string | null
+  assigneeDisplayName: string | null
+  reporterUsername: string | null
+  reporterDisplayName: string | null
+  dueDate: string | null
+  originalEstimateSeconds: number
+  remainingEstimateSeconds: number
+  timeSpentSeconds: number
+  created: string | null
+  updated: string | null
+  inActiveSprint: boolean
+  isScopeCreep: boolean
+  isStale: boolean
+  staleDays: number
+  staleReason: string | null
+  isOverdue: boolean
+  overdueDays: number
+  missingEstimate: boolean
+  missingDueDate: boolean
+  jiraUrl: string
+}
+
+export type LeaderMemberCapacity = {
+  username: string
+  displayName: string
+  role: string
+  dailyTargetHours: number
+  isConfigured: boolean
+  totalOpenCount: number
+  inProgressCount: number
+  todoCount: number
+  waitingQaCount: number
+  doneCount: number
+  remainingSeconds: number
+  spentSeconds: number
+  overdueCount: number
+  staleCount: number
+  loadLevel: CapacityLoadLevel
+  loadRatio: number
+  tasks: LeaderTaskCard[]
+}
+
+export type LeaderTriageItem = LeaderTaskCard & {
+  waitingHours: number
+  dedupeKey: string
+}
+
+export type LeaderSprintHealth = {
+  sprint: {
+    id: number | null
+    name: string
+    state: string | null
+    startDate: string | null
+    endDate: string | null
+    goal: string | null
+  } | null
+  totalTasks: number
+  counts: {
+    done: number
+    waitingQa: number
+    inProgress: number
+    todo: number
+  }
+  scopeCreepCount: number
+  staleCount: number
+  overdueCount: number
+  totalRemainingSeconds: number
+}
+
+export type LeaderBoardResponse = {
+  projectKey: string
+  capabilities: LeaderCapabilities
+  sprintHealth: LeaderSprintHealth
+  members: LeaderMemberCapacity[]
+  triageQueue: LeaderTriageItem[]
+  tasks: LeaderTaskCard[]
+  cache: {
+    cached: boolean
+    fetchedAt: string
+    ttlSeconds: number
+  }
+  warnings: string[]
+}
+
+export type LeaderStepResult = {
+  ok: boolean
+  detail?: string
+  error?: string
+}
+
+export type LeaderActionResult = {
+  ok: boolean
+  partial: boolean
+  issueKey: string
+  steps: {
+    assign?: LeaderStepResult
+    fields?: LeaderStepResult
+    transition?: LeaderStepResult
+    comment?: LeaderStepResult
+  }
+  warnings: string[]
+}
+
+export type LeaderDispatchBody = {
+  assigneeUsername: string
+  priorityName?: string
+  dueDate?: string
+  transitionId?: string
+  note?: string
+}
+
+export type LeaderQuickActionBody = {
+  action: 'reassign' | 'transition'
+  assigneeUsername?: string
+  transitionId?: string
+  note?: string
+}

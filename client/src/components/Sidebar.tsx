@@ -21,6 +21,7 @@ import {
   Settings,
   Sparkles,
   User,
+  Users,
   type LucideIcon,
 } from 'lucide-react'
 import { errorText, getJiraSyncConfig, putJiraSyncConfig } from '../api/client'
@@ -42,12 +43,14 @@ import type { AppAboutInfo, ConflictCheckResponse, HealthResponse, JiraNotificat
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { NotificationInboxPanel } from './NotificationInboxPanel'
 
-export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'settings'
+export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'leader' | 'settings'
 
 type Props = {
   view: AppView
   dailyProgress: { loggedSeconds: number; targetSeconds: number } | null
   sprintRemaining: number | null
+  leaderEnabled?: boolean
+  leaderTriageCount?: number | null
   noteCounts: { open: number; urgent: number; running?: boolean }
   savedWipCount?: number
   lastConflicts?: ConflictCheckResponse | null
@@ -110,6 +113,8 @@ export function Sidebar({
   view,
   dailyProgress,
   sprintRemaining,
+  leaderEnabled = false,
+  leaderTriageCount = null,
   noteCounts,
   savedWipCount = 0,
   lastConflicts = null,
@@ -543,6 +548,18 @@ export function Sidebar({
               <span className="ml-auto shrink-0 text-[11.5px] tabular-nums text-[#71717A]">{sprintRemaining}</span>
             ) : null,
           )}
+          {leaderEnabled
+            ? renderNavItem(
+                'leader',
+                'Team Hub',
+                Users,
+                leaderTriageCount != null && leaderTriageCount > 0 ? (
+                  <span className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[#18181B] px-1.5 text-[11px] font-semibold tabular-nums text-white">
+                    {leaderTriageCount}
+                  </span>
+                ) : null,
+              )
+            : null}
         </div>
 
         {groupLabel('Hệ thống')}

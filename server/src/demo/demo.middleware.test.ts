@@ -111,6 +111,23 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(qaJson.taskKey, 'ACME-1042')
       assert.ok(qaJson.renderedComment.includes('ACME-1042'))
 
+      const leaderCapRes = await fetch(`${baseUrl}/api/leader/capabilities`)
+      assert.equal(leaderCapRes.status, 200)
+      const leaderCap = (await leaderCapRes.json()) as { effectiveEnabled: boolean; projectKey: string }
+      assert.equal(leaderCap.effectiveEnabled, true)
+      assert.equal(leaderCap.projectKey, 'ACME')
+
+      const leaderBoardRes = await fetch(`${baseUrl}/api/leader/board`)
+      assert.equal(leaderBoardRes.status, 200)
+      const leaderBoard = (await leaderBoardRes.json()) as {
+        members: Array<{ loadLevel: string }>
+        triageQueue: Array<{ key: string }>
+        config?: unknown
+      }
+      assert.equal(leaderBoard.members.length, 6)
+      assert.equal(leaderBoard.triageQueue.length, 3)
+      assert.equal(leaderBoard.members.some((m) => m.loadLevel === 'overloaded'), true)
+
       // Unmatched mutating requests MUST be blocked with 403 and NEVER touch disk storage
       const blockedMutation = await fetch(`${baseUrl}/api/notes`, {
         method: 'POST',

@@ -2,9 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const SUPPORTED_SCHEMA_VERSION = 1
+export const WORKSPACE_SCHEMA_VERSION = 2
 
 export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
-  'workspace.config.json': SUPPORTED_SCHEMA_VERSION,
+  'workspace.config.json': WORKSPACE_SCHEMA_VERSION,
   'daily-logwork.config.json': SUPPORTED_SCHEMA_VERSION,
   'daily-logwork-history.json': SUPPORTED_SCHEMA_VERSION,
   'daily-report.config.json': SUPPORTED_SCHEMA_VERSION,
