@@ -1,5 +1,16 @@
 // Logic thuần cho Chuông Thông Báo (In-app Notification Inbox) — tách khỏi React để unit test bằng node:test.
-import type { JiraNotificationItem, JiraSyncEventType } from './types'
+import type { JiraNotificationItem, JiraSyncEventType, JiraSyncEventsPayload } from './types'
+
+export type NotificationFilter = 'all' | 'unread'
+
+export type LiveNotificationAlert = {
+  id: string
+  type: JiraSyncEventType
+  title: string
+  subtitle: string
+  issueKey: string | null
+  count: number
+}
 
 export type NotificationEventVisual = {
   label: string
@@ -29,6 +40,43 @@ export function formatNotificationBadge(unreadCount: number): string | null {
   if (!Number.isFinite(unreadCount) || unreadCount <= 0) return null
   if (unreadCount > 99) return '99+'
   return String(Math.floor(unreadCount))
+}
+
+export function filterNotifications(
+  items: readonly JiraNotificationItem[],
+  filter: NotificationFilter,
+): JiraNotificationItem[] {
+  if (filter === 'unread') return items.filter((item) => !item.read)
+  return [...items]
+}
+
+export function formatAppDocumentTitle(unreadCount: number, baseTitle = 'Dev Orchestrator'): string {
+  const badge = formatNotificationBadge(unreadCount)
+  return badge ? `(${badge}) ${baseTitle}` : baseTitle
+}
+
+export function buildLiveNotificationAlert(payload: JiraSyncEventsPayload): LiveNotificationAlert | null {
+  if (!payload.events || payload.events.length === 0) return null
+  const first = payload.events[0]!
+  const visual = notificationEventVisual(first.type)
+  if (payload.events.length === 1) {
+    return {
+      id: `sync-${payload.cycleId}-${first.issueKey}`,
+      type: first.type,
+      title: `${first.issueKey} · ${visual.label}`,
+      subtitle: first.message || first.issueSummary || 'Có thay đổi mới trên Jira',
+      issueKey: first.issueKey,
+      count: 1,
+    }
+  }
+  return {
+    id: `sync-${payload.cycleId}-batch`,
+    type: first.type,
+    title: `${payload.events.length} thay đổi mới trên Jira`,
+    subtitle: payload.summary || `${first.issueKey}: ${first.message}`,
+    issueKey: null,
+    count: payload.events.length,
+  }
 }
 
 export function applyMarkReadLocal(items: readonly JiraNotificationItem[], id: string): JiraNotificationItem[] {

@@ -6,7 +6,6 @@ import {
   BellOff,
   Box,
   ChartNoAxesColumn,
-  CheckCheck,
   ChevronsUpDown,
   ClipboardList,
   Clock,
@@ -21,7 +20,6 @@ import {
   Search,
   Settings,
   Sparkles,
-  Trash2,
   User,
   type LucideIcon,
 } from 'lucide-react'
@@ -30,22 +28,19 @@ import { dispatchJiraSyncConfigSaved } from '../jira-sync-settings'
 import { JIRA_SYNC_CONFIG_EVENT, parseSyncConfig } from '../live-sync'
 import {
   formatNotificationBadge,
-  formatRelativeTimeVi,
   notificationBellTooltip,
-  notificationEventVisual,
 } from '../notification-inbox'
 import {
   QUICK_DND_ERROR_MS,
   beginQuickDndToggle,
   initialQuickDndState,
-  isQuickDndVisible,
-  quickDndLabel,
   reduceQuickDnd,
   type QuickDndAction,
   type QuickDndState,
 } from '../quick-dnd'
 import type { AppAboutInfo, ConflictCheckResponse, HealthResponse, JiraNotificationItem } from '../types'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
+import { NotificationInboxPanel } from './NotificationInboxPanel'
 
 export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'settings'
 
@@ -70,6 +65,7 @@ type Props = {
   onOpenConflictCheck: () => void
   onOpenShutdown: () => void
   connectSignal?: number
+  openNotifSignal?: number
   notifications: JiraNotificationItem[]
   unreadNotifications: number
   onOpenNotification: (item: JiraNotificationItem) => void
@@ -131,6 +127,7 @@ export function Sidebar({
   onOpenConflictCheck,
   onOpenShutdown,
   connectSignal = 0,
+  openNotifSignal = 0,
   notifications,
   unreadNotifications,
   onOpenNotification,
@@ -141,13 +138,17 @@ export function Sidebar({
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('orchestrator-sidebar') === '1')
   const [connectOpen, setConnectOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
+  const [notifAnchorLeft, setNotifAnchorLeft] = useState(() => (localStorage.getItem('orchestrator-sidebar') === '1' ? 70 : 238))
   const [syncNowBusy, setSyncNowBusy] = useState(false)
   const [relativeNow, setRelativeNow] = useState(() => Date.now())
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
+  const sidebarRef = useRef<HTMLElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const notifPanelRef = useRef<HTMLDivElement>(null)
   const connectBtnRef = useRef<HTMLButtonElement>(null)
   const seenConnect = useRef(0)
-  const dndBtnRef = useRef<HTMLButtonElement>(null)
+  const seenNotif = useRef(0)
+  const notifBtnRef = useRef<HTMLButtonElement>(null)
   const [dndState, setDndState] = useState<QuickDndState>(initialQuickDndState)
   // Bản sao đồng bộ để chặn double click trước khi React kịp render lại.
   const dndStateRef = useRef(dndState)
@@ -196,7 +197,7 @@ export function Sidebar({
   // Lỗi lưu DND tự ẩn sau vài giây; khi sidebar thu gọn thì hiện lỗi bằng tooltip cạnh nút.
   useEffect(() => {
     if (!dndState.error) return
-    const button = dndBtnRef.current
+    const button = notifBtnRef.current
     if (collapsed && button) {
       const rect = button.getBoundingClientRect()
       setTooltip({
@@ -237,15 +238,47 @@ export function Sidebar({
   }, [connectSignal])
 
   useEffect(() => {
+    if (!openNotifSignal || openNotifSignal === seenNotif.current) return
+    seenNotif.current = openNotifSignal
+    setConnectOpen(false)
+    setNotifOpen(true)
+  }, [openNotifSignal])
+
+  useEffect(() => {
     localStorage.setItem('orchestrator-sidebar', collapsed ? '1' : '0')
     setTooltip(null)
+    setNotifAnchorLeft(collapsed ? 70 : 238)
   }, [collapsed])
+
+  useEffect(() => {
+    if (!notifOpen) return
+    const updateAnchor = () => {
+      const right = sidebarRef.current?.getBoundingClientRect().right
+      if (typeof right === 'number' && right > 0) {
+        setNotifAnchorLeft(Math.round(right + 10))
+      }
+    }
+    updateAnchor()
+    const timer = window.setTimeout(updateAnchor, 170)
+    window.addEventListener('resize', updateAnchor)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('resize', updateAnchor)
+    }
+  }, [collapsed, notifOpen])
 
   useEffect(() => {
     if (!connectOpen && !notifOpen) return
     function onPointer(event: MouseEvent) {
       const target = event.target as Node
-      if (popoverRef.current?.contains(target) || connectBtnRef.current?.contains(target)) return
+      if (
+        popoverRef.current?.contains(target) ||
+        connectBtnRef.current?.contains(target) ||
+        notifPanelRef.current?.contains(target) ||
+        notifBtnRef.current?.contains(target)
+      ) {
+        return
+      }
       setConnectOpen(false)
       setNotifOpen(false)
     }
@@ -333,9 +366,16 @@ export function Sidebar({
   }
 
   const noteDotColor = noteCounts.urgent > 0 ? '#D97706' : noteCounts.running ? '#1D8BF1' : null
+  const bellLabel = notificationBellTooltip({
+    unreadCount: unreadNotifications,
+    dnd: Boolean(dndState.dnd),
+    desktopNotifications: dndState.config?.desktopNotifications ?? true,
+  })
+  const badgeText = formatNotificationBadge(unreadNotifications)
 
   return (
     <aside
+      ref={sidebarRef}
       className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-[#EBEBEB] bg-[#F7F7F7] transition-[width] duration-150 ${
         collapsed ? 'w-[60px]' : 'w-[228px]'
       }`}
@@ -410,6 +450,64 @@ export function Sidebar({
       <nav className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-1" aria-label="Điều hướng">
         <div className="space-y-0.5">
           {renderNavItem('overview', 'Tổng quan', House)}
+          <button
+            ref={notifBtnRef}
+            type="button"
+            aria-label={bellLabel}
+            aria-expanded={notifOpen}
+            title={collapsed ? undefined : bellLabel}
+            onClick={() => {
+              setConnectOpen(false)
+              setNotifOpen((open) => !open)
+            }}
+            onMouseEnter={(event) => showTip(bellLabel, event.currentTarget)}
+            onMouseLeave={hideTip}
+            onFocus={(event) => showTip(bellLabel, event.currentTarget)}
+            onBlur={hideTip}
+            className={`relative flex h-[34px] w-full items-center gap-2.5 rounded-lg text-[13.5px] leading-5 transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
+              collapsed ? 'justify-center px-0' : 'px-2.5 text-left'
+            } ${
+              notifOpen
+                ? 'bg-[#EAEAEA] font-medium text-[#111111]'
+                : unreadNotifications > 0
+                  ? 'bg-white font-medium text-[#111111] ring-1 ring-[#EBEBEB] hover:bg-[#EAEAEA]'
+                  : 'font-normal text-[#3F3F46] hover:bg-black/[0.04] hover:text-[#111111]'
+            }`}
+          >
+            {dndState.dnd ? (
+              <BellOff
+                size={16}
+                strokeWidth={1.5}
+                className={`shrink-0 ${notifOpen || unreadNotifications > 0 ? 'text-[#111111]' : 'text-[#71717A]'}`}
+              />
+            ) : (
+              <Bell
+                size={16}
+                strokeWidth={1.5}
+                className={`shrink-0 ${unreadNotifications > 0 ? 'text-[#111111]' : notifOpen ? 'text-[#111111]' : 'text-[#52525B]'}`}
+              />
+            )}
+            {collapsed ? null : <span className="min-w-0 flex-1 truncate">Thông báo</span>}
+            {collapsed ? (
+              badgeText ? (
+                <span className="pointer-events-none absolute top-0.5 right-1.5 flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-[#EF4444] px-1 text-[10px] font-semibold leading-none tabular-nums text-white ring-2 ring-[#F7F7F7]">
+                  {badgeText}
+                </span>
+              ) : null
+            ) : badgeText ? (
+              <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+                <span className="relative flex h-2 w-2" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#EF4444] opacity-60" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#EF4444]" />
+                </span>
+                <span className="inline-flex h-[19px] min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[11px] font-semibold leading-none tabular-nums text-white">
+                  {badgeText}
+                </span>
+              </span>
+            ) : dndState.dnd ? (
+              <span className="ml-auto shrink-0 text-[10.5px] text-[#9CA3AF]">Im lặng</span>
+            ) : null}
+          </button>
           {renderNavItem('workspace', 'Task Workspace', Box)}
           {renderNavItem(
             'notes',
@@ -652,168 +750,6 @@ export function Sidebar({
           </div>
         ) : null}
 
-        {notifOpen ? (
-          <div
-            role="dialog"
-            aria-label="Thông báo thay đổi Jira"
-            className={`absolute z-40 flex flex-col overflow-hidden rounded-[14px] border border-[#EBEBEB] bg-white shadow-sm ${
-              collapsed ? 'bottom-2 left-full ml-2 w-[340px]' : 'bottom-full left-2.5 mb-2 w-[340px]'
-            }`}
-          >
-            <div className="flex items-center gap-2 border-b border-[#F4F4F5] px-3 py-2.5">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <span className="text-[12.5px] font-semibold text-[#111111]">Thông báo Jira</span>
-                {unreadNotifications > 0 ? (
-                  <span className="inline-flex h-4 items-center rounded-full bg-[#EFF6FF] px-1.5 text-[10.5px] font-medium tabular-nums text-[#1D4ED8]">
-                    {unreadNotifications} mới
-                  </span>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleSyncNowClick()}
-                disabled={syncNowBusy}
-                title="Đồng bộ Jira ngay"
-                aria-label="Đồng bộ Jira ngay"
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#52525B] transition-colors hover:bg-[#EAEAEA] hover:text-[#111111] disabled:opacity-40"
-              >
-                <RefreshCw size={13} strokeWidth={1.5} className={syncNowBusy ? 'animate-spin' : undefined} />
-              </button>
-              {isQuickDndVisible(dndState) ? (
-                <button
-                  type="button"
-                  aria-label={quickDndLabel(Boolean(dndState.dnd))}
-                  aria-pressed={Boolean(dndState.dnd)}
-                  aria-busy={dndState.pendingId !== null}
-                  title={
-                    dndState.dnd
-                      ? 'Đang tắt popup Windows (DND) · bấm để bật lại'
-                      : 'Tạm tắt popup góc màn hình Windows (Chuông vẫn nhận thay đổi)'
-                  }
-                  onClick={toggleDnd}
-                  className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors ${
-                    dndState.dnd
-                      ? 'bg-[#18181B] text-white hover:bg-[#27272A]'
-                      : 'bg-[#F5F5F5] text-[#52525B] hover:bg-[#EAEAEA] hover:text-[#111111]'
-                  }`}
-                >
-                  {dndState.dnd ? <BellOff size={11} strokeWidth={1.75} /> : <Bell size={11} strokeWidth={1.75} />}
-                  <span>{dndState.dnd ? 'Im lặng' : 'Popup'}</span>
-                </button>
-              ) : null}
-            </div>
-
-            {dndState.dnd || dndState.config?.desktopNotifications === false ? (
-              <div className="border-b border-[#F4F4F5] bg-[#F5F5F5] px-3 py-1.5 text-[11px] text-[#52525B]">
-                Thông báo Windows đang tắt · Mọi thay đổi Jira vẫn được nhận tại đây.
-              </div>
-            ) : null}
-
-            {dndState.error ? (
-              <div role="alert" className="border-b border-[#FEE2E2] bg-[#FEF2F2] px-3 py-1.5 text-[11px] text-[#B91C1C]">
-                Không lưu được Im lặng · {dndState.error}
-              </div>
-            ) : null}
-
-            {notifications.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-5 py-8 text-center">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F5F5F5] text-[#A1A1AA]">
-                  <Bell size={16} strokeWidth={1.5} />
-                </div>
-                <p className="mt-2.5 text-[12.5px] font-medium text-[#111111]">Chưa có thay đổi mới</p>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-[#71717A]">
-                  Cập nhật trạng thái, bình luận mới hoặc task vừa giao sẽ hiện tại đây — kể cả khi tắt thông báo Windows.
-                </p>
-              </div>
-            ) : (
-              <ul className="max-h-[340px] divide-y divide-[#F4F4F5] overflow-y-auto">
-                {notifications.map((item) => {
-                  const visual = notificationEventVisual(item.type)
-                  return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNotifOpen(false)
-                          onOpenNotification(item)
-                        }}
-                        className={`block w-full px-3 py-2.5 text-left transition-colors hover:bg-[#F5F5F5] ${
-                          item.read ? 'bg-white' : 'bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className="h-1.5 w-1.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: visual.dotColor }}
-                            aria-hidden="true"
-                          />
-                          <span className="font-mono text-[11.5px] font-semibold text-[#111111]">{item.issueKey}</span>
-                          <span className="truncate text-[11px] text-[#52525B]">{visual.label}</span>
-                          <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-[#9CA3AF]">
-                            {formatRelativeTimeVi(item.createdAt, relativeNow)}
-                          </span>
-                          {!item.read ? (
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1D8BF1]"
-                              aria-label="Chưa đọc"
-                            />
-                          ) : null}
-                        </div>
-                        <p className={`mt-0.5 text-[12px] leading-snug ${item.read ? 'text-[#52525B]' : 'font-medium text-[#111111]'}`}>
-                          {item.message}
-                        </p>
-                        {item.issueSummary ? (
-                          <p className="mt-0.5 truncate text-[11px] text-[#71717A]" title={item.issueSummary}>
-                            {item.issueSummary}
-                          </p>
-                        ) : null}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-
-            <div className="flex items-center justify-between gap-2 border-t border-[#F4F4F5] px-3 py-2">
-              <div className="flex items-center gap-1">
-                {notifications.length > 0 ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={unreadNotifications === 0}
-                      onClick={onMarkAllNotificationsRead}
-                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[#52525B] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] disabled:opacity-40"
-                    >
-                      <CheckCheck size={12} strokeWidth={1.5} />
-                      <span>Đọc hết</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onClearNotifications}
-                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[#71717A] transition-colors hover:bg-[#F5F5F5] hover:text-[#B91C1C]"
-                    >
-                      <Trash2 size={12} strokeWidth={1.5} />
-                      <span>Xóa</span>
-                    </button>
-                  </>
-                ) : (
-                  <span className="text-[11px] text-[#9CA3AF]">Lưu cục bộ tối đa 100 mục</span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setNotifOpen(false)
-                  onView('settings')
-                }}
-                className="inline-flex h-6 items-center rounded-md px-2 text-[11px] font-medium text-[#52525B] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111]"
-              >
-                Cài đặt
-              </button>
-            </div>
-          </div>
-        ) : null}
-
         {dndState.error && !notifOpen ? (
           collapsed ? (
             <span className="sr-only" role="alert">
@@ -826,87 +762,62 @@ export function Sidebar({
           )
         ) : null}
 
-        <div className={collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center gap-1'}>
-          {(() => {
-            const bellLabel = notificationBellTooltip({
-              unreadCount: unreadNotifications,
-              dnd: Boolean(dndState.dnd),
-              desktopNotifications: dndState.config?.desktopNotifications ?? true,
-            })
-            const badgeText = formatNotificationBadge(unreadNotifications)
-            return (
-              <button
-                ref={dndBtnRef}
-                type="button"
-                aria-label={bellLabel}
-                aria-expanded={notifOpen}
-                title={collapsed ? undefined : bellLabel}
-                onClick={() => {
-                  setConnectOpen(false)
-                  setNotifOpen((open) => !open)
-                }}
-                onMouseEnter={(event) => showTip(bellLabel, event.currentTarget)}
-                onMouseLeave={hideTip}
-                onFocus={(event) => showTip(bellLabel, event.currentTarget)}
-                onBlur={hideTip}
-                className={`relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
-                  collapsed ? 'order-first' : 'order-last'
-                } ${
-                  notifOpen || unreadNotifications > 0
-                    ? 'bg-[#EAEAEA] text-[#111111] hover:bg-[#E0E0E0]'
-                    : dndState.dnd
-                      ? 'text-[#A1A1AA] hover:bg-[#EAEAEA] hover:text-[#111111]'
-                      : 'text-[#71717A] hover:bg-[#EAEAEA] hover:text-[#111111]'
-                }`}
-              >
-                {dndState.dnd ? <BellOff size={15} strokeWidth={1.5} /> : <Bell size={15} strokeWidth={1.5} />}
-                {badgeText ? (
-                  <span className="pointer-events-none absolute -top-1 -right-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[#1D8BF1] px-1 text-[9.5px] font-semibold leading-none tabular-nums text-white ring-2 ring-[#F7F7F7]">
-                    {badgeText}
-                  </span>
-                ) : null}
-              </button>
-            )
-          })()}
-          <button
-            type="button"
-            aria-label={`${displayName} · Mở trạng thái kết nối`}
-            onClick={() => {
-              setNotifOpen(false)
-              setConnectOpen((open) => !open)
-            }}
-            onMouseEnter={(event) => showTip(`${displayName} · Jira · Confluence · Git`, event.currentTarget)}
-            onMouseLeave={hideTip}
-            className={`flex w-full min-w-0 items-center rounded-lg text-left transition-colors hover:bg-[#EAEAEA] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
-              collapsed ? 'justify-center p-1.5' : 'flex-1 gap-2 px-2 py-1.5'
-            }`}
-          >
-            <span className="relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#E5E5E5] text-[11px] font-medium text-[#3F3F46]">
-              {initials(health?.jira.displayName || health?.jira.name)}
-              {hasDesktopUpdate ? (
-                <span
-                  title="Có bản cập nhật mới"
-                  className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[#1D8BF1] ring-2 ring-[#F5F5F5]"
-                />
-              ) : null}
-            </span>
-            {collapsed ? null : (
-              <>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium leading-tight text-[#111111]">{displayName}</span>
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[#71717A]">
-                    <StatusDot ok={allServicesOk} />
-                    <span className="truncate">
-                      {allServicesOk === false ? `${readyServices}/3 · Jira · Conf · Git` : 'Jira · Confluence · Git'}
-                    </span>
+        <button
+          type="button"
+          aria-label={`${displayName} · Mở trạng thái kết nối`}
+          onClick={() => {
+            setNotifOpen(false)
+            setConnectOpen((open) => !open)
+          }}
+          onMouseEnter={(event) => showTip(`${displayName} · Jira · Confluence · Git`, event.currentTarget)}
+          onMouseLeave={hideTip}
+          className={`flex w-full min-w-0 items-center rounded-lg text-left transition-colors hover:bg-[#EAEAEA] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#D4D4D8] ${
+            collapsed ? 'justify-center p-1.5' : 'gap-2 px-2 py-1.5'
+          }`}
+        >
+          <span className="relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#E5E5E5] text-[11px] font-medium text-[#3F3F46]">
+            {initials(health?.jira.displayName || health?.jira.name)}
+            {hasDesktopUpdate ? (
+              <span
+                title="Có bản cập nhật mới"
+                className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[#1D8BF1] ring-2 ring-[#F5F5F5]"
+              />
+            ) : null}
+          </span>
+          {collapsed ? null : (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-medium leading-tight text-[#111111]">{displayName}</span>
+                <span className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[#71717A]">
+                  <StatusDot ok={allServicesOk} />
+                  <span className="truncate">
+                    {allServicesOk === false ? `${readyServices}/3 · Jira · Conf · Git` : 'Jira · Confluence · Git'}
                   </span>
                 </span>
-                <ChevronsUpDown size={14} strokeWidth={1.5} className="shrink-0 text-[#9CA3AF]" />
-              </>
-            )}
-          </button>
-        </div>
+              </span>
+              <ChevronsUpDown size={14} strokeWidth={1.5} className="shrink-0 text-[#9CA3AF]" />
+            </>
+          )}
+        </button>
       </div>
+
+      <NotificationInboxPanel
+        open={notifOpen}
+        anchorLeft={notifAnchorLeft}
+        panelRef={notifPanelRef}
+        notifications={notifications}
+        unreadCount={unreadNotifications}
+        dndState={dndState}
+        syncNowBusy={syncNowBusy}
+        relativeNow={relativeNow}
+        onClose={() => setNotifOpen(false)}
+        onSyncNow={() => void handleSyncNowClick()}
+        onToggleDnd={toggleDnd}
+        onOpenNotification={onOpenNotification}
+        onMarkAllRead={onMarkAllNotificationsRead}
+        onClearAll={onClearNotifications}
+        onOpenSettings={() => onView('settings')}
+      />
 
       {collapsed && tooltip
         ? createPortal(

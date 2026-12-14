@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Archive, Copy, ExternalLink, GitCompareArrows, Loader2, Pause, Play, RefreshCw } from 'lucide-react'
+import { Archive, Bell, Copy, ExternalLink, GitCompareArrows, Loader2, Pause, Play, RefreshCw, X } from 'lucide-react'
 import {
   ackNoteReminder,
   clearJiraNotifications,
@@ -58,7 +58,15 @@ import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { useJiraLiveSync } from './hooks/useJiraLiveSync'
 import { triggerReasonText } from './jira-sync-settings'
 import { SILENT_REFRESH_DEBOUNCE_MS, computeOpenIssueBanner, createRefreshCoalescer, mergeSilentInbox, type OpenIssueBanner } from './live-sync'
-import { applyMarkAllReadLocal, applyMarkReadLocal, countUnreadNotifications } from './notification-inbox'
+import {
+  applyMarkAllReadLocal,
+  applyMarkReadLocal,
+  buildLiveNotificationAlert,
+  countUnreadNotifications,
+  formatAppDocumentTitle,
+  notificationEventVisual,
+  type LiveNotificationAlert,
+} from './notification-inbox'
 import { isTypingTarget } from './notes'
 import { jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
@@ -126,6 +134,9 @@ export function App() {
   const [syncBannerReloading, setSyncBannerReloading] = useState(false)
   const [jiraNotifications, setJiraNotifications] = useState<JiraNotificationItem[]>([])
   const jiraUnreadCount = useMemo(() => countUnreadNotifications(jiraNotifications), [jiraNotifications])
+  const [openNotifSignal, setOpenNotifSignal] = useState(0)
+  const [liveAlert, setLiveAlert] = useState<LiveNotificationAlert | null>(null)
+  const liveAlertTimerRef = useRef<number | null>(null)
   const [auditReloadNonce, setAuditReloadNonce] = useState(0)
   // Chip "+N nhắc nhở": mở rộng để xem các banner đang bị gom (chỉ trong phiên hiện tại).
   const [bannersExpanded, setBannersExpanded] = useState(false)
@@ -150,9 +161,16 @@ export function App() {
   doneRangeRef.current = doneRange
 
   useEffect(() => {
+    document.title = formatAppDocumentTitle(jiraUnreadCount)
+  }, [jiraUnreadCount])
+
+  useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current)
+      }
+      if (liveAlertTimerRef.current !== null) {
+        window.clearTimeout(liveAlertTimerRef.current)
       }
     }
   }, [])
@@ -501,7 +519,17 @@ export function App() {
 
   const handleSyncEvents = useCallback(
     (payload: JiraSyncEventsPayload) => {
-      if (payload.events.length > 0) void refreshJiraNotifications()
+      if (payload.events.length > 0) {
+        void refreshJiraNotifications()
+        const alert = buildLiveNotificationAlert(payload)
+        if (alert) {
+          setLiveAlert(alert)
+          if (liveAlertTimerRef.current !== null) window.clearTimeout(liveAlertTimerRef.current)
+          liveAlertTimerRef.current = window.setTimeout(() => {
+            setLiveAlert((current) => (current?.id === alert.id ? null : current))
+          }, 7000)
+        }
+      }
       if (payload.issueKeys.length === 0) return
       // Chỉ hiện banner; tuyệt đối không tự gọi refreshOpenContext để giữ draft đang nhập.
       setSyncBanner((prev) => computeOpenIssueBanner(prev, payload, openIssueKeyRef.current))
@@ -951,6 +979,7 @@ export function App() {
             onOpenConflictCheck={() => setConflictOpen(true)}
             onOpenShutdown={() => setShutdownOpen(true)}
             connectSignal={connectSignal}
+            openNotifSignal={openNotifSignal}
             notifications={jiraNotifications}
             unreadNotifications={jiraUnreadCount}
             onOpenNotification={handleOpenNotification}
@@ -1330,6 +1359,61 @@ export function App() {
         onClose={() => setGitModal(null)}
         onCopy={(text, message) => void copyText(text, message)}
       />
+      {liveAlert ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-3.5 right-4 z-[60] flex w-[340px] max-w-[calc(100vw-32px)] items-start gap-2.5 rounded-[14px] border border-[#EBEBEB] bg-white p-3 text-[#111111] shadow-[0_12px_32px_rgba(17,17,17,0.08)]"
+        >
+          <span className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#FEF2F2] text-[#EF4444]">
+            <Bell size={14} strokeWidth={1.6} />
+            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#EF4444] px-1 text-[9.5px] font-semibold leading-none tabular-nums text-white ring-2 ring-white">
+              {liveAlert.count > 99 ? '99+' : liveAlert.count}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const target = liveAlert
+              setLiveAlert(null)
+              if (target.issueKey) {
+                const unreadMatch = jiraNotifications.find(
+                  (item) => !item.read && item.issueKey.toUpperCase() === target.issueKey?.toUpperCase(),
+                )
+                if (unreadMatch) {
+                  handleOpenNotification(unreadMatch)
+                } else {
+                  void openTask(target.issueKey)
+                }
+              } else {
+                setOpenNotifSignal((current) => current + 1)
+              }
+            }}
+            className="min-w-0 flex-1 text-left"
+          >
+            <div className="flex items-center gap-1.5">
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: notificationEventVisual(liveAlert.type).dotColor }}
+                aria-hidden="true"
+              />
+              <span className="truncate text-[12.5px] font-semibold text-[#111111]">{liveAlert.title}</span>
+            </div>
+            <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-[#52525B]">{liveAlert.subtitle}</p>
+            <span className="mt-1 inline-block text-[11px] font-medium text-[#1D8BF1]">
+              {liveAlert.issueKey ? 'Mở task ngay →' : 'Mở hộp thư thông báo →'}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="Đóng thông báo"
+            onClick={() => setLiveAlert(null)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111]"
+          >
+            <X size={13} strokeWidth={1.6} />
+          </button>
+        </div>
+      ) : null}
       {toast ? (
         <div
           role={toast.tone === 'err' ? 'alert' : 'status'}

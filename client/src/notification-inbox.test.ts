@@ -3,13 +3,16 @@ import { describe, it } from 'node:test'
 import {
   applyMarkAllReadLocal,
   applyMarkReadLocal,
+  buildLiveNotificationAlert,
   countUnreadNotifications,
+  filterNotifications,
+  formatAppDocumentTitle,
   formatNotificationBadge,
   formatRelativeTimeVi,
   notificationBellTooltip,
   notificationEventVisual,
 } from './notification-inbox'
-import type { JiraNotificationItem } from './types'
+import type { JiraNotificationItem, JiraSyncEventsPayload } from './types'
 
 function item(overrides: Partial<JiraNotificationItem> = {}): JiraNotificationItem {
   return {
@@ -75,5 +78,66 @@ describe('notification-inbox helpers', () => {
     assert.equal(notificationEventVisual('comment_added').label, 'Bình luận mới')
     assert.equal(notificationEventVisual('status_changed').label, 'Đổi trạng thái')
     assert.equal(notificationEventVisual('issue_updated').label, 'Cập nhật')
+  })
+
+  it('filters notifications by all vs unread and formats document title counter', () => {
+    const list = [item({ id: '1', read: false }), item({ id: '2', read: true }), item({ id: '3', read: false })]
+    assert.equal(filterNotifications(list, 'all').length, 3)
+    assert.deepEqual(
+      filterNotifications(list, 'unread').map((entry) => entry.id),
+      ['1', '3'],
+    )
+    assert.equal(formatAppDocumentTitle(0), 'Dev Orchestrator')
+    assert.equal(formatAppDocumentTitle(1), '(1) Dev Orchestrator')
+    assert.equal(formatAppDocumentTitle(105), '(99+) Dev Orchestrator')
+  })
+
+  it('builds single-event and batched live notification alerts cleanly', () => {
+    const empty: JiraSyncEventsPayload = {
+      cycleId: 1,
+      at: '2026-12-14T00:00:00.000Z',
+      events: [],
+      issueKeys: [],
+      coalesced: false,
+      summary: null,
+    }
+    assert.equal(buildLiveNotificationAlert(empty), null)
+
+    const single = buildLiveNotificationAlert({
+      ...empty,
+      cycleId: 2,
+      events: [
+        {
+          type: 'comment_added',
+          issueKey: 'ACME-42',
+          issueSummary: 'Fix auth',
+          message: 'QA vừa bình luận',
+          notify: true,
+        },
+      ],
+      issueKeys: ['ACME-42'],
+    })
+    assert.ok(single)
+    assert.equal(single.issueKey, 'ACME-42')
+    assert.equal(single.count, 1)
+    assert.equal(single.title, 'ACME-42 · Bình luận mới')
+    assert.equal(single.subtitle, 'QA vừa bình luận')
+
+    const batch = buildLiveNotificationAlert({
+      ...empty,
+      cycleId: 3,
+      events: [
+        { type: 'assigned_to_me', issueKey: 'ACME-1', issueSummary: 'A', message: 'Được giao', notify: true },
+        { type: 'status_changed', issueKey: 'ACME-2', issueSummary: 'B', message: 'Đổi trạng thái', notify: true },
+      ],
+      issueKeys: ['ACME-1', 'ACME-2'],
+      coalesced: false,
+      summary: 'ACME-1 và ACME-2 có cập nhật',
+    })
+    assert.ok(batch)
+    assert.equal(batch.issueKey, null)
+    assert.equal(batch.count, 2)
+    assert.equal(batch.title, '2 thay đổi mới trên Jira')
+    assert.equal(batch.subtitle, 'ACME-1 và ACME-2 có cập nhật')
   })
 })
