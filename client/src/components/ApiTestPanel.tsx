@@ -40,6 +40,7 @@ import {
   syncTaskPostmanCloud,
 } from '../api/client'
 import type { ApiEnvironment, ApiTestCase, AuthMode, HttpMethod, JwtMeta, KeyValueEntry, TaskApiSuite } from '../types'
+import { useNotesContext } from '../contexts/NotesContext'
 import { SelectDropdown } from './SelectDropdown'
 import {
   buildCurlCommand,
@@ -51,6 +52,7 @@ import {
 } from '../../../server/src/utils/api-test'
 import { ConfirmModal } from './ConfirmModal'
 import { SlidingTabs } from './SlidingTabs'
+import { DevNotesIcon } from './DevNotesIcon'
 import { StatusBadge } from './StatusBadge'
 import { toSafeHttpUrl } from '../utils/safe-url'
 
@@ -157,6 +159,8 @@ function effectiveAuthMode(env: ApiEnvironment | null): AuthMode {
 }
 
 export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = null, onNotify, onCopy }: Props) {
+  const { saveDebugRecipe } = useNotesContext()
+  const [savingRecipe, setSavingRecipe] = useState(false)
   const [environments, setEnvironments] = useState<ApiEnvironment[]>([])
   const [postmanSyncConfigured, setPostmanSyncConfigured] = useState(false)
   const [activeEnvId, setActiveEnvId] = useState('local')
@@ -1409,6 +1413,40 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       placeholder="Tên endpoint"
                     />
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={savingRecipe}
+                        onClick={() => {
+                          setSavingRecipe(true)
+                          void saveDebugRecipe({
+                            taskKey,
+                            title: `${activeCase.method} ${activeCase.name || activeCase.url}`,
+                            method: activeCase.method,
+                            url: activeCase.url,
+                            environmentName: activeEnv?.name ?? null,
+                            status: activeCase.lastRun?.status ?? null,
+                            durationMs: activeCase.lastRun?.durationMs ?? null,
+                            headers: activeCase.headers,
+                            queryParams: activeCase.queryParams,
+                            body: activeCase.body,
+                            responseBody: activeCase.lastRun?.responseBody,
+                            curl: buildCurlCommand(activeCase, activeEnv, { maskToken: true }),
+                          })
+                            .then((note) =>
+                              onNotify(
+                                `Đã lưu Debug Recipe vào Dev Notes (${note.mdRelativePath ? 'data/notes/' : taskKey}, đã che token)`,
+                                'ok',
+                              ),
+                            )
+                            .catch((err) => onNotify(errorText(err), 'err'))
+                            .finally(() => setSavingRecipe(false))
+                        }}
+                        className="btn btn-xs btn-soft"
+                        title="Lưu request/response thành Debug Recipe vào Dev Notes (tự động che Authorization/Cookie/API Key)"
+                      >
+                        <DevNotesIcon size={12} strokeWidth={1.5} />
+                        <span>{savingRecipe ? 'Đang lưu...' : 'Lưu vào Notes'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => onCopy(buildCurlCommand(activeCase, activeEnv, { maskToken: true }), 'Đã copy lệnh cURL')}

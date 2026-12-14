@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
-import { ChevronDown, ChevronRight, NotebookPen, Trash2 } from 'lucide-react'
-import { createNote, deleteNote, errorText, listNotes, patchNote } from '../api/client'
+import { useEffect, useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight, GitBranch, ShieldAlert, Trash2 } from 'lucide-react'
+import { DevNotesIcon } from './DevNotesIcon'
+import { errorText } from '../api/client'
+import { useNotesContext } from '../contexts/NotesContext'
 import { NOTE_CATEGORY_LABEL } from '../notes'
 import { noteCategoryMeta } from '../semantic'
 import type { DevNote } from '../types'
@@ -8,42 +10,33 @@ import { StatusBadge } from './StatusBadge'
 
 type Props = {
   issueKey: string
-  notesTick: number
-  onNotesChanged: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
+  onOpenInNotebook?: (noteId: string) => void
 }
 
-export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: Props) {
-  const [notes, setNotes] = useState<DevNote[]>([])
+export function TaskNotesBox({ issueKey, onNotify, onOpenInNotebook }: Props) {
+  const { activeNotes, addNote, editNote, removeNote } = useNotesContext()
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [expanded, setExpanded] = useState(false)
 
+  const notes = useMemo(() => {
+    const clean = issueKey.trim().toUpperCase()
+    return activeNotes.filter((item) => item.linkedIssueKey === clean)
+  }, [activeNotes, issueKey])
+
   useEffect(() => {
-    let cancelled = false
-    void listNotes({ linkedIssueKey: issueKey, includeClosed: true })
-      .then((data) => {
-        if (cancelled) return
-        setNotes(data.notes)
-        setExpanded(data.notes.some((item) => item.status !== 'done'))
-      })
-      .catch(() => {
-        if (!cancelled) setNotes([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [issueKey, notesTick])
+    setExpanded(notes.some((item) => item.status !== 'done'))
+  }, [issueKey, notes.length])
 
   async function add() {
     const text = draft.trim()
     if (!text || saving) return
     setSaving(true)
     try {
-      await createNote({ rawInput: text, linkedIssueKey: issueKey })
+      await addNote({ rawInput: text, linkedIssueKey: issueKey, scope: 'task' })
       setDraft('')
       setExpanded(true)
-      onNotesChanged()
     } catch (error) {
       onNotify(errorText(error), 'err')
     } finally {
@@ -53,8 +46,7 @@ export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: 
 
   async function complete(note: DevNote) {
     try {
-      await patchNote(note.id, { status: note.status === 'done' ? 'todo' : 'done' })
-      onNotesChanged()
+      await editNote(note.id, { status: note.status === 'done' ? 'todo' : 'done' })
     } catch (error) {
       onNotify(errorText(error), 'err')
     }
@@ -62,8 +54,7 @@ export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: 
 
   async function remove(note: DevNote) {
     try {
-      await deleteNote(note.id)
-      onNotesChanged()
+      await removeNote(note.id)
     } catch (error) {
       onNotify(errorText(error), 'err')
     }
@@ -72,22 +63,22 @@ export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: 
   const openCount = notes.filter((n) => n.status !== 'done').length
 
   return (
-    <section className="mx-4 mt-2.5 shrink-0 rounded-[14px] bg-[#f5f5f5] px-3 py-2">
+    <section className="mx-4 mt-2.5 shrink-0 rounded-[14px] bg-[#f5f5f5] px-3 py-2 dark:bg-zinc-900">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px] font-medium text-[#111]"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px] font-medium text-[#111] dark:text-zinc-100"
         >
           {expanded ? (
             <ChevronDown size={15} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
           ) : (
             <ChevronRight size={15} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
           )}
-          <NotebookPen size={15} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
+          <DevNotesIcon size={15} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
           <span className="truncate">Ghi chú cho {issueKey}</span>
           {notes.length > 0 ? (
-            <span className="rounded-full bg-[#EAEAEA] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#52525B]">
+            <span className="rounded-full bg-[#EAEAEA] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
               {openCount > 0 ? `${openCount} chưa xong` : `${notes.length} đã xong`}
             </span>
           ) : (
@@ -117,7 +108,7 @@ export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: 
             <input
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder={`Ghi nhanh cho ${issueKey} (nhấn Enter để lưu)`}
+              placeholder={`Ghi nhanh cho ${issueKey} (#tag · !gap · Enter để lưu)`}
               className="field"
               autoComplete="off"
             />
@@ -125,7 +116,7 @@ export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: 
               {saving ? 'Đang lưu...' : 'Thêm'}
             </button>
           </form>
-          <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto">
+          <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
             {notes.length === 0 ? (
               <li className="text-[12px] text-[#71717a]">Chưa có ghi chú cho task này.</li>
             ) : null}
@@ -139,12 +130,27 @@ export function TaskNotesBox({ issueKey, notesTick, onNotesChanged, onNotify }: 
                     title="Đánh dấu xong"
                     onChange={() => void complete(note)}
                   />
-                  <span
-                    className={`min-w-0 flex-1 truncate text-[12px] ${note.status === 'done' ? 'text-[#71717a] line-through' : ''}`}
+                  <button
+                    type="button"
+                    onClick={() => onOpenInNotebook?.(note.id)}
+                    className={`min-w-0 flex-1 truncate text-left text-[12px] hover:underline ${
+                      note.status === 'done' ? 'text-[#71717a] line-through' : ''
+                    }`}
                     title={note.title}
                   >
                     {note.title}
-                  </span>
+                  </button>
+                  {note.kind === 'breadcrumb' ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
+                      <GitBranch size={10} />
+                      WIP
+                    </span>
+                  ) : null}
+                  {note.secretWarnings && note.secretWarnings.length > 0 ? (
+                    <span title="Có token nhạy cảm">
+                      <ShieldAlert size={13} className="text-[#D97706]" />
+                    </span>
+                  ) : null}
                   <StatusBadge tier={catMeta.tier} tone={catMeta.tone}>
                     {NOTE_CATEGORY_LABEL[note.category]}
                   </StatusBadge>

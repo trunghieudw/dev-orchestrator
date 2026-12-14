@@ -1,4 +1,5 @@
-import { AlertTriangle, ArrowUpRight, ChartNoAxesColumn, CreditCard, Loader2, Logs, NotebookPen, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, ChartNoAxesColumn, CreditCard, Loader2, Logs, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react'
+import { DevNotesIcon } from './DevNotesIcon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   deleteWorklog,
@@ -765,7 +766,7 @@ export function DailyLogworkPage({
           {plan ? (
             <section className="panel p-4">
               <h2 className="section-title flex items-center gap-2">
-                <NotebookPen size={18} strokeWidth={1.5} className="text-[#52525B]" />
+                <DevNotesIcon size={18} strokeWidth={1.5} className="text-[#52525B]" />
                 Ghi chú chưa đưa vào 9h
               </h2>
               <p className="meta mt-1">Đưa vào bản nháp, rồi bấm Log phần thiếu. Ghi chú chỉ được đánh dấu đã log khi Jira nhận worklog.</p>

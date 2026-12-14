@@ -1,3 +1,4 @@
+import { DevNotesIcon } from './DevNotesIcon'
 import {
   Box,
   ChevronDown,
@@ -18,7 +19,8 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
+import { appendNoteToTaskPack, createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
+import { useNotesContext } from '../contexts/NotesContext'
 import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
@@ -259,6 +261,12 @@ export function TaskPackBuilder({
   const [repos, setRepos] = useState<RepoForm[]>(initial.draft.repos)
   // Dòng repo đang mở rộng (mặc định thu gọn còn 1 dòng).
   const [expandedRepos, setExpandedRepos] = useState<Record<string, boolean>>({})
+  const { activeNotes } = useNotesContext()
+  const taskNotes = useMemo(
+    () => activeNotes.filter((n) => n.linkedIssueKey === context.issue.key && n.status !== 'done'),
+    [activeNotes, context.issue.key],
+  )
+  const [attachingNoteId, setAttachingNoteId] = useState<string | null>(null)
   const [tab, setTab] = useState<'spec' | 'kickoff'>('spec')
   const [specDraft, setSpecDraft] = useState(initial.draft.specDraft ?? '')
   // Bản sao dạng state của specTouched để bản nháp biết khi nào spec là do user tự sửa.
@@ -1294,6 +1302,56 @@ export function TaskPackBuilder({
         </section>
 
         {/* Section 4: Spec & Kickoff Preview */}
+        {/* Section 4: Spec & Kickoff Preview */}
+        {taskNotes.length > 0 ? (
+          <section className="rounded-[14px] bg-[#F5F5F5] px-3.5 py-2.5 dark:bg-zinc-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#111111] dark:text-zinc-100">
+                <DevNotesIcon size={13} strokeWidth={1.5} className="text-[#52525B]" />
+                <span>Gắn ghi chú từ Dev Notes vào {tab === 'kickoff' ? 'kickoff-prompt.md' : 'spec.md'}</span>
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {taskNotes.slice(0, 5).map((note) => (
+                  <button
+                    key={note.id}
+                    type="button"
+                    disabled={attachingNoteId === note.id}
+                    onClick={() => {
+                      setAttachingNoteId(note.id)
+                      void appendNoteToTaskPack({
+                        folderKey: context.folderKey,
+                        targetFile: tab === 'kickoff' ? 'kickoff-prompt.md' : 'spec.md',
+                        title: note.title,
+                        body: note.body,
+                      })
+                        .then((res) => {
+                          onNotify(
+                            `Đã gắn vào ${res.folderKey}/${res.targetFile}${res.secretsRedacted ? ' (đã che secret)' : ''}`,
+                            'ok',
+                          )
+                          if (tab === 'spec' && specDraft) {
+                            setSpecDraft((prev) => `${prev.trimEnd()}\n\n${res.appendedMarkdown}\n`)
+                          }
+                        })
+                        .catch(() => {
+                          const extra = note.body.trim() ? `- **${note.title}**\n${note.body.trim()}` : `- ${note.title}`
+                          setNotes((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${extra}` : extra))
+                          onNotify('Chưa xuất file Task Pack — đã nối ghi chú vào mục "Ghi chú bổ sung" trước khi xuất.', 'ok')
+                        })
+                        .finally(() => setAttachingNoteId(null))
+                    }}
+                    className="btn btn-xs bg-white dark:bg-zinc-950"
+                    title={note.title}
+                  >
+                    <Plus size={11} />
+                    <span className="max-w-[180px] truncate">{note.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         <section className="panel overflow-hidden">
           <div className="flex min-h-[38px] items-center gap-2 border-b border-[var(--tab-underline-border)] px-3.5">
             <SlidingTabs

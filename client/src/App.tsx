@@ -18,7 +18,6 @@ import {
   getSprintReport,
   getTaskContext,
   getTimers,
-  listNotes,
   listWipSnapshots,
   markAllJiraNotificationsRead,
   markJiraNotificationRead,
@@ -43,7 +42,6 @@ import { LeaderBoardPage } from './components/LeaderBoardPage'
 import { LiveSyncBanner } from './components/LiveSyncBanner'
 import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
-import { QuickNoteDrawer } from './components/QuickNoteDrawer'
 import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
@@ -58,6 +56,7 @@ import { UpdateChangelogModal } from './components/UpdateChangelogModal'
 import { WelcomeOnboardingView } from './components/WelcomeOnboardingView'
 import { WorklogPanel } from './components/WorklogPanel'
 import { BANNER_PRIORITY, bannerChipLabel, selectBanners } from './banner-budget'
+import { NotesProvider, useNotesContext } from './contexts/NotesContext'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { useJiraLiveSync } from './hooks/useJiraLiveSync'
 import { triggerReasonText } from './jira-sync-settings'
@@ -84,7 +83,15 @@ type GitModal = {
   results: BranchResult[]
 }
 
-export function App() {
+function AppContent() {
+  const {
+    noteCounts,
+    notesTick,
+    bumpNotes,
+    refreshNotes,
+    setSelectedNoteId,
+    triggerOpenAssistant,
+  } = useNotesContext()
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthLoading, setHealthLoading] = useState(false)
   const [healthError, setHealthError] = useState<string | null>(null)
@@ -114,9 +121,13 @@ export function App() {
   const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | 'unsupported'>('default')
   const [exportToken, setExportToken] = useState(0)
   const [packBusy, setPackBusy] = useState(false)
-  const [notesOpen, setNotesOpen] = useState(false)
-  const [notesTick, setNotesTick] = useState(0)
   const [reportCopyTick, setReportCopyTick] = useState(0)
+  const [injectedWorklogNote, setInjectedWorklogNote] = useState<{
+    issueKey: string
+    text: string
+    target: 'worklog' | 'qa'
+    nonce: number
+  } | null>(null)
   const [shutdownTick, setShutdownTick] = useState(0)
   const [shutdownOpen, setShutdownOpen] = useState(false)
   const [contextSwitchOpen, setContextSwitchOpen] = useState(false)
@@ -133,7 +144,6 @@ export function App() {
   const [aboutOpen, setAboutOpen] = useState(false)
   const [welcomeOpen, setWelcomeOpen] = useState(false)
   const [welcomeInitialPhase, setWelcomeInitialPhase] = useState<'intro' | 'wizard'>('intro')
-  const [noteCounts, setNoteCounts] = useState({ open: 0, urgent: 0, running: false })
   const [syncBanner, setSyncBanner] = useState<OpenIssueBanner | null>(null)
   const [syncBannerReloading, setSyncBannerReloading] = useState(false)
   const [jiraNotifications, setJiraNotifications] = useState<JiraNotificationItem[]>([])
@@ -149,9 +159,21 @@ export function App() {
   // openTask được khai báo phía dưới; ref giúp deep-link từ Windows Notification luôn gọi bản mới nhất.
   const openTaskRef = useRef<(key: string) => void>(() => undefined)
   const desktop = useDesktopBridge({
-    onQuickNote: () => setNotesOpen(true),
+    onQuickNote: triggerOpenAssistant,
     onOpenIssue: (issueKey) => openTaskRef.current(issueKey),
+    onNotesChanged: () => {
+      void refreshNotes()
+    },
   })
+  const desktopRef = useRef(desktop)
+  desktopRef.current = desktop
+  const prevNotesTickRef = useRef(notesTick)
+  useEffect(() => {
+    if (notesTick !== prevNotesTickRef.current) {
+      prevNotesTickRef.current = notesTick
+      void desktopRef.current.notifyNotesChanged()
+    }
+  }, [notesTick])
   const consumedExports = useRef(new Set<number>())
   const exportLock = useRef(false)
   const toastTimerRef = useRef<number | null>(null)
@@ -199,8 +221,6 @@ export function App() {
     setPane('pack')
     setExportToken((current) => current + 1)
   }, [])
-
-  const bumpNotes = useCallback(() => setNotesTick((current) => current + 1), [])
 
   const notify = useCallback((message: string, tone: 'ok' | 'err') => {
     setToast({ message, tone })
@@ -622,20 +642,6 @@ export function App() {
     }
   }, [notify, pane, refreshOpenContext, selectedKey, syncBanner, syncBannerReloading])
 
-  const refreshNoteStats = useCallback(async () => {
-    try {
-      const data = await listNotes()
-      const open = data.notes.filter((note) => note.status === 'todo' || note.status === 'in_progress')
-      setNoteCounts({
-        open: open.length,
-        urgent: open.filter((note) => note.category === 'urgent').length,
-        running: open.some((note) => note.running),
-      })
-    } catch {
-      // Giữ số ghi chú gần nhất.
-    }
-  }, [])
-
   const refreshWipSnapshots = useCallback(async () => {
     try {
       const data = await listWipSnapshots()
@@ -712,10 +718,6 @@ export function App() {
   }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts, refreshJiraNotifications, refreshLeaderMeta])
 
   useEffect(() => {
-    void refreshNoteStats()
-  }, [refreshNoteStats, notesTick])
-
-  useEffect(() => {
     if (typeof Notification === 'undefined') {
       setNotifyPermission('unsupported')
       return
@@ -748,7 +750,7 @@ export function App() {
         if (isTypingTarget(event.target)) return
         if (event.code === 'KeyN') {
           event.preventDefault()
-          setNotesOpen((open) => !open)
+          triggerOpenAssistant()
           return
         }
         if (view === 'workspace' && selectedKey) {
@@ -770,7 +772,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [doneItems, inboxMode, selectedKey, setupChecking, view, welcomeOpen])
+  }, [doneItems, inboxMode, selectedKey, setupChecking, triggerOpenAssistant, view, welcomeOpen])
 
   useEffect(() => {
     const due = scheduler?.dueNotes ?? []
@@ -969,7 +971,7 @@ export function App() {
           Nhắc: {dueNotes.slice(0, 3).map((note) => note.title).join(' · ')}
           {dueNotes.length > 3 ? ` · +${dueNotes.length - 3}` : ''}
         </span>
-        <button type="button" className="btn btn-xs btn-soft" onClick={() => setNotesOpen(true)}>Mở ghi chú</button>
+        <button type="button" className="btn btn-xs btn-soft" onClick={triggerOpenAssistant}>Mở ghi chú</button>
         <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(15)}>+15p</button>
         <button type="button" className="btn btn-xs btn-soft" onClick={() => void snoozeDue(60)}>+1h</button>
         <button type="button" className="btn btn-xs" onClick={() => void ackDue()}>Đã xem</button>
@@ -1042,7 +1044,7 @@ export function App() {
             onSyncJiraNow={handleSyncJiraNow}
           />
         }
-        pinned={<PinnedNotesStrip notesTick={notesTick} onNotesChanged={bumpNotes} onNotify={notify} onOpen={() => setNotesOpen(true)} />}
+        pinned={<PinnedNotesStrip onNotify={notify} onOpen={triggerOpenAssistant} />}
         banner={banners}
       >
         {view === 'overview' ? (
@@ -1068,7 +1070,7 @@ export function App() {
               setDailySeed(date)
               setView('daily')
             }}
-            onOpenNotes={() => setNotesOpen(true)}
+            onOpenNotes={triggerOpenAssistant}
             onOpenAutoConfig={() => setAutoConfigOpen(true)}
             onOpenRepos={() => setConnectSignal((current) => current + 1)}
             onOpenContextSwitch={(tab) => {
@@ -1078,7 +1080,20 @@ export function App() {
             onOpenShutdown={() => setShutdownOpen(true)}
           />
         ) : view === 'notes' ? (
-          <DevNotesPage notesTick={notesTick} onNotesChanged={bumpNotes} onOpenDaily={() => { setDailySeed(null); setView('daily') }} onNotify={notify} />
+          <DevNotesPage
+            activeIssueKey={activeIssueKey}
+            onOpenDaily={() => {
+              setDailySeed(null)
+              setView('daily')
+            }}
+            onOpenTask={(key) => void openTask(key)}
+            onInjectToWorklog={(payload) => {
+              setInjectedWorklogNote({ ...payload, nonce: Date.now() })
+              void openTask(payload.issueKey)
+              setPane('log')
+            }}
+            onNotify={notify}
+          />
         ) : view === 'daily-report' ? (
           <DailyReportPage
             reloadKey={reloadKey}
@@ -1146,6 +1161,7 @@ export function App() {
         ) : view === 'settings' ? (
           <AutoConfigSettingsPage
             reloadKey={reloadKey}
+            desktop={desktop}
             onOpenEditor={() => setAutoConfigOpen(true)}
             onSaved={onConfigSaved}
             onNotify={notify}
@@ -1374,7 +1390,14 @@ export function App() {
                       ]}
                     />
                   </header>
-                  <TaskNotesBox issueKey={context.issue.key} notesTick={notesTick} onNotesChanged={bumpNotes} onNotify={notify} />
+                  <TaskNotesBox
+                    issueKey={context.issue.key}
+                    onNotify={notify}
+                    onOpenInNotebook={(noteId) => {
+                      setSelectedNoteId(noteId)
+                      setView('notes')
+                    }}
+                  />
                   {pane === 'pack' ? (
                     <TaskPackBuilder
                       key={context.issue.key}
@@ -1418,6 +1441,7 @@ export function App() {
                       }}
                       onConflictChecked={(res) => setLastConflicts(res)}
                       onOpenConflictModal={() => setConflictOpen(true)}
+                      injectedNote={injectedWorklogNote}
                       submitPrimary={primaryAction(context.issue.status, context.issue.statusCategory) !== 'pack'}
                     />
                   )}
@@ -1513,16 +1537,16 @@ export function App() {
           {toast.message}
         </div>
       ) : null}
-      <QuickNoteDrawer open={notesOpen} notesTick={notesTick} onClose={() => setNotesOpen(false)} onNotesChanged={bumpNotes} onNotify={notify} />
       <FloatingNoteAssistant
-        notesTick={notesTick}
         dueNotes={dueNotes}
         activeIssueKey={activeIssueKey}
         contextKeys={contextKeys}
-        onNotesChanged={bumpNotes}
         onRemindersAcked={() => void refreshScheduler()}
         onWorklogQueued={() => setReloadKey((current) => current + 1)}
-        onOpenFullNotes={() => setView('notes')}
+        onOpenFullNotes={(noteId) => {
+          if (noteId) setSelectedNoteId(noteId)
+          setView('notes')
+        }}
         onOpenTask={(key) => void openTask(key)}
         onNotify={notify}
       />
@@ -1536,6 +1560,10 @@ export function App() {
           setView(next)
         }}
         onOpenTask={(key) => void openTask(key)}
+        onOpenNote={(noteId) => {
+          setSelectedNoteId(noteId)
+          setView('notes')
+        }}
         onOpenContextSwitch={() => {
           setContextSwitchTab(wipSnapshots.length > 0 ? 'restore' : 'save')
           setContextSwitchOpen(true)
@@ -1610,5 +1638,13 @@ export function App() {
         onNotify={notify}
       />
     </>
+  )
+}
+
+export function App() {
+  return (
+    <NotesProvider>
+      <AppContent />
+    </NotesProvider>
   )
 }

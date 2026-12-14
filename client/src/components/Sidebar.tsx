@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { DevNotesIcon } from './DevNotesIcon'
 import {
   Archive,
   Bell,
@@ -13,7 +14,6 @@ import {
   GitFork,
   House,
   Moon,
-  NotebookPen,
   PanelLeft,
   Plug,
   RefreshCw,
@@ -22,7 +22,6 @@ import {
   Sparkles,
   User,
   Users,
-  type LucideIcon,
 } from 'lucide-react'
 import { errorText, getJiraSyncConfig, putJiraSyncConfig } from '../api/client'
 import { dispatchJiraSyncConfigSaved } from '../jira-sync-settings'
@@ -337,7 +336,12 @@ export function Sidebar({
     setTooltip(null)
   }
 
-  function renderNavItem(id: AppView, label: string, Icon: LucideIcon, right?: ReactNode) {
+  function renderNavItem(
+    id: AppView,
+    label: string,
+    Icon: ComponentType<{ size?: string | number; strokeWidth?: string | number; className?: string }>,
+    right?: ReactNode,
+  ) {
     const active = view === id
     return (
       <button
@@ -517,7 +521,7 @@ export function Sidebar({
           {renderNavItem(
             'notes',
             'Dev Notes',
-            NotebookPen,
+            DevNotesIcon,
             noteCounts.open > 0 || noteDotColor ? (
               <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums text-[#71717A]">
                 {noteDotColor ? <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: noteDotColor }} /> : null}

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, NotebookPen, Search, Settings, Users } from 'lucide-react'
-import { listNotes } from '../api/client'
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, Search, Settings, Users } from 'lucide-react'
+import { DevNotesIcon } from './DevNotesIcon'
+import { useNotesContext } from '../contexts/NotesContext'
 import type { AppView } from './Sidebar'
-import type { DevNote, TaskSummary } from '../types'
+import type { TaskSummary } from '../types'
 
 type Props = {
   open: boolean
@@ -11,22 +12,25 @@ type Props = {
   onClose: () => void
   onNavigate: (view: AppView) => void
   onOpenTask: (key: string) => void
+  onOpenNote?: (noteId: string) => void
   onOpenContextSwitch?: () => void
   onOpenConflictCheck?: () => void
   onOpenShutdown?: () => void
 }
 
+type IconComp = ComponentType<{ size?: string | number; strokeWidth?: string | number; className?: string }>
+
 type PaletteItem =
   | { id: string; kind: 'direct'; issueKey: string; run: () => void }
-  | { id: string; kind: 'page'; label: string; icon: typeof House; run: () => void }
-  | { id: string; kind: 'action'; label: string; icon: typeof House; run: () => void }
+  | { id: string; kind: 'page'; label: string; icon: IconComp; run: () => void }
+  | { id: string; kind: 'action'; label: string; icon: IconComp; run: () => void }
   | { id: string; kind: 'task'; issueKey: string; summary: string; run: () => void }
   | { id: string; kind: 'note'; title: string; run: () => void }
 
-const PAGES: Array<{ id: AppView; label: string; icon: typeof House }> = [
+const PAGES: Array<{ id: AppView; label: string; icon: IconComp }> = [
   { id: 'overview', label: 'Tổng quan', icon: House },
   { id: 'workspace', label: 'Task Workspace', icon: Box },
-  { id: 'notes', label: 'Dev Notes', icon: NotebookPen },
+  { id: 'notes', label: 'Dev Notes', icon: DevNotesIcon },
   { id: 'daily-report', label: 'Daily Report', icon: ClipboardList },
   { id: 'daily', label: 'Daily Logwork (9h)', icon: Clock },
   { id: 'report', label: 'Kiểm tra & Sprint', icon: ChartNoAxesColumn },
@@ -36,9 +40,9 @@ const PAGES: Array<{ id: AppView; label: string; icon: typeof House }> = [
 
 const KEY_RE = /^[A-Za-z][A-Za-z0-9]+-\d+$/
 
-export function CommandPalette({ open, issues, leaderEnabled = false, onClose, onNavigate, onOpenTask, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
+export function CommandPalette({ open, issues, leaderEnabled = false, onClose, onNavigate, onOpenTask, onOpenNote, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
+  const { activeNotes: notes } = useNotesContext()
   const [query, setQuery] = useState('')
-  const [notes, setNotes] = useState<DevNote[]>([])
   const [activeIndex, setActiveIndex] = useState(0)
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
 
@@ -46,9 +50,6 @@ export function CommandPalette({ open, issues, leaderEnabled = false, onClose, o
     if (!open) return
     setQuery('')
     setActiveIndex(0)
-    void listNotes()
-      .then((data) => setNotes(data.notes))
-      .catch(() => setNotes([]))
   }, [open])
 
   const needle = query.trim().toLowerCase()
@@ -60,7 +61,15 @@ export function CommandPalette({ open, issues, leaderEnabled = false, onClose, o
     return list.slice(0, 8)
   }, [issues, needle])
   const noteHits = useMemo(() => {
-    const list = needle ? notes.filter((note) => note.title.toLowerCase().includes(needle) || (note.linkedIssueKey ?? '').toLowerCase().includes(needle)) : notes.slice(0, 5)
+    const list = needle
+      ? notes.filter(
+          (note) =>
+            note.title.toLowerCase().includes(needle) ||
+            note.body.toLowerCase().includes(needle) ||
+            (note.linkedIssueKey ?? '').toLowerCase().includes(needle) ||
+            (note.tags ?? []).some((t) => t.toLowerCase().includes(needle)),
+        )
+      : notes.slice(0, 5)
     return list.slice(0, 6)
   }, [notes, needle])
 
@@ -120,11 +129,14 @@ export function CommandPalette({ open, issues, leaderEnabled = false, onClose, o
         id: `note-${note.id}`,
         kind: 'note',
         title: note.title,
-        run: () => onNavigate('notes'),
+        run: () => {
+          if (onOpenNote) onOpenNote(note.id)
+          else onNavigate('notes')
+        },
       })
     }
     return list
-  }, [key, needle, noteHits, onNavigate, onOpenConflictCheck, onOpenContextSwitch, onOpenShutdown, onOpenTask, taskHits])
+  }, [key, needle, noteHits, onNavigate, onOpenConflictCheck, onOpenContextSwitch, onOpenNote, onOpenShutdown, onOpenTask, taskHits])
 
   useEffect(() => {
     setActiveIndex(0)
@@ -230,7 +242,7 @@ export function CommandPalette({ open, issues, leaderEnabled = false, onClose, o
                   </>
                 ) : (
                   <>
-                    <NotebookPen size={16} strokeWidth={1.5} className="text-[#52525B]" />
+                    <DevNotesIcon size={16} strokeWidth={1.5} className="text-[#52525B]" />
                     <span className="min-w-0 truncate">{item.title}</span>
                   </>
                 )}

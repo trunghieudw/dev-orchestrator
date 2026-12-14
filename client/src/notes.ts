@@ -1,4 +1,4 @@
-import type { DevNote, NoteCategory } from './types'
+import type { DevNote, NoteCategory, NoteKind, NoteScope } from './types'
 
 export const NOTE_CATEGORY_LABEL: Record<NoteCategory, string> = {
   urgent: 'Gấp',
@@ -7,7 +7,127 @@ export const NOTE_CATEGORY_LABEL: Record<NoteCategory, string> = {
   tech: 'Ghi chú kỹ thuật',
 }
 
+export const NOTE_SCOPE_LABEL: Record<NoteScope, string> = {
+  daybook: 'Hôm nay',
+  task: 'Theo Task',
+  playbook: 'Sổ tay',
+}
+
+export const NOTE_KIND_LABEL: Record<NoteKind, string> = {
+  note: 'Ghi chú',
+  breadcrumb: 'Breadcrumb',
+  debug_recipe: 'Debug Recipe',
+  leader_private: 'Điều phối',
+}
+
+export type NoteTemplatePreset = {
+  id: 'debug' | 'meeting' | 'handoff'
+  command: string
+  label: string
+  description: string
+  category: NoteCategory
+  scope: NoteScope
+  kind: NoteKind
+  defaultTitle: string
+  body: string
+  tags: string[]
+}
+
+export const NOTE_TEMPLATES: readonly NoteTemplatePreset[] = [
+  {
+    id: 'debug',
+    command: '/template-debug',
+    label: 'Debug / Root Cause',
+    description: 'Triệu chứng, bước tái hiện, nguyên nhân gốc & cách fix',
+    category: 'tech',
+    scope: 'task',
+    kind: 'note',
+    defaultTitle: 'Root Cause: ',
+    tags: ['debug', 'root-cause'],
+    body: [
+      '### Triệu chứng / Log lỗi',
+      '- ',
+      '',
+      '### Bước tái hiện (Repro)',
+      '1. ',
+      '',
+      '### Nguyên nhân gốc (Root Cause)',
+      '- ',
+      '',
+      '### Hướng xử lý & File liên quan',
+      '- ',
+    ].join('\n'),
+  },
+  {
+    id: 'meeting',
+    command: '/template-ba',
+    label: 'Ghi nhanh họp BA',
+    description: 'Quyết định chốt, câu hỏi còn mở & checklist theo dõi',
+    category: 'waiting',
+    scope: 'daybook',
+    kind: 'note',
+    defaultTitle: 'Họp BA / Chốt nghiệp vụ: ',
+    tags: ['meeting', 'ba'],
+    body: [
+      '### Nội dung đã chốt với BA',
+      '- ',
+      '',
+      '### Câu hỏi cần xác nhận thêm',
+      '- ',
+      '',
+      '### Hành động tiếp theo',
+      '- [ ] ',
+    ].join('\n'),
+  },
+  {
+    id: 'handoff',
+    command: '/template-handoff',
+    label: 'Bàn giao / Tạm cất việc',
+    description: 'Nhánh Git hiện tại, chỗ làm dở & case QA cần chú ý',
+    category: 'todo',
+    scope: 'task',
+    kind: 'breadcrumb',
+    defaultTitle: 'Tạm cất / Bàn giao: ',
+    tags: ['handoff', 'checkpoint'],
+    body: [
+      '### Đang làm dở tại',
+      '- ',
+      '',
+      '### Thay đổi chính (BE / FE)',
+      '- ',
+      '',
+      '### Lưu ý cho ngày mai / QA',
+      '- ',
+    ].join('\n'),
+  },
+] as const
+
 export { parseQuickNoteInput, parseSmartNoteCapture } from '../../server/src/utils/note-parser'
+export { detectSecrets, redactText } from '../../server/src/utils/secret-guard'
+
+export function normalizeNoteSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function extractIssueReferences(text: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const re = /\[\[([A-Z][A-Z0-9]+-\d+)\]\]|(?<![A-Z0-9-])#([A-Z][A-Z0-9]+-\d+)\b/g
+  for (const match of text.matchAll(re)) {
+    const key = (match[1] ?? match[2] ?? '').toUpperCase()
+    if (key && !seen.has(key)) {
+      seen.add(key)
+      out.push(key)
+    }
+  }
+  return out
+}
 
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -39,7 +159,8 @@ export function formatNoteClock(seconds: number): string {
   return `${pad(minutes)}:${pad(secs)}`
 }
 
-export function showInTodayDrawer(note: Pick<DevNote, 'status' | 'targetDate' | 'overdueDays'>, today: string): boolean {
+export function showInTodayDrawer(note: Pick<DevNote, 'status' | 'targetDate' | 'overdueDays' | 'archived'>, today: string): boolean {
+  if (note.archived) return false
   if (note.status === 'done' || note.status === 'skipped') return false
   return note.targetDate === today || note.overdueDays > 0
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DevNotesIcon } from './DevNotesIcon'
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -57,6 +58,7 @@ import {
 } from '../utils/leader-board'
 import { LeaderDispatchDrawer } from './LeaderDispatchDrawer'
 import { LeaderStandupDigestModal } from './LeaderStandupDigestModal'
+import { useNotesContext } from '../contexts/NotesContext'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
@@ -94,6 +96,10 @@ export function LeaderBoardPage({
   onNotify,
   onBoardLoaded,
 }: Props) {
+  const { activeNotes, addNote, editNote, removeNote } = useNotesContext()
+  const [openMemberNoteUser, setOpenMemberNoteUser] = useState<string | null>(null)
+  const [memberNoteDraft, setMemberNoteDraft] = useState('')
+  const [savingMemberNote, setSavingMemberNote] = useState(false)
   const [board, setBoard] = useState<LeaderBoardResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -1180,8 +1186,126 @@ export function LeaderBoardPage({
                                 <StatusBadge tone={meta.tone} surface="card">
                                   {meta.label}
                                 </StatusBadge>
+                                {(() => {
+                                  const memberNotes = activeNotes.filter(
+                                    (n) =>
+                                      n.kind === 'leader_private' &&
+                                      (n.targetMemberUsername ?? '').toLowerCase() === member.username.toLowerCase() &&
+                                      n.status !== 'done',
+                                  )
+                                  const isNoteOpen = openMemberNoteUser === member.username
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMemberNoteUser(isNoteOpen ? null : member.username)
+                                        setMemberNoteDraft('')
+                                      }}
+                                      title="Ghi chú điều phối riêng tư cục bộ (không đẩy lên Jira)"
+                                      className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors ${
+                                        isNoteOpen || memberNotes.length > 0
+                                          ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
+                                          : 'border-[#E4E4E7] bg-white text-[#52525B] hover:border-[#18181B]'
+                                      }`}
+                                    >
+                                      <DevNotesIcon size={11} strokeWidth={1.6} />
+                                      <span>Ghi chú{memberNotes.length > 0 ? ` (${memberNotes.length})` : ''}</span>
+                                    </button>
+                                  )
+                                })()}
                               </div>
                             </div>
+
+                            {openMemberNoteUser === member.username ? (
+                              <div className="rounded-[12px] border border-[#BFDBFE] bg-[#FFFDF8] p-3 space-y-2 dark:border-zinc-700 dark:bg-zinc-950">
+                                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                                  <span className="font-medium text-[#111111] dark:text-zinc-100">
+                                    Ghi chú điều phối riêng tư cho {member.displayName} (chỉ lưu local)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenMemberNoteUser(null)}
+                                    className="text-[#71717A] hover:text-[#111111]"
+                                  >
+                                    Đóng
+                                  </button>
+                                </div>
+                                <form
+                                  className="flex gap-1.5"
+                                  onSubmit={(e) => {
+                                    e.preventDefault()
+                                    const text = memberNoteDraft.trim()
+                                    if (!text || savingMemberNote) return
+                                    setSavingMemberNote(true)
+                                    void addNote({
+                                      rawInput: text,
+                                      scope: 'daybook',
+                                      kind: 'leader_private',
+                                      targetMemberUsername: member.username,
+                                    })
+                                      .then(() => setMemberNoteDraft(''))
+                                      .catch((err) => onNotify(errorText(err), 'err'))
+                                      .finally(() => setSavingMemberNote(false))
+                                  }}
+                                >
+                                  <input
+                                    autoFocus
+                                    value={memberNoteDraft}
+                                    onChange={(e) => setMemberNoteDraft(e.target.value)}
+                                    placeholder={`Lưu ý cho ${member.displayName} (vd: Chờ BA chốt spec #ACME-1042)...`}
+                                    className="field !h-8 flex-1 text-[12px] bg-white dark:bg-zinc-900"
+                                  />
+                                  <button type="submit" disabled={!memberNoteDraft.trim() || savingMemberNote} className="btn btn-xs btn-primary">
+                                    Lưu
+                                  </button>
+                                </form>
+                                {(() => {
+                                  const list = activeNotes.filter(
+                                    (n) =>
+                                      n.kind === 'leader_private' &&
+                                      (n.targetMemberUsername ?? '').toLowerCase() === member.username.toLowerCase(),
+                                  )
+                                  if (list.length === 0) return null
+                                  return (
+                                    <ul className="space-y-1 text-[12px]">
+                                      {list.map((note) => (
+                                        <li key={note.id} className="flex items-center gap-2 rounded bg-white px-2.5 py-1.5 border border-[#EFE9DC] dark:border-zinc-800 dark:bg-zinc-900">
+                                          <input
+                                            type="checkbox"
+                                            checked={note.status === 'done'}
+                                            onChange={() =>
+                                              void editNote(note.id, { status: note.status === 'done' ? 'todo' : 'done' }).catch((err) =>
+                                                onNotify(errorText(err), 'err'),
+                                              )
+                                            }
+                                          />
+                                          <span className={`min-w-0 flex-1 truncate ${note.status === 'done' ? 'text-[#71717A] line-through' : ''}`}>
+                                            {note.title}
+                                          </span>
+                                          {note.linkedIssueKey ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => onOpenTask(note.linkedIssueKey!)}
+                                              className="font-mono text-[10.5px] text-[#1D4ED8] hover:underline"
+                                            >
+                                              #{note.linkedIssueKey}
+                                            </button>
+                                          ) : null}
+                                          <button
+                                            type="button"
+                                            onClick={() => void removeNote(note.id).catch((err) => onNotify(errorText(err), 'err'))}
+                                            className="text-[#A1A1AA] hover:text-[#DC2626]"
+                                            aria-label="Xóa"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )
+                                })()}
+                              </div>
+                            ) : null}
 
                             {!isCollapsed ? (
                               <>

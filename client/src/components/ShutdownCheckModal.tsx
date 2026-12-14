@@ -8,10 +8,10 @@ import {
   GitCompareArrows,
   Loader2,
   Moon,
-  NotebookPen,
   RefreshCw,
   X,
 } from 'lucide-react'
+import { DevNotesIcon } from './DevNotesIcon'
 import { shortDayLabel } from '../../../server/src/utils/daily-report-format'
 import { checkGitConflicts, completeShutdown, errorText, getShutdownStatus } from '../api/client'
 import { formatHoursMinutes } from '../notes'
@@ -179,7 +179,7 @@ export function ShutdownCheckModal({
           {loading && !status ? (
             <div className="flex items-center gap-2 py-8 text-[13px] text-[#71717A]">
               <Loader2 size={15} className="animate-spin" />
-              <span>Đang kiểm tra Git, Logwork và Sổ nhớ...</span>
+              <span>Đang kiểm tra Git, Logwork và Dev Notes...</span>
             </div>
           ) : status ? (
             <>
@@ -396,7 +396,7 @@ export function ShutdownCheckModal({
               <section className="rounded-[14px] bg-[#F5F5F5] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <NotebookPen size={15} strokeWidth={1.5} className="text-[#52525B]" />
+                    <DevNotesIcon size={15} strokeWidth={1.5} className="text-[#52525B]" />
                     <h3 className="text-[13px] font-semibold text-[#111111]">
                       3. Việc đầu tiên sáng mai ({shortDayLabel(status.nextWorkDay)})
                     </h3>
@@ -412,7 +412,7 @@ export function ShutdownCheckModal({
                   className="field text-[12.5px]"
                 />
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#71717A]">
-                  <span>Tự ghim lên Sổ nhớ vào ngày làm việc kế tiếp ({shortDayLabel(status.nextWorkDay)}).</span>
+                  <span>Tự ghim lên Dev Notes vào ngày làm việc kế tiếp ({shortDayLabel(status.nextWorkDay)}).</span>
                   {activeIssueKey ? (
                     <button
                       type="button"

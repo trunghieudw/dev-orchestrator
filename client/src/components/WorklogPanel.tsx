@@ -1,5 +1,7 @@
 import { AudioLines, Check, ClipboardCheck, Copy, ExternalLink, GitCompareArrows, Loader2, Logs, Pause, Pencil, Play, RotateCcw, Search, Send, Trash2, UserCheck, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { DevNotesIcon } from './DevNotesIcon'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNotesContext } from '../contexts/NotesContext'
 import {
   checkGitConflicts,
   createWorklog,
@@ -53,6 +55,7 @@ type Props = {
   onLogged: () => void
   onConflictChecked?: (result: ConflictCheckResponse) => void
   onOpenConflictModal?: () => void
+  injectedNote?: { issueKey: string; text: string; target: 'worklog' | 'qa'; nonce: number } | null
   submitPrimary?: boolean
 }
 
@@ -143,7 +146,13 @@ function toAssigneeTarget(user: WorklogAuthor): AssigneeTarget {
   }
 }
 
-export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, onNotify, onTimersChange, onLogged, onConflictChecked, onOpenConflictModal, submitPrimary = true }: Props) {
+export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, onNotify, onTimersChange, onLogged, onConflictChecked, onOpenConflictModal, injectedNote, submitPrimary = true }: Props) {
+  const { activeNotes } = useNotesContext()
+  const taskNotes = useMemo(
+    () => activeNotes.filter((n) => n.linkedIssueKey === taskKey && n.status !== 'done'),
+    [activeNotes, taskKey],
+  )
+  const consumedInjectRef = useRef<number>(0)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [tracking, setTracking] = useState<TimeTracking | null>(null)
@@ -190,6 +199,22 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
   const [conflictResult, setConflictResult] = useState<ConflictCheckResponse | null>(null)
   const [handoffSending, setHandoffSending] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!injectedNote || injectedNote.issueKey !== taskKey) return
+    if (consumedInjectRef.current === injectedNote.nonce) return
+    consumedInjectRef.current = injectedNote.nonce
+    const chunk = injectedNote.text.trim()
+    if (!chunk) return
+    if (injectedNote.target === 'qa') {
+      setDoQa(true)
+      setQaBody((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${chunk}` : chunk))
+      onNotify(`Đã chèn ghi chú vào Phiếu QA của ${taskKey}`, 'ok')
+    } else {
+      setComment((prev) => (prev.trim() ? `${prev.trimEnd()}\n${chunk}` : chunk))
+      onNotify(`Đã chèn ghi chú vào Mô tả Worklog của ${taskKey}`, 'ok')
+    }
+  }, [injectedNote, onNotify, taskKey])
 
   const loadView = useCallback(async () => {
     setLoading(true)
@@ -742,6 +767,28 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
               </button>
             ) : null}
           </div>
+          {taskNotes.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[#52525B]">
+              <span className="inline-flex items-center gap-1 font-medium">
+                <DevNotesIcon size={12} />
+                <span>Chèn từ Dev Notes:</span>
+              </span>
+              {taskNotes.slice(0, 4).map((note) => (
+                <button
+                  key={note.id}
+                  type="button"
+                  onClick={() => {
+                    const snippet = `- ${note.title}`
+                    setComment((prev) => (prev.trim() ? `${prev.trimEnd()}\n${snippet}` : snippet))
+                  }}
+                  className="btn btn-xs btn-soft max-w-[220px]"
+                  title={note.title}
+                >
+                  <span className="truncate">+ {note.title}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
           {commitRepos.length > 0 ? (
             <div className="space-y-3">
               {commitRepos.map((repo) => (

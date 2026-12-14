@@ -33,7 +33,8 @@ import {
   saveDailyReportConfig,
   saveDailyReportDraft,
 } from '../api/client'
-import { formatHoursMinutes } from '../notes'
+import { useNotesContext } from '../contexts/NotesContext'
+import { formatHoursMinutes, showInTodayDrawer } from '../notes'
 import { jiraStatusTone, priorityTone } from '../semantic'
 import { toSafeHttpUrl } from '../utils/safe-url'
 import type {
@@ -128,6 +129,11 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
   const [newTodayLine, setNewTodayLine] = useState('')
 
   const [pickingKey, setPickingKey] = useState<string | null>(null)
+  const { openNotes, today: contextToday } = useNotesContext()
+  const todayOpenNotes = useMemo(
+    () => openNotes.filter((n) => showInTodayDrawer(n, contextToday)),
+    [contextToday, openNotes],
+  )
   const [pendingTransitions, setPendingTransitions] = useState<Record<string, JiraTransition[]>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [savingDraftState, setSavingDraftState] = useState<'idle' | 'saving' | 'saved'>('idle')
@@ -1268,6 +1274,31 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                     <span>Copy URL thuần (Auto-Macro)</span>
                   </button>
                 </div>
+
+                {todayOpenNotes.length > 0 ? (
+                  <div className="border-t border-[#EBEBEB] pt-2.5">
+                    <p className="mb-1.5 text-[11px] font-medium text-[#71717A]">
+                      Chèn nhanh từ Dev Notes hôm nay ({todayOpenNotes.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {todayOpenNotes.slice(0, 6).map((note) => {
+                        const label = note.linkedIssueKey ? `${note.linkedIssueKey} - ${note.title}` : note.title
+                        return (
+                          <button
+                            key={note.id}
+                            type="button"
+                            onClick={() => addTodayCustomLine(label)}
+                            className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-0.5 text-[11px] text-[#27272A] hover:border-[#111111] hover:bg-white"
+                            title={label}
+                          >
+                            <Plus size={11} className="shrink-0" />
+                            <span className="truncate">{label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               {/* Column 3 Blocker */}
@@ -1286,10 +1317,29 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
                       className="btn btn-xs btn-soft"
                     >
                       <Plus size={12} strokeWidth={1.5} />
-                      <span>Lấy từ Dev Notes (Chờ phản hồi · {report.waitingNotes.length})</span>
+                      <span>Chèn tất cả ({report.waitingNotes.length})</span>
                     </button>
                   ) : null}
                 </div>
+                {report.waitingNotes.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {report.waitingNotes.map((note) => {
+                      const label = note.linkedIssueKey ? `${note.linkedIssueKey}: ${note.title}` : note.title
+                      return (
+                        <button
+                          key={note.id}
+                          type="button"
+                          onClick={() => insertWaitingNoteToBlocker(label)}
+                          className="inline-flex max-w-[250px] items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-0.5 text-[11px] text-[#92400E] hover:bg-[#FEF3C7]"
+                          title={label}
+                        >
+                          <Plus size={11} className="shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : null}
                 <textarea
                   rows={3}
                   value={blockerText}
