@@ -19,6 +19,7 @@ export type DesktopSettings = {
   startHidden: boolean
   updateChannel: UpdateChannel
   lastBootedVersion: string
+  justUpdatedFromVersion: string | null
   quickCaptureEnabled: boolean
   quickCaptureHotkey: string
 }
@@ -68,6 +69,7 @@ export function defaultDesktopSettings(): DesktopSettings {
     startHidden: false,
     updateChannel: 'stable',
     lastBootedVersion: '',
+    justUpdatedFromVersion: null,
     quickCaptureEnabled: true,
     quickCaptureHotkey: DEFAULT_QUICK_CAPTURE_HOTKEY,
   }
@@ -102,6 +104,10 @@ export function readDesktopSettings(homeDir?: string): DesktopSettings {
     startHidden: Boolean(record.startHidden),
     updateChannel: record.updateChannel === 'beta' ? 'beta' : 'stable',
     lastBootedVersion: typeof record.lastBootedVersion === 'string' ? record.lastBootedVersion.trim() : '',
+    justUpdatedFromVersion:
+      typeof record.justUpdatedFromVersion === 'string' && record.justUpdatedFromVersion.trim()
+        ? record.justUpdatedFromVersion.trim()
+        : null,
     quickCaptureEnabled: typeof record.quickCaptureEnabled === 'boolean' ? record.quickCaptureEnabled : true,
     quickCaptureHotkey: normalizeQuickCaptureHotkey(record.quickCaptureHotkey),
   }
@@ -122,6 +128,12 @@ export function writeDesktopSettings(
         : current.updateChannel,
     lastBootedVersion:
       typeof patch.lastBootedVersion === 'string' ? patch.lastBootedVersion.trim() : current.lastBootedVersion,
+    justUpdatedFromVersion:
+      patch.justUpdatedFromVersion === undefined
+        ? current.justUpdatedFromVersion
+        : typeof patch.justUpdatedFromVersion === 'string' && patch.justUpdatedFromVersion.trim()
+          ? patch.justUpdatedFromVersion.trim()
+          : null,
     quickCaptureEnabled:
       typeof patch.quickCaptureEnabled === 'boolean' ? patch.quickCaptureEnabled : current.quickCaptureEnabled,
     quickCaptureHotkey:

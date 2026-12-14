@@ -128,6 +128,8 @@ describe('DesktopUpdater', () => {
     const result = await updater.checkForUpdates()
     assert.equal(result.status, 'floor-blocked')
     assert.equal(result.floorStatus, 'manual_upgrade_required')
+    assert.equal(result.isVersionFloorBlocked, true)
+    assert.equal(result.minimumSupportedVersion, '1.5.0')
     assert.equal(result.floorReason, 'Vui lòng tải bộ cài mới.')
   })
 
@@ -271,5 +273,79 @@ describe('DesktopUpdater', () => {
     assert.equal(fake.allowPrerelease, true)
     assert.equal(updater.getState().status, 'idle')
     assert.equal(updater.getState().availableVersion, null)
+  })
+
+  it('tracks download bytes/speed, deferred-busy activeSubmissions lock/unlock, installLaterOnQuit, and justUpdatedFromVersion', async () => {
+    const fake = new FakeAutoUpdater()
+    let activeSubmissions = 2
+    let dismissCallbackCount = 0
+
+    fake.onDownloadImpl = async () => {
+      fake.emit('download-progress', {
+        percent: 48.6,
+        transferred: 25 * 1024 * 1024,
+        total: 50 * 1024 * 1024,
+        bytesPerSecond: 4 * 1024 * 1024,
+      })
+      assert.equal(updater.getState().status, 'downloading')
+      assert.equal(updater.getState().percent, 49)
+      assert.equal(updater.getState().transferredBytes, 25 * 1024 * 1024)
+      assert.equal(updater.getState().totalBytes, 50 * 1024 * 1024)
+      assert.equal(updater.getState().bytesPerSecond, 4 * 1024 * 1024)
+
+      fake.emit('update-downloaded', {
+        version: '1.2.6',
+        releaseNotes: '## Tính năng\n- Thêm UX cập nhật mới',
+        sha512: 'deadbeef',
+      })
+    }
+
+    const updater = new DesktopUpdater({
+      initialChannel: 'beta',
+      initialJustUpdatedFromVersion: '1.2.0',
+      getPort: () => 3456,
+      stopServer: async () => undefined,
+      markQuitting: () => undefined,
+      onStateChange: () => undefined,
+      onDismissJustUpdated: () => {
+        dismissCallbackCount += 1
+      },
+      autoUpdaterClient: fake,
+      isPackaged: true,
+      currentVersion: '1.2.5',
+      fetchImpl: (async () => jsonResponse(200, { activeSubmissions })) as typeof fetch,
+      fetchVersionFloorImpl: async () => null,
+    })
+
+    assert.equal(updater.getState().justUpdatedFromVersion, '1.2.0')
+    updater.dismissJustUpdatedBanner()
+    assert.equal(updater.getState().justUpdatedFromVersion, null)
+    assert.equal(dismissCallbackCount, 1)
+
+    await updater.downloadUpdate()
+    await delay(15)
+    assert.equal(updater.getState().status, 'deferred-busy')
+    assert.equal(updater.getState().activeSubmissionsCount, 2)
+    assert.equal(updater.getState().sha512Verified, true)
+    assert.equal(updater.getState().latestVersion, '1.2.6')
+
+    const blocked = await updater.safeQuitAndInstall()
+    assert.equal(blocked.blocked, true)
+    assert.equal(updater.getState().status, 'deferred-busy')
+
+    const later = updater.installLaterOnQuit()
+    assert.equal(later.deferredUntilQuit, true)
+    assert.equal(fake.autoInstallOnAppQuit, true)
+
+    activeSubmissions = 0
+    await updater.syncBusyLock()
+    assert.equal(updater.getState().status, 'downloaded')
+    assert.equal(updater.getState().activeSubmissionsCount, 0)
+    assert.equal(updater.getState().blockedReason, null)
+
+    const allowed = await updater.safeQuitAndInstall()
+    assert.equal(allowed.blocked, false)
+    assert.equal(fake.quitAndInstallCalls.length, 1)
+    updater.stopSchedule()
   })
 })
