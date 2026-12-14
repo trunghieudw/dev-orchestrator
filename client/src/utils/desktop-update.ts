@@ -184,3 +184,21 @@ export function parseReleaseNotesSections(markdown: string | null | undefined): 
   pushCurrent()
   return sections.filter((sec) => sec.bullets.length > 0)
 }
+
+export type StorageGuardUpdateAction =
+  | 'check-and-download'
+  | 'download'
+  | 'downloading'
+  | 'install'
+  | 'open-manual'
+
+export function resolveStorageGuardUpdateAction(
+  state: DesktopUpdateInfo | null | undefined,
+): StorageGuardUpdateAction {
+  if (!state) return 'check-and-download'
+  if (state.status === 'floor-blocked' || state.isVersionFloorBlocked) return 'open-manual'
+  if (state.status === 'downloaded' || state.status === 'deferred-busy') return 'install'
+  if (state.status === 'downloading') return 'downloading'
+  if (state.status === 'available') return 'download'
+  return 'check-and-download'
+}

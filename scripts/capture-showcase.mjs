@@ -123,8 +123,8 @@ async function main() {
     const acmeInboxBtn = page.locator('.inbox .inbox-item', { hasText: 'ACME-1042' }).first()
     await acmeInboxBtn.waitFor({ timeout: 10000 })
     await acmeInboxBtn.click()
-    await page.getByRole('button', { name: 'API Test & Postman' }).waitFor({ timeout: 10000 })
-    await page.getByRole('button', { name: 'API Test & Postman' }).click()
+    await page.getByRole('tab', { name: 'API Test & Postman' }).waitFor({ timeout: 10000 })
+    await page.getByRole('tab', { name: 'API Test & Postman' }).click()
     await page.getByText('84ms', { exact: false }).first().waitFor({ timeout: 10000 })
     const apiBody = page.locator('.detail-pane .pane-body').first()
     if ((await apiBody.count()) > 0) {
@@ -146,10 +146,10 @@ async function main() {
     await page.screenshot({ path: shot3 })
     reportArtifact(shot3)
 
-    // 4. Daily Logwork 9h + Floating Note Assistant (#FFFDF8)
+    // 4. Daily Logwork 9h + Quick Note Assistant (#FFFDF8)
     await page.locator('button[aria-label="Daily Logwork"]').click()
     await page.getByText('ACME-1042', { exact: false }).first().waitFor({ timeout: 10000 })
-    await page.locator('button[aria-label="Mở Sổ nhớ công việc"]').click()
+    await page.locator('button[aria-label="Mở Quick Note"]').click()
     await page.getByText('Kiểm tra công thức làm tròn tồn kho', { exact: false }).first().waitFor({ timeout: 10000 })
     await page.waitForTimeout(350)
     const shot4 = path.join(screenshotsDir, '04-logwork-floating-note.png')

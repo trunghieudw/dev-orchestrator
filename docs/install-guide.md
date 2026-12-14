@@ -14,8 +14,8 @@ Tài liệu cài đặt và thiết lập lần đầu cho đồng nghiệp — 
 
 ## Bước 1 — Tải bộ cài & Xác thực an toàn (1 phút)
 
-1. Mở trang phát hành mới nhất: **[GitHub Releases — Latest](https://github.com/trunghieudw/dev-orchestrator/releases/latest)** và tải 3 tệp sau về cùng một thư mục (ví dụ `Downloads`):
-   - `Dev-Orchestrator-Setup-1.0.0.exe` (bộ cài Windows)
+1. Mở trang tải chính thức tại **[Dev Orchestrator Website](https://trunghieudw.github.io/dev-orchestrator/)** hoặc **[GitHub Releases — Latest](https://github.com/trunghieudw/dev-orchestrator/releases/latest)** và tải 3 tệp sau về cùng một thư mục (ví dụ `Downloads`):
+   - `Dev-Orchestrator-Setup-<version>.exe` (bộ cài Windows)
    - `SHA256SUMS.txt` (mã kiểm toàn vẹn)
    - `LeTrungHieu-CodeSign.cer` *(tùy chọn — kèm `install-cert.ps1` để tin cậy chữ ký tác giả)*
 2. Mở PowerShell tại thư mục vừa tải và chạy **1 dòng lệnh** đối chiếu SHA-256 trước khi cài:
@@ -27,7 +27,7 @@ Get-FileHash .\Dev-Orchestrator-Setup-*.exe -Algorithm SHA256 | ForEach-Object {
 3. *(Khuyến nghị — chỉ làm 1 lần)* Cài chứng chỉ công khai `LeTrungHieu-CodeSign.cer` vào **Current User → Trusted Root Certification Authorities** để Windows xác thực chữ ký Authenticode:
    - **Cách nhanh (PowerShell):** chạy `powershell -ExecutionPolicy Bypass -File .\install-cert.ps1` trong thư mục chứa tệp `.cer`.
    - **Cách thủ công:** click đúp `LeTrungHieu-CodeSign.cer` → **Install Certificate** → **Current User** → **Place all certificates in the following store** → chọn **Trusted Root Certification Authorities** → **Finish**.
-4. Chạy `Dev-Orchestrator-Setup-1.0.0.exe` và hoàn tất cài đặt theo hướng dẫn trên màn hình.
+4. Chạy tệp cài đặt `Dev-Orchestrator-Setup-<version>.exe` vừa tải và hoàn tất theo hướng dẫn trên màn hình.
 
 ---
 
@@ -62,17 +62,17 @@ Trong **Task Workspace → tab API Test → Cấu hình môi trường**, thiế
 
 ## Bước 4 — Chạy ngầm, Tự cập nhật & Báo lỗi an toàn
 
-- **System Tray & Close-to-Tray:** Khi bấm dấu **`X`** đóng cửa sổ, Dev Orchestrator thu gọn xuống **khay hệ thống (System Tray)** để giữ nguyên đồng hồ bấm giờ, phím tắt ghi chú nhanh (`Alt+N`) và lịch nhắc **Logwork 9h**. Muốn thoát hẳn, chuột phải vào icon ở khay hệ thống → **Thoát**.
-- **Khởi động cùng Windows & Tự cập nhật:** Mở **Thông tin ứng dụng (`AboutModal`)** ở góc dưới Sidebar để bật/tắt **Khởi động cùng Windows**, kiểm tra bản cập nhật mới và chọn kênh:
-  - **`Ổn định (Stable)`** *(mặc định)*: chỉ nhận các bản phát hành chính thức (`latest.yml`).
-  - **`Thử nghiệm (Beta)`**: nhận sớm bản thử nghiệm (`beta.yml`); trước khi nâng cấp, ứng dụng tự sao lưu thư mục `data/` (giữ tối đa 5 bản gần nhất).
+- **System Tray & Close-to-Tray:** Khi bấm dấu **`X`** đóng cửa sổ, Dev Orchestrator thu gọn xuống **khay hệ thống (System Tray)** để giữ nguyên đồng hồ bấm giờ, phím tắt ghi chú nhanh toàn cục (`Ctrl+Alt+N` / `Alt+N` mở **Quick Note**) và lịch nhắc **Logwork 9h**. Muốn thoát hẳn, chuột phải vào icon ở khay hệ thống → **Thoát**.
+- **Khởi động cùng Windows & Tự cập nhật:** Mở **Thông tin ứng dụng (`AboutModal`)** ở góc dưới Sidebar (hoặc tab *Đồng bộ & Thông báo* trong Cài đặt) để bật/tắt **Khởi động cùng Windows**, kiểm tra, tải và cài đặt bản cập nhật trực tiếp ngay tại chỗ, và chọn kênh:
+  - **`Stable`** *(mặc định)*: chỉ nhận các bản phát hành chính thức (`latest.yml`).
+  - **`Beta`**: nhận sớm bản thử nghiệm (`beta.yml`); trước khi nâng cấp, ứng dụng tự sao lưu thư mục `data/` (giữ tối đa 5 bản gần nhất).
 - **Báo lỗi an toàn không lộ bí mật:** Khi cần báo sự cố, bấm **`Gói chẩn đoán lỗi (Sạch PAT)`** trong **Thông tin ứng dụng (`AboutModal`)** để sao chép thông tin môi trường + log gần nhất — mọi PAT, token, email và domain nội bộ đều được tự động che ẩn trước khi bạn dán vào GitHub Issue.
 
 ---
 
 ## Phụ lục — Chạy nhanh trên macOS (Single-Server Mode)
 
-Trên macOS (chưa có gói `.dmg` ở `v1.0.0`), bạn chạy trực tiếp ở chế độ **Single-Server Mode** với **Node.js `>= 20`** và **Git `>= 2.38`**:
+Trên macOS (chưa có gói `.dmg` ở phiên bản hiện tại), bạn chạy trực tiếp ở chế độ **Single-Server Mode** với **Node.js `>= 20`** và **Git `>= 2.38`**:
 
 ```bash
 git clone https://github.com/trunghieudw/dev-orchestrator.git

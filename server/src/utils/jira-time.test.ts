@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  ensureJiraDcTimestamp,
   formatJiraDcTimestamp,
   formatSecondsToDuration,
   parseDurationToSeconds,
+  parseJiraStarted,
   parseTimestampInTimezoneOffset,
   roundUpToQuarterSeconds,
 } from './jira-time'
@@ -90,5 +92,27 @@ describe('parseTimestampInTimezoneOffset', () => {
 
     const customNaive = parseTimestampInTimezoneOffset('2026-12-08T08:00:00', 8 * 60)
     assert.equal(customNaive, plus8)
+  })
+})
+
+describe('ensureJiraDcTimestamp (DO-026 round-trip)', () => {
+  it('normalizes naive datetime-local and preserves exact instant & local offset on round-trip', () => {
+    const fromNaive = ensureJiraDcTimestamp('2026-12-14T08:30')
+    assert.match(fromNaive, /^2026-12-14T08:30:00\.000[+-]\d{4}$/)
+    assert.equal(fromNaive.includes('Z'), false)
+
+    // Round-trip through ensureJiraDcTimestamp again keeps exact formatted output and instant
+    const roundTripped = ensureJiraDcTimestamp(fromNaive)
+    assert.equal(roundTripped, fromNaive)
+    assert.equal(parseJiraStarted(roundTripped)?.getTime(), parseJiraStarted(fromNaive)?.getTime())
+
+    // Preserves instant when given explicit +0700 or fractional seconds
+    const explicitDc = '2026-12-14T14:45:12.345+0700'
+    const normalizedExplicit = ensureJiraDcTimestamp(explicitDc)
+    assert.match(normalizedExplicit, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{4}$/)
+    assert.equal(parseJiraStarted(normalizedExplicit)?.getTime(), parseJiraStarted(explicitDc)?.getTime())
+
+    assert.throws(() => ensureJiraDcTimestamp('2026-02-30T09:00'), /started không hợp lệ/)
+    assert.throws(() => ensureJiraDcTimestamp('invalid-date'), /started không hợp lệ/)
   })
 })

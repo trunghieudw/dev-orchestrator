@@ -8,6 +8,7 @@ import {
   resolveAboutUpdateButtonAction,
   resolveAboutUpdateButtonLabel,
   resolveAboutUpdateCheckOutcome,
+  resolveStorageGuardUpdateAction,
 } from './desktop-update'
 
 function makeState(patch: Partial<DesktopUpdateInfo>): DesktopUpdateInfo {
@@ -103,5 +104,16 @@ describe('desktop-update UI helpers', () => {
     assert.equal(sections[0]?.bullets[0]?.kind, 'feat')
     assert.equal(sections[1]?.heading, 'Sửa lỗi')
     assert.equal(sections[1]?.bullets[0]?.kind, 'fix')
+  })
+
+  it('resolves direct in-app install-over action on StorageGuardScreen', () => {
+    assert.equal(resolveStorageGuardUpdateAction(null), 'check-and-download')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'idle' })), 'check-and-download')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'not-available' })), 'check-and-download')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'error', error: 'net' })), 'check-and-download')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'available', latestVersion: '1.2.5' })), 'download')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'downloading', percent: 35 })), 'downloading')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'downloaded', latestVersion: '1.2.5' })), 'install')
+    assert.equal(resolveStorageGuardUpdateAction(makeState({ status: 'floor-blocked', isVersionFloorBlocked: true })), 'open-manual')
   })
 })

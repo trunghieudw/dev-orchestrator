@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
 import { withActiveSubmission } from '../utils/active-submissions'
-import { formatJiraDcTimestamp, tryParseDuration } from '../utils/jira-time'
+import { ensureJiraDcTimestamp, tryParseDuration } from '../utils/jira-time'
 import {
   addComment,
   addWorklog,
@@ -95,37 +95,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Lỗi không xác định'
 }
 
-function parseStarted(input: string): Date {
-  const trimmed = input.trim()
-  const local = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(trimmed)
-  if (local) {
-    const year = Number(local[1])
-    const month = Number(local[2])
-    const day = Number(local[3])
-    const hour = Number(local[4])
-    const minute = Number(local[5])
-    const second = Number(local[6] ?? 0)
-    const fraction = local[7]
-    const ms = fraction ? Number(fraction.padEnd(3, '0')) : 0
-    const date = new Date(year, month - 1, day, hour, minute, second, ms)
-    if (
-      Number.isNaN(date.getTime()) ||
-      date.getFullYear() !== year ||
-      date.getMonth() !== month - 1 ||
-      date.getDate() !== day ||
-      date.getHours() !== hour ||
-      date.getMinutes() !== minute
-    ) {
-      throw new ApiError(400, 'started không hợp lệ')
-    }
-    return date
-  }
-  const normalized = trimmed.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
-  const date = new Date(normalized)
-  if (Number.isNaN(date.getTime())) throw new ApiError(400, 'started không hợp lệ')
-  return date
-}
-
 worklogRouter.get('/tasks/:key/worklogs', async (req, res, next) => {
   try {
     const data = await getWorklogs(req.params.key)
@@ -154,7 +123,7 @@ worklogRouter.post('/tasks/:key/worklogs', async (req, res, next) => {
     const qaBody = (body.commentBody ?? body.comment).trim()
     if (body.alsoPostComment && !qaBody) throw new ApiError(400, 'Nội dung comment QA trống')
 
-    const started = formatJiraDcTimestamp(parseStarted(body.started))
+    const started = ensureJiraDcTimestamp(body.started)
     const warnings: string[] = []
 
     const payload = await withActiveSubmission(async () => {
@@ -220,7 +189,7 @@ worklogRouter.put('/tasks/:key/worklogs/:worklogId', async (req, res, next) => {
       const estimate = tryParseDuration(body.newEstimate ?? '')
       if (!estimate.ok) throw new ApiError(400, estimate.error)
     }
-    const started = formatJiraDcTimestamp(parseStarted(body.started))
+    const started = ensureJiraDcTimestamp(body.started)
     const worklog = await updateWorklog(req.params.key, req.params.worklogId, {
       timeSpentSeconds: seconds.seconds,
       started,
