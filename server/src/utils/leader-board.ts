@@ -670,6 +670,7 @@ export function buildSprintHealth(
   const combined = handedOffToQaIssues.length > 0 ? [...tasks, ...handedOffToQaIssues] : [...tasks]
   const openSprintTasks = sprint ? combined.filter((t) => t.inOpenSprint) : []
   const scopeTasks = sprint && openSprintTasks.length > 0 ? openSprintTasks : combined
+  const hasSprintStart = Boolean(sprint?.startDate && parseTimestampInTimezoneOffset(sprint.startDate) != null)
 
   let done = 0
   let waitingQa = 0
@@ -686,7 +687,7 @@ export function buildSprintHealth(
     else if (task.statusBucket === 'in_progress') inProgress += 1
     else todo += 1
 
-    if (task.isScopeCreep) scopeCreepCount += 1
+    if (hasSprintStart && task.isScopeCreep) scopeCreepCount += 1
     if (task.statusBucket !== 'done') {
       totalRemainingSeconds += task.remainingEstimateSeconds
       if (task.isStale) staleCount += 1
@@ -695,7 +696,7 @@ export function buildSprintHealth(
   }
 
   const totalTasks = scopeTasks.length
-  const scopeCreepPercent = totalTasks > 0 ? Math.round((scopeCreepCount / totalTasks) * 100) : 0
+  const scopeCreepPercent = totalTasks > 0 && hasSprintStart ? Math.round((scopeCreepCount / totalTasks) * 100) : 0
 
   return {
     sprint: sprint

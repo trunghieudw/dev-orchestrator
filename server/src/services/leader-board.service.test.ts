@@ -876,5 +876,61 @@ describe('leader-board helpers & anti-N+1 service', { concurrency: false }, () =
     assert.equal(emptyHealth.scopeCreepCount, 0)
     assert.equal(emptyHealth.scopeCreepPercent, 0)
     assert.equal(emptyHealth.sprintName, null)
+
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+    const cfg = defaultLeaderModeConfig()
+    const card = mapRawLeaderIssue({
+      raw: rawIssue('ERP-99', {
+        assignee: 'minh.dev',
+        created: '2026-12-10T09:00:00.000+0700',
+        sprintRaw: 'com.atlassian.greenhopper.service.sprint.Sprint@1[id=88,name=Sprint 88,state=ACTIVE]',
+      }),
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: 'customfield_10101',
+      activeSprintStartMs: null,
+      thresholds: cfg.thresholds,
+      nowMs,
+      todayIso: '2026-12-14',
+    })!
+    const noStartHealth = buildSprintHealth(
+      { id: 88, name: 'Sprint 88', state: 'ACTIVE', startDate: null, endDate: null, goal: null },
+      [{ ...card, isScopeCreep: true }],
+    )
+    assert.equal(noStartHealth.scopeCreepCount, 0)
+    assert.equal(noStartHealth.scopeCreepPercent, 0)
+    assert.equal(Number.isNaN(noStartHealth.scopeCreepPercent), false)
+  })
+
+  it('recognizes carry-over issues across CLOSED and ACTIVE sprints via inOpenSprint', () => {
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+    const cfg = defaultLeaderModeConfig()
+    const carryOverRaw: RawLeaderIssue = {
+      key: 'ERP-777',
+      fields: {
+        summary: 'Carry-over issue across 2 sprints',
+        status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+        issuetype: { name: 'Task' },
+        assignee: { name: 'minh.dev', displayName: 'Minh Dev' },
+        created: '2026-12-01T08:00:00.000+0700',
+        updated: '2026-12-14T08:00:00.000+0700',
+        customfield_10101: [
+          'com.atlassian.greenhopper.service.sprint.Sprint@1[id=87,name=Sprint 87,state=CLOSED,startDate=2026-11-24T08:00:00.000+0700,endDate=2026-12-07T18:00:00.000+0700]',
+          'com.atlassian.greenhopper.service.sprint.Sprint@2[id=88,name=Sprint 88,state=ACTIVE,startDate=2026-12-08T08:00:00.000+0700,endDate=2026-12-19T18:00:00.000+0700]',
+        ],
+      },
+    }
+    const card = mapRawLeaderIssue({
+      raw: carryOverRaw,
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: 'customfield_10101',
+      activeSprintStartMs: Date.parse('2026-12-08T08:00:00.000+0700'),
+      thresholds: cfg.thresholds,
+      nowMs,
+      todayIso: '2026-12-14',
+    })!
+    assert.equal(card.inOpenSprint, true)
+    assert.equal(card.inActiveSprint, true)
+    assert.equal(card.sprintName, 'Sprint 88')
+    assert.equal(card.isScopeCreep, false)
   })
 })

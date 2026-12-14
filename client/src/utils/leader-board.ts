@@ -222,6 +222,7 @@ export function filterHandedOffQaIssues(
   if (memberFilter) return []
   const needle = query.trim().toLowerCase()
   return issues.filter((card) => {
+    if (card.statusBucket === 'done') return false
     if (!matchesLeaderCardFilter(card, filter, '', '', '', onlyOpenSprint)) return false
     if (!needle) return true
     return (

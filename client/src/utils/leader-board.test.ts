@@ -413,4 +413,40 @@ describe('client leader-board helpers', () => {
     assert.equal(matchesLeaderCardFilter(backlogTask, 'all', '', 'minh.dev', '', true), false)
     assert.equal(matchesLeaderCardFilter(backlogTask, 'all', '', 'other.dev', '', false), false)
   })
+
+  it('filterHandedOffQaIssues hides already-Done QA tasks from UI while keeping them for Status view', () => {
+    const openQa: LeaderHandedOffQaIssue = {
+      ...makeCard({
+        key: 'ACME-405',
+        statusBucket: 'waiting_qa',
+        statusName: 'Chờ kiểm',
+        assigneeUsername: 'hoa.qa',
+        inOpenSprint: true,
+      }),
+      currentHolderUsername: 'hoa.qa',
+      currentHolderDisplayName: 'Hoa QA',
+      waitingDays: 1,
+    }
+    const doneQa: LeaderHandedOffQaIssue = {
+      ...makeCard({
+        key: 'ACME-406',
+        statusBucket: 'done',
+        statusName: 'Done',
+        assigneeUsername: 'hoa.qa',
+        inOpenSprint: true,
+      }),
+      currentHolderUsername: 'hoa.qa',
+      currentHolderDisplayName: 'Hoa QA',
+      waitingDays: 0,
+    }
+
+    assert.deepEqual(
+      filterHandedOffQaIssues([openQa, doneQa], 'all', '', '', true).map((q) => q.key),
+      ['ACME-405'],
+    )
+    assert.deepEqual(
+      filterStatusBoardTasks([], [openQa, doneQa], 'all', '', '', true).map((q) => q.key),
+      ['ACME-405', 'ACME-406'],
+    )
+  })
 })
