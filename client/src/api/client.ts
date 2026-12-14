@@ -36,6 +36,8 @@ import type {
   LeaderModeConfig,
   LeaderPriorityOption,
   LeaderQuickActionBody,
+  LeaderStandupDigestMode,
+  LeaderStandupDigestResponse,
   LogWorkBody,
   LogWorkResult,
   MorningReportResponse,
@@ -711,6 +713,21 @@ export function getLeaderLogworkCompliance(params?: {
   if (params?.refresh) qs.set('refresh', '1')
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return request(`/api/leader/logwork-compliance${suffix}`)
+}
+
+export function getLeaderStandupDigest(params?: {
+  projectKey?: string
+  date?: string
+  mode?: LeaderStandupDigestMode
+  refresh?: boolean
+}): Promise<LeaderStandupDigestResponse> {
+  const qs = new URLSearchParams()
+  if (params?.projectKey) qs.set('projectKey', params.projectKey)
+  if (params?.date) qs.set('date', params.date)
+  if (params?.mode) qs.set('mode', params.mode)
+  if (params?.refresh) qs.set('refresh', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request(`/api/leader/standup-digest${suffix}`)
 }
 
 export function searchLeaderUsers(q: string, projectKey?: string): Promise<{ users: LeaderJiraUser[] }> {

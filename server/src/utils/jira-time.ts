@@ -180,6 +180,64 @@ export function dateInTimezoneOffset(
   return `${String(shifted.getUTCFullYear()).padStart(4, '0')}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
 }
 
+/**
+ * Parse a Jira/ISO timestamp or YYYY-MM-DD date string to UTC epoch milliseconds,
+ * interpreting timestamps without explicit timezone in `offsetMinutes` (default +0700).
+ */
+export function parseTimestampInTimezoneOffset(
+  input: string | null | undefined,
+  offsetMinutes = DEFAULT_LOCAL_OFFSET_MINUTES,
+): number | null {
+  if (!input) return null
+  const trimmed = input.trim()
+  if (!trimmed) return null
+
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (dateOnly) {
+    const year = Number(dateOnly[1])
+    const month = Number(dateOnly[2])
+    const day = Number(dateOnly[3])
+    const utcCheck = new Date(Date.UTC(year, month - 1, day))
+    if (
+      utcCheck.getUTCFullYear() !== year ||
+      utcCheck.getUTCMonth() !== month - 1 ||
+      utcCheck.getUTCDate() !== day
+    ) {
+      return null
+    }
+    return Date.UTC(year, month - 1, day, 0, 0, 0, 0) - offsetMinutes * 60_000
+  }
+
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+  if (!hasExplicitTz) {
+    const noTz = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(trimmed)
+    if (noTz) {
+      const year = Number(noTz[1])
+      const month = Number(noTz[2])
+      const day = Number(noTz[3])
+      const hour = Number(noTz[4])
+      const minute = Number(noTz[5])
+      const second = Number(noTz[6] ?? 0)
+      const ms = noTz[7] ? Number(noTz[7].padEnd(3, '0').slice(0, 3)) : 0
+      const utcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms))
+      if (
+        Number.isNaN(utcCheck.getTime()) ||
+        utcCheck.getUTCFullYear() !== year ||
+        utcCheck.getUTCMonth() !== month - 1 ||
+        utcCheck.getUTCDate() !== day ||
+        utcCheck.getUTCHours() !== hour ||
+        utcCheck.getUTCMinutes() !== minute
+      ) {
+        return null
+      }
+      return utcCheck.getTime() - offsetMinutes * 60_000
+    }
+  }
+
+  const parsed = parseJiraStarted(trimmed)
+  return parsed ? parsed.getTime() : null
+}
+
 export function ensureJiraDcTimestamp(input: string): string {
   const date = parseJiraStarted(input)
   if (!date) fail('started không hợp lệ')

@@ -122,16 +122,42 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       const leaderBoard = (await leaderBoardRes.json()) as {
         members: Array<{ loadLevel: string }>
         triageQueue: Array<{ key: string }>
+        handedOffToQaIssues: Array<{ key: string; currentHolderUsername: string | null; isStaleReview: boolean }>
+        outsideSprintCount: number
+        sprintHealth: { scopeCreepCount: number; scopeCreepPercent: number }
         bottlenecks: { staleInProgressCount: number; staleReviewCount: number; overdueCount: number; dueSoonCount: number }
         needsLeaderActionCount: number
         rhythmHighlights: { flowHealthPercent: number; qaBlockedCount: number }
       }
       assert.equal(leaderBoard.members.length, 6)
       assert.equal(leaderBoard.triageQueue.length, 3)
+      assert.equal(leaderBoard.handedOffToQaIssues.length, 2)
+      assert.equal(leaderBoard.handedOffToQaIssues.some((q) => q.isStaleReview), true)
+      assert.equal(leaderBoard.outsideSprintCount, 2)
+      assert.equal(leaderBoard.sprintHealth.scopeCreepCount, 2)
+      assert.ok(leaderBoard.sprintHealth.scopeCreepPercent > 0)
       assert.equal(leaderBoard.members.some((m) => m.loadLevel === 'overloaded'), true)
       assert.ok(leaderBoard.bottlenecks.staleReviewCount >= 1)
       assert.ok(leaderBoard.bottlenecks.dueSoonCount >= 1)
       assert.ok(leaderBoard.needsLeaderActionCount >= 4)
+
+      const standupRes = await fetch(`${baseUrl}/api/leader/standup-digest?mode=standup`)
+      assert.equal(standupRes.status, 200)
+      const standupJson = (await standupRes.json()) as {
+        mode: string
+        markdown: string
+        stats: { handedOffCount: number; scopeCreepCount: number }
+      }
+      assert.equal(standupJson.mode, 'standup')
+      assert.equal(standupJson.stats.handedOffCount, 2)
+      assert.equal(standupJson.stats.scopeCreepCount, 2)
+      assert.match(standupJson.markdown, /Daily Standup · ACME/)
+
+      const eodRes = await fetch(`${baseUrl}/api/leader/standup-digest?mode=eod`)
+      assert.equal(eodRes.status, 200)
+      const eodJson = (await eodRes.json()) as { mode: string; markdown: string }
+      assert.equal(eodJson.mode, 'eod')
+      assert.match(eodJson.markdown, /Báo cáo cuối ngày \(EOD\) · ACME/)
 
       const leaderActionRes = await fetch(`${baseUrl}/api/leader/board?filter=action`)
       assert.equal(leaderActionRes.status, 200)

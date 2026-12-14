@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { formatJiraDcTimestamp, formatSecondsToDuration, parseDurationToSeconds, roundUpToQuarterSeconds } from './jira-time'
+import {
+  formatJiraDcTimestamp,
+  formatSecondsToDuration,
+  parseDurationToSeconds,
+  parseTimestampInTimezoneOffset,
+  roundUpToQuarterSeconds,
+} from './jira-time'
 
 describe('parseDurationToSeconds', () => {
   it('parses Jira durations and plain minutes', () => {
@@ -58,5 +64,31 @@ describe('formatJiraDcTimestamp', () => {
     const abs = Math.abs(offsetMinutes)
     const expected = `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}${String(abs % 60).padStart(2, '0')}`
     assert.equal(formatted.endsWith(expected), true)
+  })
+})
+
+describe('parseTimestampInTimezoneOffset', () => {
+  it('normalizes date-only, naive timestamps, +0700, and Z consistently to UTC epoch ms', () => {
+    const startDateOnly = parseTimestampInTimezoneOffset('2026-12-08')
+    const startNaive = parseTimestampInTimezoneOffset('2026-12-08T00:00:00')
+    const startExplicit = parseTimestampInTimezoneOffset('2026-12-08T00:00:00.000+0700')
+    const startUtc = parseTimestampInTimezoneOffset('2026-12-07T17:00:00.000Z')
+
+    assert.ok(startDateOnly != null)
+    assert.equal(startDateOnly, startNaive)
+    assert.equal(startDateOnly, startExplicit)
+    assert.equal(startDateOnly, startUtc)
+    assert.equal(parseTimestampInTimezoneOffset('2026-02-30'), null)
+    assert.equal(parseTimestampInTimezoneOffset(''), null)
+  })
+
+  it('respects non-default timezone offset and distinguishes +0800 vs +0700', () => {
+    const plus7 = parseTimestampInTimezoneOffset('2026-12-08T08:00:00.000+0700', 7 * 60)
+    const plus8 = parseTimestampInTimezoneOffset('2026-12-08T08:00:00.000+0800', 7 * 60)
+    assert.ok(plus7 != null && plus8 != null)
+    assert.equal(plus7 - plus8, 3600 * 1000)
+
+    const customNaive = parseTimestampInTimezoneOffset('2026-12-08T08:00:00', 8 * 60)
+    assert.equal(customNaive, plus8)
   })
 })

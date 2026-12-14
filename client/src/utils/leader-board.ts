@@ -5,6 +5,7 @@ import type {
   LeaderBoardResponse,
   LeaderCapabilities,
   LeaderComplianceStatus,
+  LeaderHandedOffQaIssue,
   LeaderMemberCapacity,
   LeaderStatusBucket,
   LeaderTaskCard,
@@ -157,7 +158,9 @@ export function matchesLeaderCardFilter(
   query: string,
   memberFilter: string,
   reporterFilter: string,
+  onlyOpenSprint = false,
 ): boolean {
+  if (onlyOpenSprint && !(card.inOpenSprint ?? card.inActiveSprint)) return false
   if (filter === 'action' && !card.needsLeaderAction) return false
   if (filter === 'alerts' && !card.isStale && !card.isOverdue && !card.isDueSoon) return false
   if (filter === 'stale_dev' && !card.isStaleInProgress) return false
@@ -187,12 +190,13 @@ export function filterLeaderMembers(
   query: string,
   memberFilter: string,
   reporterFilter: string,
+  onlyOpenSprint = false,
 ): LeaderMemberCapacity[] {
   return members
     .filter((member) => !memberFilter || member.username === memberFilter)
     .map((member) => {
       const filteredTasks = member.tasks.filter((card) =>
-        matchesLeaderCardFilter(card, filter, query, memberFilter, reporterFilter),
+        matchesLeaderCardFilter(card, filter, query, memberFilter, reporterFilter, onlyOpenSprint),
       )
       return { ...member, tasks: filteredTasks }
     })
@@ -201,8 +205,63 @@ export function filterLeaderMembers(
       if (filter !== 'all' || query.trim() || reporterFilter) {
         return member.tasks.length > 0
       }
+      if (onlyOpenSprint) {
+        return member.tasks.length > 0
+      }
       return member.isConfigured || member.tasks.length > 0
     })
+}
+
+export function filterHandedOffQaIssues(
+  issues: readonly LeaderHandedOffQaIssue[],
+  filter: LeaderQuickFilter,
+  query: string,
+  memberFilter: string,
+  onlyOpenSprint = false,
+): LeaderHandedOffQaIssue[] {
+  if (memberFilter) return []
+  const needle = query.trim().toLowerCase()
+  return issues.filter((card) => {
+    if (card.statusBucket === 'done') return false
+    if (!matchesLeaderCardFilter(card, filter, '', '', '', onlyOpenSprint)) return false
+    if (!needle) return true
+    return (
+      card.key.toLowerCase().includes(needle) ||
+      card.summary.toLowerCase().includes(needle) ||
+      card.statusName.toLowerCase().includes(needle) ||
+      (card.currentHolderDisplayName ?? '').toLowerCase().includes(needle) ||
+      (card.currentHolderUsername ?? '').toLowerCase().includes(needle) ||
+      (card.assigneeDisplayName ?? '').toLowerCase().includes(needle)
+    )
+  })
+}
+
+export function filterStatusBoardTasks(
+  tasks: readonly LeaderTaskCard[],
+  handedOffToQaIssues: readonly LeaderHandedOffQaIssue[],
+  filter: LeaderQuickFilter,
+  query: string,
+  memberFilter: string,
+  onlyOpenSprint = false,
+): LeaderTaskCard[] {
+  const combined: LeaderTaskCard[] = [...tasks]
+  const seen = new Set(tasks.map((t) => t.key))
+  if (!memberFilter) {
+    for (const qa of handedOffToQaIssues) {
+      if (!seen.has(qa.key)) {
+        seen.add(qa.key)
+        combined.push(qa)
+      }
+    }
+  }
+  return combined.filter((card) => matchesLeaderCardFilter(card, filter, query, memberFilter, '', onlyOpenSprint))
+}
+
+export function formatSprintDateShort(value: string | null | undefined): string | null {
+  if (!value) return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim())
+  if (!match) return null
+  return `${match[3]}/${match[2]}`
 }
 
 export function filterTriageItems(

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import type { LeaderBoardResponse, LeaderCapabilities, LeaderMemberCapacity, LeaderTaskCard, LeaderTriageItem } from '../types'
+import type {
+  LeaderBoardResponse,
+  LeaderCapabilities,
+  LeaderHandedOffQaIssue,
+  LeaderMemberCapacity,
+  LeaderTaskCard,
+  LeaderTriageItem,
+} from '../types'
 import {
   applyOptimisticDispatch,
   buildStructuredDispatchNote,
@@ -10,10 +17,13 @@ import {
   capacityLevelMeta,
   complianceCellMeta,
   computeWorkWeekPreset,
+  filterHandedOffQaIssues,
   filterLeaderMembers,
+  filterStatusBoardTasks,
   filterTriageItems,
   formatComplianceHours,
   formatLeaderDuration,
+  formatSprintDateShort,
   matchesLeaderCardFilter,
   summarizeLeaderActionResult,
 } from './leader-board'
@@ -38,6 +48,8 @@ function makeCard(overrides: Partial<LeaderTaskCard> = {}): LeaderTaskCard {
     created: '2026-12-10T03:00:00.000+0000',
     updated: '2026-12-13T03:00:00.000+0000',
     inActiveSprint: true,
+    inOpenSprint: true,
+    sprintName: 'Sprint 24',
     isScopeCreep: false,
     isStale: false,
     isStaleInProgress: false,
@@ -243,5 +255,198 @@ describe('client leader-board helpers', () => {
     }
     assert.equal(canDispatchLeaderTask(assignableCaps), true)
     assert.equal(canReassignLeaderTask(assignableCaps), true)
+  })
+
+  it('Phase 3: filters by onlyOpenSprint toggle, Scope Creep, QA handoffs, Status view, and sprint dates', () => {
+    const inSprint = makeCard({ key: 'ACME-301', inActiveSprint: true, inOpenSprint: true })
+    const scopeCreep = makeCard({ key: 'ACME-302', inActiveSprint: true, inOpenSprint: true, isScopeCreep: true })
+    const backlog = makeCard({
+      key: 'ACME-303',
+      statusBucket: 'todo',
+      statusName: 'To Do',
+      inActiveSprint: false,
+      inOpenSprint: false,
+    })
+
+    assert.equal(matchesLeaderCardFilter(backlog, 'all', '', '', '', true), false)
+    assert.equal(matchesLeaderCardFilter(backlog, 'all', '', '', '', false), true)
+    assert.equal(matchesLeaderCardFilter(scopeCreep, 'scope_creep', '', '', '', true), true)
+    assert.equal(matchesLeaderCardFilter(inSprint, 'scope_creep', '', '', '', true), false)
+
+    const members: LeaderMemberCapacity[] = [
+      {
+        username: 'minh.dev',
+        displayName: 'Minh Dev',
+        role: 'BE',
+        dailyTargetHours: 9,
+        isConfigured: true,
+        totalOpenCount: 2,
+        inProgressCount: 1,
+        todoCount: 1,
+        waitingQaCount: 0,
+        doneCount: 0,
+        remainingSeconds: 14400,
+        spentSeconds: 7200,
+        overdueCount: 0,
+        staleCount: 0,
+        loadLevel: 'normal',
+        loadRatio: 0.4,
+        tasks: [inSprint, scopeCreep, backlog],
+      },
+      {
+        username: 'only.backlog',
+        displayName: 'Only Backlog Dev',
+        role: 'FE',
+        dailyTargetHours: 9,
+        isConfigured: true,
+        totalOpenCount: 1,
+        inProgressCount: 0,
+        todoCount: 1,
+        waitingQaCount: 0,
+        doneCount: 0,
+        remainingSeconds: 3600,
+        spentSeconds: 0,
+        overdueCount: 0,
+        staleCount: 0,
+        loadLevel: 'normal',
+        loadRatio: 0.1,
+        tasks: [backlog],
+      },
+    ]
+
+    const openSprintOnlyMembers = filterLeaderMembers(members, 'all', '', '', '', true)
+    assert.equal(openSprintOnlyMembers.length, 1)
+    assert.deepEqual(
+      openSprintOnlyMembers[0]!.tasks.map((t) => t.key),
+      ['ACME-301', 'ACME-302'],
+    )
+
+    const allInventoryMembers = filterLeaderMembers(members, 'all', '', '', '', false)
+    assert.equal(allInventoryMembers.length, 2)
+
+    const qaHandoffs: LeaderHandedOffQaIssue[] = [
+      {
+        ...makeCard({
+          key: 'ACME-304',
+          statusName: 'Chờ kiểm',
+          statusBucket: 'waiting_qa',
+          assigneeUsername: 'hoa.qa',
+          assigneeDisplayName: 'Hoa Nguyen (QA)',
+          isStale: true,
+          isStaleReview: true,
+          staleDays: 3,
+        }),
+        currentHolderUsername: 'hoa.qa',
+        currentHolderDisplayName: 'Hoa Nguyen (QA)',
+        waitingDays: 3,
+      },
+    ]
+
+    assert.equal(filterHandedOffQaIssues(qaHandoffs, 'stale_qa', 'Hoa', '', true).length, 1)
+    assert.equal(filterHandedOffQaIssues(qaHandoffs, 'all', '', 'minh.dev', true).length, 0)
+
+    const statusCards = filterStatusBoardTasks([inSprint, backlog], qaHandoffs, 'all', '', '', true)
+    assert.deepEqual(
+      statusCards.map((c) => c.key),
+      ['ACME-301', 'ACME-304'],
+    )
+
+    assert.equal(formatSprintDateShort('2026-12-08T08:00:00.000+0700'), '08/12')
+    assert.equal(formatSprintDateShort('2026-12-19'), '19/12')
+    assert.equal(formatSprintDateShort(''), null)
+    assert.equal(formatSprintDateShort(null), null)
+  })
+
+  it('filters Status view strictly for scope_creep and specific member across board and QA handoff issues', () => {
+    const devCreep = makeCard({
+      key: 'ACME-401',
+      assigneeUsername: 'minh.dev',
+      inOpenSprint: true,
+      isScopeCreep: true,
+    })
+    const qaCreep: LeaderHandedOffQaIssue = {
+      ...makeCard({
+        key: 'ACME-402',
+        statusBucket: 'waiting_qa',
+        statusName: 'Chờ kiểm',
+        assigneeUsername: 'hoa.qa',
+        assigneeDisplayName: 'Hoa QA',
+        inOpenSprint: true,
+        isScopeCreep: true,
+      }),
+      currentHolderUsername: 'hoa.qa',
+      currentHolderDisplayName: 'Hoa QA',
+      waitingDays: 1,
+    }
+    const qaOutsideSprint: LeaderHandedOffQaIssue = {
+      ...makeCard({
+        key: 'ACME-403',
+        statusBucket: 'waiting_qa',
+        statusName: 'Chờ kiểm',
+        assigneeUsername: 'hoa.qa',
+        inOpenSprint: false,
+      }),
+      currentHolderUsername: 'hoa.qa',
+      currentHolderDisplayName: 'Hoa QA',
+      waitingDays: 0,
+    }
+
+    const creepCards = filterStatusBoardTasks([devCreep], [qaCreep, qaOutsideSprint], 'scope_creep', '', '', true)
+    assert.deepEqual(creepCards.map((c) => c.key), ['ACME-401', 'ACME-402'])
+
+    const minhCards = filterStatusBoardTasks([devCreep], [qaCreep], 'all', '', 'minh.dev', true)
+    assert.deepEqual(minhCards.map((c) => c.key), ['ACME-401'])
+
+    assert.equal(filterHandedOffQaIssues([qaCreep, qaOutsideSprint], 'scope_creep', '', '', true).length, 1)
+    assert.equal(filterHandedOffQaIssues([qaCreep, qaOutsideSprint], 'all', '', '', false).length, 2)
+  })
+
+  it('matchesLeaderCardFilter keeps all tasks when member is selected with onlyOpenSprint=false', () => {
+    const backlogTask = makeCard({
+      key: 'ACME-404',
+      assigneeUsername: 'minh.dev',
+      inOpenSprint: false,
+      statusBucket: 'todo',
+      statusName: 'To Do',
+    })
+    assert.equal(matchesLeaderCardFilter(backlogTask, 'all', '', 'minh.dev', '', false), true)
+    assert.equal(matchesLeaderCardFilter(backlogTask, 'all', '', 'minh.dev', '', true), false)
+    assert.equal(matchesLeaderCardFilter(backlogTask, 'all', '', 'other.dev', '', false), false)
+  })
+
+  it('filterHandedOffQaIssues hides already-Done QA tasks from UI while keeping them for Status view', () => {
+    const openQa: LeaderHandedOffQaIssue = {
+      ...makeCard({
+        key: 'ACME-405',
+        statusBucket: 'waiting_qa',
+        statusName: 'Chờ kiểm',
+        assigneeUsername: 'hoa.qa',
+        inOpenSprint: true,
+      }),
+      currentHolderUsername: 'hoa.qa',
+      currentHolderDisplayName: 'Hoa QA',
+      waitingDays: 1,
+    }
+    const doneQa: LeaderHandedOffQaIssue = {
+      ...makeCard({
+        key: 'ACME-406',
+        statusBucket: 'done',
+        statusName: 'Done',
+        assigneeUsername: 'hoa.qa',
+        inOpenSprint: true,
+      }),
+      currentHolderUsername: 'hoa.qa',
+      currentHolderDisplayName: 'Hoa QA',
+      waitingDays: 0,
+    }
+
+    assert.deepEqual(
+      filterHandedOffQaIssues([openQa, doneQa], 'all', '', '', true).map((q) => q.key),
+      ['ACME-405'],
+    )
+    assert.deepEqual(
+      filterStatusBoardTasks([], [openQa, doneQa], 'all', '', '', true).map((q) => q.key),
+      ['ACME-405', 'ACME-406'],
+    )
   })
 })

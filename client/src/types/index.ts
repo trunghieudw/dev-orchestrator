@@ -1358,6 +1358,8 @@ export type LeaderTaskCard = {
   created: string | null
   updated: string | null
   inActiveSprint: boolean
+  inOpenSprint: boolean
+  sprintName?: string
   isScopeCreep: boolean
   isStale: boolean
   isStaleInProgress: boolean
@@ -1373,6 +1375,12 @@ export type LeaderTaskCard = {
   needsLeaderAction: boolean
   leaderActionReasons: string[]
   jiraUrl: string
+}
+
+export type LeaderHandedOffQaIssue = LeaderTaskCard & {
+  currentHolderUsername: string | null
+  currentHolderDisplayName: string | null
+  waitingDays: number
 }
 
 export type LeaderMemberCapacity = {
@@ -1409,6 +1417,9 @@ export type LeaderSprintHealth = {
     endDate: string | null
     goal: string | null
   } | null
+  sprintName: string | null
+  sprintStartDate: string | null
+  sprintEndDate: string | null
   totalTasks: number
   counts: {
     done: number
@@ -1417,6 +1428,7 @@ export type LeaderSprintHealth = {
     todo: number
   }
   scopeCreepCount: number
+  scopeCreepPercent: number
   staleCount: number
   overdueCount: number
   totalRemainingSeconds: number
@@ -1454,15 +1466,40 @@ export type LeaderBoardResponse = {
   bottlenecks: LeaderBottleneckSummary
   rhythmHighlights: LeaderRhythmHighlights
   needsLeaderActionCount: number
+  outsideSprintCount: number
   activeFilter: LeaderBoardFilter
   members: LeaderMemberCapacity[]
   triageQueue: LeaderTriageItem[]
   tasks: LeaderTaskCard[]
+  handedOffToQaIssues: LeaderHandedOffQaIssue[]
   cache: {
     cached: boolean
     fetchedAt: string
     ttlSeconds: number
   }
+  warnings: string[]
+}
+
+export type LeaderStandupDigestMode = 'standup' | 'eod'
+
+export type LeaderStandupDigestStats = {
+  doneCount: number
+  handedOffCount: number
+  inProgressCount: number
+  blockerCount: number
+  scopeCreepCount: number
+  loggedMembersCount: number
+  totalMembersCount: number
+}
+
+export type LeaderStandupDigestResponse = {
+  projectKey: string
+  date: string
+  previousWorkDate: string
+  mode: LeaderStandupDigestMode
+  generatedAt: string
+  markdown: string
+  stats: LeaderStandupDigestStats
   warnings: string[]
 }
 

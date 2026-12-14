@@ -2,7 +2,12 @@ import type { LeaderBaUserConfig, LeaderMemberConfig, LeaderThresholdsConfig } f
 import type { JiraNotificationInput } from '../services/jira-notifications.service'
 import { isReviewStatusName } from './handoff-rules'
 import { addIsoDays, parseSprintValue, pickActiveSprint, type ParsedSprint } from './jira-sprint'
-import { DEFAULT_LOCAL_OFFSET_MINUTES, dateInTimezoneOffset, parseJiraStarted } from './jira-time'
+import {
+  DEFAULT_LOCAL_OFFSET_MINUTES,
+  dateInTimezoneOffset,
+  parseJiraStarted,
+  parseTimestampInTimezoneOffset,
+} from './jira-time'
 import { escapeJqlString } from './jql'
 
 export type LeaderStatusBucket = 'todo' | 'in_progress' | 'waiting_qa' | 'done'
@@ -39,6 +44,8 @@ export type LeaderTaskCard = {
   created: string | null
   updated: string | null
   inActiveSprint: boolean
+  inOpenSprint: boolean
+  sprintName?: string
   isScopeCreep: boolean
   isStale: boolean
   isStaleInProgress: boolean
@@ -54,6 +61,12 @@ export type LeaderTaskCard = {
   needsLeaderAction: boolean
   leaderActionReasons: string[]
   jiraUrl: string
+}
+
+export type LeaderHandedOffQaIssue = LeaderTaskCard & {
+  currentHolderUsername: string | null
+  currentHolderDisplayName: string | null
+  waitingDays: number
 }
 
 export type LeaderMemberCapacity = {
@@ -90,6 +103,9 @@ export type LeaderSprintHealth = {
     endDate: string | null
     goal: string | null
   } | null
+  sprintName: string | null
+  sprintStartDate: string | null
+  sprintEndDate: string | null
   totalTasks: number
   counts: {
     done: number
@@ -98,6 +114,7 @@ export type LeaderSprintHealth = {
     todo: number
   }
   scopeCreepCount: number
+  scopeCreepPercent: number
   staleCount: number
   overdueCount: number
   totalRemainingSeconds: number
@@ -166,13 +183,21 @@ export function formatJqlUsernameList(usernames: readonly string[]): string {
   return unique.join(', ')
 }
 
-export function buildTeamWorkloadJql(projectKey: string, memberUsernames: readonly string[]): string {
+export function buildTeamWorkloadJql(
+  projectKey: string,
+  memberUsernames: readonly string[],
+  options?: { includeWasIn?: boolean },
+): string {
   const safeProject = escapeJqlString(projectKey.trim().toUpperCase())
   const memberList = formatJqlUsernameList(memberUsernames)
   if (!memberList) {
     return `project = "${safeProject}" AND sprint in openSprints() ORDER BY priority DESC, updated DESC`
   }
-  return `project = "${safeProject}" AND assignee in (${memberList}) AND (sprint in openSprints() OR statusCategory != Done) ORDER BY priority DESC, updated DESC`
+  const includeWasIn = options?.includeWasIn ?? true
+  if (!includeWasIn) {
+    return `project = "${safeProject}" AND assignee in (${memberList}) AND (sprint in openSprints() OR statusCategory != Done) ORDER BY priority DESC, updated DESC`
+  }
+  return `project = "${safeProject}" AND ((assignee in (${memberList}) AND (sprint in openSprints() OR statusCategory != Done)) OR (sprint in openSprints() AND assignee WAS IN (${memberList}))) ORDER BY priority DESC, updated DESC`
 }
 
 export function buildBaTriageJql(
@@ -261,17 +286,19 @@ export function mapRawLeaderIssue(input: {
     asSeconds(fields.timespent) || asSeconds(tracking?.timeSpentSeconds)
 
   const sprints = input.sprintFieldId ? extractSprints(fields[input.sprintFieldId]) : []
-  const inActiveSprint = sprints.some((sprint) => (sprint.state ?? '').toUpperCase() === 'ACTIVE')
+  const activeSprintObj = sprints.find((sprint) => (sprint.state ?? '').toUpperCase() === 'ACTIVE') ?? null
+  const inOpenSprint = Boolean(activeSprintObj)
+  const sprintName = (activeSprintObj?.name || sprints[0]?.name || '').trim() || undefined
 
-  const createdMs = created ? parseJiraStarted(created)?.getTime() ?? null : null
+  const createdMs = parseTimestampInTimezoneOffset(created)
   const isScopeCreep = Boolean(
-    inActiveSprint &&
+    inOpenSprint &&
       input.activeSprintStartMs != null &&
       createdMs != null &&
       createdMs > input.activeSprintStartMs,
   )
 
-  const updatedMs = updated ? parseJiraStarted(updated)?.getTime() ?? null : null
+  const updatedMs = parseTimestampInTimezoneOffset(updated)
   const idleDays = updatedMs != null ? daysBetween(updatedMs, input.nowMs) : 0
   const isStaleInProgress = statusBucket === 'in_progress' && idleDays >= input.thresholds.staleInProgressDays
   const isStaleReview = statusBucket === 'waiting_qa' && idleDays >= input.thresholds.staleReviewDays
@@ -294,7 +321,7 @@ export function mapRawLeaderIssue(input: {
 
   const leaderActionReasons = evaluateLeaderTaskActionReasons({
     statusBucket,
-    inActiveSprint,
+    inActiveSprint: inOpenSprint,
     isStaleReview,
     staleDays: isStale ? idleDays : 0,
     isOverdue,
@@ -322,7 +349,9 @@ export function mapRawLeaderIssue(input: {
     timeSpentSeconds,
     created,
     updated,
-    inActiveSprint,
+    inActiveSprint: inOpenSprint,
+    inOpenSprint,
+    ...(sprintName ? { sprintName } : {}),
     isScopeCreep,
     isStale,
     isStaleInProgress,
@@ -587,10 +616,62 @@ export function buildMemberCapacities(input: {
   return lanes
 }
 
+export function partitionLeaderBoardIssues(input: {
+  mappedIssues: readonly LeaderTaskCard[]
+  configuredMembers: readonly LeaderMemberConfig[]
+  nowMs?: number
+}): {
+  tasks: LeaderTaskCard[]
+  handedOffToQaIssues: LeaderHandedOffQaIssue[]
+  outsideSprintCount: number
+} {
+  const nowMs = input.nowMs ?? Date.now()
+  const configuredSet = new Set(
+    input.configuredMembers.map((m) => m.username.trim().toLowerCase()).filter(Boolean),
+  )
+  const restrictToConfigured = configuredSet.size > 0
+  const tasks: LeaderTaskCard[] = []
+  const handedOffToQaIssues: LeaderHandedOffQaIssue[] = []
+  const seen = new Set<string>()
+
+  for (const card of input.mappedIssues) {
+    if (seen.has(card.key)) continue
+    seen.add(card.key)
+    if (!restrictToConfigured) {
+      tasks.push(card)
+      continue
+    }
+    const assigneeLower = (card.assigneeUsername ?? '').trim().toLowerCase()
+    if (assigneeLower && configuredSet.has(assigneeLower)) {
+      tasks.push(card)
+      continue
+    }
+    if (card.inOpenSprint && assigneeLower) {
+      const updatedMs = parseTimestampInTimezoneOffset(card.updated)
+      const waitingDays = updatedMs != null ? daysBetween(updatedMs, nowMs) : 0
+      handedOffToQaIssues.push({
+        ...card,
+        currentHolderUsername: card.assigneeUsername,
+        currentHolderDisplayName: card.assigneeDisplayName,
+        waitingDays,
+      })
+    }
+  }
+
+  const outsideSprintCount = tasks.filter((t) => !t.inOpenSprint && t.statusBucket !== 'done').length
+  return { tasks, handedOffToQaIssues, outsideSprintCount }
+}
+
 export function buildSprintHealth(
   sprint: ParsedSprint | null,
   tasks: readonly LeaderTaskCard[],
+  handedOffToQaIssues: readonly LeaderHandedOffQaIssue[] = [],
 ): LeaderSprintHealth {
+  const combined = handedOffToQaIssues.length > 0 ? [...tasks, ...handedOffToQaIssues] : [...tasks]
+  const openSprintTasks = sprint ? combined.filter((t) => t.inOpenSprint) : []
+  const scopeTasks = sprint && openSprintTasks.length > 0 ? openSprintTasks : combined
+  const hasSprintStart = Boolean(sprint?.startDate && parseTimestampInTimezoneOffset(sprint.startDate) != null)
+
   let done = 0
   let waitingQa = 0
   let inProgress = 0
@@ -600,19 +681,22 @@ export function buildSprintHealth(
   let overdueCount = 0
   let totalRemainingSeconds = 0
 
-  for (const task of tasks) {
+  for (const task of scopeTasks) {
     if (task.statusBucket === 'done') done += 1
     else if (task.statusBucket === 'waiting_qa') waitingQa += 1
     else if (task.statusBucket === 'in_progress') inProgress += 1
     else todo += 1
 
-    if (task.isScopeCreep) scopeCreepCount += 1
+    if (hasSprintStart && task.isScopeCreep) scopeCreepCount += 1
     if (task.statusBucket !== 'done') {
       totalRemainingSeconds += task.remainingEstimateSeconds
       if (task.isStale) staleCount += 1
       if (task.isOverdue) overdueCount += 1
     }
   }
+
+  const totalTasks = scopeTasks.length
+  const scopeCreepPercent = totalTasks > 0 && hasSprintStart ? Math.round((scopeCreepCount / totalTasks) * 100) : 0
 
   return {
     sprint: sprint
@@ -625,9 +709,13 @@ export function buildSprintHealth(
           goal: sprint.goal,
         }
       : null,
-    totalTasks: tasks.length,
+    sprintName: sprint?.name ?? null,
+    sprintStartDate: sprint?.startDate ?? null,
+    sprintEndDate: sprint?.endDate ?? null,
+    totalTasks,
     counts: { done, waitingQa, inProgress, todo },
     scopeCreepCount,
+    scopeCreepPercent,
     staleCount,
     overdueCount,
     totalRemainingSeconds,
