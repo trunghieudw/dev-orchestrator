@@ -77,6 +77,23 @@
     --heat-2: #93c5fd;
     --heat-3: #3b82f6;
     --heat-4: #1d8bf1;
+
+    /* Sliding Tabs (Grok Build Underline + Slim Pill) */
+    --tab-underline-border: rgba(9, 9, 11, 0.08);
+    --tab-underline-indicator: #09090b;
+    --tab-pill-bg: rgba(24, 24, 27, 0.055);
+    --tab-pill-border: rgba(9, 9, 11, 0.06);
+    --tab-pill-thumb: #ffffff;
+    --tab-pill-thumb-ring: rgba(9, 9, 11, 0.05);
+  }
+
+  .dark {
+    --tab-underline-border: rgba(255, 255, 255, 0.08);
+    --tab-underline-indicator: #ffffff;
+    --tab-pill-bg: rgba(255, 255, 255, 0.06);
+    --tab-pill-border: rgba(255, 255, 255, 0.08);
+    --tab-pill-thumb: #27272a;
+    --tab-pill-thumb-ring: rgba(255, 255, 255, 0.09);
   }
 
   html,
@@ -174,6 +191,7 @@
     line-height: 18px;
     color: var(--muted);
     cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .side-link:hover:not([aria-pressed='true']) {
@@ -269,6 +287,11 @@
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .scroll-stable {
+    scrollbar-gutter: stable;
   }
 
   .fill-view {
@@ -523,6 +546,7 @@
     background: transparent;
     color: var(--muted);
     cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .icon-btn:hover:not(:disabled) {
@@ -575,6 +599,7 @@
     line-height: 16px;
     color: var(--muted);
     cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .seg > button:hover:not([aria-pressed='true']) {
@@ -1208,4 +1233,29 @@
   border-radius: 999px;
   background: var(--line-strong);
   background-clip: padding-box;
+}
+
+@keyframes panelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.panel-enter,
+.settings-panel-active,
+.pane-body {
+  animation: panelEnter 170ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-enter,
+  .settings-panel-active,
+  .pane-body {
+    animation: none;
+  }
 }

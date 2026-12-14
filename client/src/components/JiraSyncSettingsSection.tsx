@@ -17,6 +17,7 @@ import {
 } from '../jira-sync-settings'
 import { parseSyncConfig } from '../live-sync'
 import { JIRA_SYNC_EVENT_TYPES, type JiraSyncConfig, type JiraSyncConfigPatch, type JiraSyncStatus } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 
 type Props = {
   reloadKey: number
@@ -272,19 +273,21 @@ export function JiraSyncSettingsSection({ reloadKey, onNotify }: Props) {
         </RowShell>
 
         <RowShell icon={Clock} title="Chu kỳ đồng bộ" subtitle="Khi cửa sổ bị ẩn, server tự giãn nhịp còn 3–5 phút">
-          <div className="seg shrink-0" role="group" aria-label="Chu kỳ đồng bộ">
-            {JIRA_SYNC_INTERVAL_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={config.intervalSec === option.value}
-                disabled={saving}
-                onClick={() => void save({ intervalSec: option.value }, `Đã đặt chu kỳ ${option.label}`)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <SlidingTabs
+            variant="pill"
+            value={String(config.intervalSec)}
+            onChange={(nextValue) => {
+              const option = JIRA_SYNC_INTERVAL_OPTIONS.find((item) => String(item.value) === nextValue)
+              if (option) void save({ intervalSec: option.value }, `Đã đặt chu kỳ ${option.label}`)
+            }}
+            ariaLabel="Chu kỳ đồng bộ"
+            className="shrink-0"
+            options={JIRA_SYNC_INTERVAL_OPTIONS.map((option) => ({
+              id: String(option.value),
+              label: option.label,
+              disabled: saving,
+            }))}
+          />
         </RowShell>
 
         <RowShell

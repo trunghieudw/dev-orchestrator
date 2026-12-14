@@ -17,6 +17,7 @@ import {
 import { todayIso } from './DailyLogworkPage'
 import { ConfirmModal } from './ConfirmModal'
 import { DatePicker } from './DatePicker'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 type CalendarMode = 'week' | 'prev-week' | 'sprint'
@@ -347,17 +348,12 @@ export function ReportSprintPage({ reloadKey, onNotify, onFillGap, onOpenTask, a
   const thisWeek = weekContaining(today)
   const sprintHasDates = Boolean(sprintCalendarDate(sprint?.sprint?.startDate) && sprintCalendarDate(sprint?.sprint?.endDate))
   const activeMode: CalendarMode | null = mode === 'sprint' && sprintHasDates ? 'sprint' : mode === 'prev-week' ? 'prev-week' : range?.from === thisWeek.from && range?.to === thisWeek.to ? 'week' : null
-  const modeButton = (id: CalendarMode, label: string, onClick: () => void) => (
-    <button type="button" aria-pressed={activeMode === id} onClick={onClick}>
-      {label}
-    </button>
-  )
   const dayCount = report?.days.length ?? 0
   const wideStrip = dayCount > 14
 
   return (
     <div className="fill-view">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
         <div className="frame flex flex-col gap-4 px-4 py-4">
           <section className="panel p-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
@@ -385,18 +381,28 @@ export function ReportSprintPage({ reloadKey, onNotify, onFillGap, onOpenTask, a
               <button type="button" onClick={() => chooseDate(shiftIso(today, -1))} className="btn">
                 Hôm qua
               </button>
-              <div className="seg">
-                {modeButton('week', 'Tuần này', () => {
-                  setMode('week')
-                  setSelectedDate(today)
-                })}
-                {modeButton('prev-week', 'Tuần trước', () => {
-                  const current = weekContaining(today)
-                  setMode('prev-week')
-                  setSelectedDate(shiftIso(current.from, -7))
-                })}
-                {modeButton('sprint', 'Theo Sprint', () => setMode('sprint'))}
-              </div>
+              <SlidingTabs
+                variant="pill"
+                value={activeMode}
+                onChange={(nextMode) => {
+                  if (nextMode === 'week') {
+                    setMode('week')
+                    setSelectedDate(today)
+                  } else if (nextMode === 'prev-week') {
+                    const current = weekContaining(today)
+                    setMode('prev-week')
+                    setSelectedDate(shiftIso(current.from, -7))
+                  } else {
+                    setMode('sprint')
+                  }
+                }}
+                ariaLabel="Khoảng thời gian xem logwork"
+                options={[
+                  { id: 'week', label: 'Tuần này' },
+                  { id: 'prev-week', label: 'Tuần trước' },
+                  { id: 'sprint', label: 'Theo Sprint' },
+                ]}
+              />
             </div>
 
             {mode === 'sprint' && !sprintLoading && !(sprintCalendarDate(sprint?.sprint?.startDate) && sprintCalendarDate(sprint?.sprint?.endDate)) ? (
@@ -662,13 +668,13 @@ function SprintSection({
           ) : null}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <div className="seg">
-              {FILTERS.map((item) => (
-                <button key={item.id} type="button" aria-pressed={filter === item.id} onClick={() => onFilter(item.id)}>
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              variant="pill"
+              value={filter}
+              onChange={onFilter}
+              options={FILTERS}
+              ariaLabel="Lọc danh sách công việc trong sprint"
+            />
             <input
               value={search}
               onChange={(event) => onSearch(event.target.value)}

@@ -9,6 +9,7 @@ import {
 } from '../notification-inbox'
 import { isQuickDndVisible, quickDndLabel, type QuickDndState } from '../quick-dnd'
 import type { JiraNotificationItem } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 
 type Props = {
   open: boolean
@@ -131,22 +132,16 @@ export function NotificationInboxPanel({
       {/* Filter Tabs */}
       {notifications.length > 0 ? (
         <div className="flex items-center justify-between gap-2 border-b border-[#F4F4F5] bg-[#FAFAFA] px-3.5 py-2">
-          <div className="seg-pill">
-            <button
-              type="button"
-              onClick={() => setFilter('all')}
-              className={filter === 'all' ? 'active' : undefined}
-            >
-              Tất cả ({notifications.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('unread')}
-              className={filter === 'unread' ? 'active' : undefined}
-            >
-              Chưa đọc ({unreadCount})
-            </button>
-          </div>
+          <SlidingTabs
+            variant="pill"
+            value={filter}
+            onChange={setFilter}
+            ariaLabel="Lọc hộp thư thông báo"
+            options={[
+              { id: 'all', label: `Tất cả (${notifications.length})` },
+              { id: 'unread', label: `Chưa đọc (${unreadCount})` },
+            ]}
+          />
           {unreadCount > 0 ? (
             <button
               type="button"
@@ -188,7 +183,7 @@ export function NotificationInboxPanel({
           </p>
         </div>
       ) : (
-        <ul className="min-h-0 flex-1 divide-y divide-[#F4F4F5] overflow-y-auto">
+        <ul key={filter} className="scroll-stable panel-enter min-h-0 flex-1 divide-y divide-[#F4F4F5] overflow-y-auto">
           {visibleItems.map((item) => {
             const visual = notificationEventVisual(item.type)
             return (

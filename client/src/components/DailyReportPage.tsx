@@ -627,7 +627,7 @@ export function DailyReportPage({ reloadKey, onNotify, onOpenTask, onCopiedRepor
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-white">
+    <div className="scroll-stable h-full overflow-y-auto bg-white">
       <div className="mx-auto max-w-[1280px] space-y-5 px-6 py-6 lg:px-8">
         {/* Header */}
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EBEBEB] pb-4">

@@ -39,6 +39,7 @@ import {
 import { formatNoteClock, liveNoteSeconds, parseSmartNoteCapture, showInTodayDrawer } from '../notes'
 import type { DevNote, SchedulerStatus } from '../types'
 import { todayIso } from './DailyLogworkPage'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
@@ -772,25 +773,19 @@ export function FloatingNoteAssistant({
           )}
 
           <div className="mt-2.5 flex items-center justify-between gap-2">
-            <div className="seg-pill bg-[#EFE9DC]">
-              {(
-                [
-                  { id: 'today', label: 'Hôm nay' },
-                  ...(activeIssueKey ? [{ id: 'context' as const, label: `Task (${todayContextCounts})` }] : []),
-                  { id: 'pinned', label: 'Ghim' },
-                  { id: 'all', label: 'Tất cả' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={tab === item.id}
-                  onClick={() => setTab(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              variant="pill"
+              value={tab}
+              onChange={setTab}
+              ariaLabel="Lọc sổ nhớ nhanh"
+              className="!bg-[#EFE9DC]"
+              options={[
+                { id: 'today', label: 'Hôm nay' },
+                ...(activeIssueKey ? [{ id: 'context' as const, label: `Task (${todayContextCounts})` }] : []),
+                { id: 'pinned', label: 'Ghim' },
+                { id: 'all', label: 'Tất cả' },
+              ]}
+            />
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#71717A]">
               <input
                 type="checkbox"
@@ -802,7 +797,7 @@ export function FloatingNoteAssistant({
           </div>
         </div>
 
-        <ul className="min-h-0 flex-1 divide-y divide-[#F0EBE0] overflow-y-auto px-4 py-1">
+        <ul key={tab} className="scroll-stable panel-enter min-h-0 flex-1 divide-y divide-[#F0EBE0] overflow-y-auto px-4 py-1">
           {filteredNotes.length === 0 ? (
             <li className="py-8 text-center text-[12.5px] text-[#71717A]">
               {tab === 'context' && activeIssueKey

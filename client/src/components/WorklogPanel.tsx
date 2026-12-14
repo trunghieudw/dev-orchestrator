@@ -22,6 +22,7 @@ import { toSafeHttpUrl } from '../utils/safe-url'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { ConfirmModal } from './ConfirmModal'
 import { DateTimePicker } from './DatePicker'
+import { SelectDropdown } from './SelectDropdown'
 import { StatusBadge } from './StatusBadge'
 
 type CommitChoice = {
@@ -793,9 +794,9 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
         </section>
 
         <section className="panel space-y-3 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="section-title">Bàn giao &amp; Cập nhật trạng thái</h2>
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+            <h2 className="section-title min-w-0 truncate">Bàn giao &amp; Cập nhật trạng thái</h2>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 disabled={conflictLoading}
@@ -861,8 +862,8 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
           </div>
 
           {conflictResult ? (
-            <div className="inset flex flex-wrap items-center justify-between gap-2 p-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inset flex flex-wrap items-center justify-between gap-2 p-2 text-xs sm:flex-nowrap">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 {conflictResult.repos.map((repo) => {
                   const meta = conflictStatusBadgeMeta(repo)
                   return (
@@ -873,7 +874,7 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
                 })}
               </div>
               {onOpenConflictModal ? (
-                <button type="button" onClick={onOpenConflictModal} className="btn btn-xs btn-ghost">
+                <button type="button" onClick={onOpenConflictModal} className="btn btn-xs btn-ghost shrink-0">
                   Xem chi tiết
                 </button>
               ) : null}
@@ -972,23 +973,25 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
             />
             Chuyển trạng thái ({issueMeta?.subtask ? 'Sub-task → Done' : 'Bug/US/Task → Chờ kiểm'})
           </label>
-          <select
+          <SelectDropdown
             value={transitionId}
             disabled={!doTransition || transitions.length === 0}
-            onChange={(event) => {
+            onChange={(val) => {
               setTransitionTouched(true)
-              setTransitionId(event.target.value)
+              setTransitionId(val)
             }}
-            className="field"
-          >
-            {transitions.length === 0 ? <option value="">Không có transition</option> : null}
-            {transitions.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-                {item.toName ? ` → ${item.toName}` : ''}
-              </option>
-            ))}
-          </select>
+            variant="field"
+            ariaLabel="Chọn trạng thái chuyển"
+            placeholder="Không có transition"
+            options={
+              transitions.length === 0
+                ? [{ value: '', label: 'Không có transition', disabled: true }]
+                : transitions.map((item) => ({
+                    value: item.id,
+                    label: `${item.name}${item.toName ? ` → ${item.toName}` : ''}`,
+                  }))
+            }
+          />
 
           <div className="space-y-2">
             <label className="check">
@@ -1137,15 +1140,15 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
             </>
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-2.5">
-            <span className="text-[11px] text-[#71717A]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-2.5 sm:flex-nowrap">
+            <span className="min-w-0 flex-1 text-[11px] text-[#71717A]">
               Đã logwork rồi? Cập nhật trạng thái / đổi người kiểm trực tiếp không cần ghi thêm giờ.
             </span>
             <button
               type="button"
               disabled={handoffSending || !hasDirectHandoffAction}
               onClick={() => void runDirectHandoff()}
-              className="btn btn-xs btn-primary shrink-0"
+              className="btn btn-xs btn-primary shrink-0 whitespace-nowrap"
             >
               {handoffSending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send size={12} strokeWidth={1.5} />}
               <span>
@@ -1221,18 +1224,21 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
                             className="mt-1"
                           />
                         </div>
-                        <label className="label">
+                        <div className="label">
                           Remaining
-                          <select
+                          <SelectDropdown
                             value={editAdjust}
-                            onChange={(event) => setEditAdjust(event.target.value as 'auto' | 'leave' | 'new')}
-                            className="field mt-1"
-                          >
-                            <option value="auto">auto — tự trừ</option>
-                            <option value="leave">leave — giữ nguyên</option>
-                            <option value="new">new — đặt mới</option>
-                          </select>
-                        </label>
+                            onChange={(val) => setEditAdjust(val as 'auto' | 'leave' | 'new')}
+                            variant="field"
+                            ariaLabel="Cách trừ remaining"
+                            className="mt-1"
+                            options={[
+                              { value: 'auto', label: 'auto — tự trừ' },
+                              { value: 'leave', label: 'leave — giữ nguyên' },
+                              { value: 'new', label: 'new — đặt mới' },
+                            ]}
+                          />
+                        </div>
                       </div>
                       {editAdjust === 'new' ? (
                         <label className="label">

@@ -25,6 +25,7 @@ import {
   summarizeLeaderActionResult,
 } from '../utils/leader-board'
 import { DatePicker } from './DatePicker'
+import { SelectDropdown } from './SelectDropdown'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
@@ -215,7 +216,7 @@ export function LeaderDispatchDrawer({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+        <div className="scroll-stable flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {item.missingEstimate || item.missingDueDate ? (
             <div className="flex flex-wrap items-center gap-2 rounded-[12px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
               <AlertTriangle size={14} strokeWidth={1.6} className="shrink-0" />
@@ -328,22 +329,20 @@ export function LeaderDispatchDrawer({
               2. Điều phối Priority / Due Date / Trạng thái (tùy chọn)
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block space-y-1">
+              <div className="block space-y-1">
                 <span className="block text-[11.5px] text-[#52525B] dark:text-zinc-400">Priority</span>
-                <select
+                <SelectDropdown
                   value={priorityName}
                   disabled={loadingMeta}
-                  onChange={(e) => setPriorityName(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-[#E2E2E2] bg-white px-2.5 text-[12.5px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                >
-                  <option value="">Giữ nguyên ({item.priority || 'Mặc định'})</option>
-                  {priorities.map((p) => (
-                    <option key={p.id} value={p.name}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={setPriorityName}
+                  variant="field"
+                  ariaLabel="Chọn Priority"
+                  options={[
+                    { value: '', label: `Giữ nguyên (${item.priority || 'Mặc định'})` },
+                    ...priorities.map((p) => ({ value: p.name, label: p.name })),
+                  ]}
+                />
+              </div>
 
               <div className="space-y-1">
                 <span className="block text-[11.5px] text-[#52525B] dark:text-zinc-400">Due Date</span>
@@ -357,24 +356,26 @@ export function LeaderDispatchDrawer({
               </div>
             </div>
 
-            <label className="block space-y-1">
+            <div className="block space-y-1">
               <span className="block text-[11.5px] text-[#52525B] dark:text-zinc-400">
                 Chuyển trạng thái ngay sau khi giao (nếu cần)
               </span>
-              <select
+              <SelectDropdown
                 value={transitionId}
                 disabled={loadingMeta || !canTransition}
-                onChange={(e) => setTransitionId(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[#E2E2E2] bg-white px-2.5 text-[12.5px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="">Giữ nguyên ({item.statusName})</option>
-                {transitions.map((tr) => (
-                  <option key={tr.id} value={tr.id}>
-                    → {tr.name} {tr.toName && tr.toName !== tr.name ? `(${tr.toName})` : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={setTransitionId}
+                variant="field"
+                ariaLabel="Chuyển trạng thái"
+                options={[
+                  { value: '', label: `Giữ nguyên (${item.statusName})` },
+                  ...transitions.map((tr) => ({
+                    value: tr.id,
+                    label: `→ ${tr.name}`,
+                    meta: tr.toName && tr.toName !== tr.name ? tr.toName : undefined,
+                  })),
+                ]}
+              />
+            </div>
           </div>
 
           {/* Ghi chú bàn giao có cấu trúc */}

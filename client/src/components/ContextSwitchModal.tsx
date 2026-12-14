@@ -18,6 +18,7 @@ import {
   saveWipSnapshot,
 } from '../api/client'
 import type { WipSnapshot, WipSnapshotListResponse } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
@@ -188,7 +189,7 @@ export function ContextSwitchModal({
         className="flex max-h-[88vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[14px] border border-[#EBEBEB] bg-white text-[#111111]"
       >
         {/* Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EBEBEB] px-5 py-4">
+        <header className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-2">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F5F5F5] text-[#111111]">
               <Archive size={16} strokeWidth={1.5} />
@@ -224,30 +225,31 @@ export function ContextSwitchModal({
         </header>
 
         {/* Tab Switcher */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#F4F4F5] px-5 py-2.5">
-          <div className="seg-pill">
-            <button type="button" aria-pressed={tab === 'save'} onClick={() => setTab('save')}>
-              Tạm cất việc này
-            </button>
-            <button type="button" aria-pressed={tab === 'restore'} onClick={() => setTab('restore')}>
-              Quay lại làm tiếp
-              {savedSnapshots.length > 0 ? (
-                <span className="ml-1.5 rounded-full bg-[#18181B] px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-white">
-                  {savedSnapshots.length}
-                </span>
-              ) : null}
-            </button>
-          </div>
-        </div>
+        <SlidingTabs
+          variant="underline"
+          value={tab}
+          onChange={setTab}
+          ariaLabel="Chế độ tạm cất hoặc khôi phục WIP"
+          className="px-5 pt-1.5"
+          options={[
+            { id: 'save', label: 'Tạm cất việc này' },
+            {
+              id: 'restore',
+              label: 'Quay lại làm tiếp',
+              badge: savedSnapshots.length > 0 ? savedSnapshots.length : null,
+            },
+          ]}
+        />
 
         {/* Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="scroll-stable min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {error ? (
             <div className="mb-4 rounded-[12px] border border-[var(--badge-danger-border)] bg-[var(--badge-danger-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--badge-danger-text)]">
               {error}
             </div>
           ) : null}
 
+          <div key={tab} className="panel-enter">
           {tab === 'save' ? (
             <form onSubmit={(event) => void handleSave(event)} className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-[150px_minmax(0,1fr)]">
@@ -455,6 +457,7 @@ export function ContextSwitchModal({
               ) : null}
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>,

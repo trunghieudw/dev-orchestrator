@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { isInProgressStatus } from '../task-priority'
 import { jiraStatusTone } from '../semantic'
 import type { AuditRange, CheckState, TaskAuditSummary, TaskSummary, TimerView } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 export type InboxMode = 'active' | 'done'
@@ -149,38 +150,17 @@ export function TaskInbox({
       <div className="shrink-0 space-y-2.5 border-b border-[var(--line)] px-4 py-3">
         {/* Segmented Pill Control: Đang làm / Đã làm + Refresh */}
         <div className="flex items-center gap-1.5">
-          <div
-            className="grid flex-1 grid-cols-2 rounded-full bg-[#EAEAEA] p-0.5 text-xs font-medium"
-            role="tablist"
-            aria-label="Chế độ danh sách task"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'active'}
-              onClick={() => onModeChange('active')}
-              className={`rounded-full px-3 py-1 transition-colors ${
-                mode === 'active'
-                  ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                  : 'text-[#52525B] hover:text-[#111111]'
-              }`}
-            >
-              Đang làm
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'done'}
-              onClick={() => onModeChange('done')}
-              className={`rounded-full px-3 py-1 transition-colors ${
-                mode === 'done'
-                  ? 'bg-[#FFFFFF] text-[#111111] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                  : 'text-[#52525B] hover:text-[#111111]'
-              }`}
-            >
-              Đã làm
-            </button>
-          </div>
+          <SlidingTabs
+            variant="pill"
+            fullWidth
+            value={mode}
+            onChange={onModeChange}
+            ariaLabel="Chế độ danh sách task"
+            options={[
+              { id: 'active', label: 'Đang làm' },
+              { id: 'done', label: 'Đã làm' },
+            ]}
+          />
           {onRefresh ? (
             <button
               type="button"
@@ -230,25 +210,14 @@ export function TaskInbox({
         </form>
 
         {mode === 'done' ? (
-          <div className="flex items-center gap-1">
-            {DONE_RANGES.map((item) => {
-              const active = doneRange === item.id
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onDoneRangeChange(item.id)}
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-                    active
-                      ? 'bg-[#18181B] text-white'
-                      : 'bg-[#F5F5F5] text-[#52525B] hover:bg-[#EBEBEB] hover:text-[#111111]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              )
-            })}
-          </div>
+          <SlidingTabs
+            variant="pill"
+            fullWidth
+            value={doneRange}
+            onChange={onDoneRangeChange}
+            ariaLabel="Khoảng thời gian task đã hoàn thành"
+            options={DONE_RANGES}
+          />
         ) : null}
       </div>
 
@@ -259,7 +228,7 @@ export function TaskInbox({
               {filteredActive.length} task · {inProgressCount} đang làm · {updatedTodayCount} mới hôm nay
             </p>
           ) : null}
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
             {loading ? (
               <div className="meta flex items-center gap-2 px-4 py-3">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Đang tải inbox
@@ -330,7 +299,7 @@ export function TaskInbox({
               {filteredDone.length} task đã làm / chờ kiểm · 4 chấm: Staging · Log · QA · API
             </p>
           ) : null}
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
             {doneLoading ? (
               <div className="meta flex items-center gap-2 px-4 py-3">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Đang soát task đã làm...

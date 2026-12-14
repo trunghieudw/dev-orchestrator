@@ -89,7 +89,7 @@ export function QuickNoteDrawer({ open, notesTick, onClose, onNotesChanged, onNo
           <h2 className="text-[14px] font-medium text-[#111]">Ghi nhanh</h2>
           <button type="button" onClick={onClose} className="btn btn-ghost ml-auto">Đóng</button>
         </div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
+        <div className="scroll-stable min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
           <form
             onSubmit={(event) => {
               event.preventDefault()

@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
 import type { DailyConfig } from '../types'
 import { DatePicker } from './DatePicker'
+import { SelectDropdown } from './SelectDropdown'
 
 const DAY_LABELS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 
@@ -138,7 +139,7 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
         {loading || !config ? (
           <p className="meta px-4 py-4">Đang tải cấu hình...</p>
         ) : (
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 text-[13px]">
+          <div className="scroll-stable min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 text-[13px]">
             <label className="label">
               Mục tiêu (giờ)
               <input
@@ -206,17 +207,20 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
               <input type="checkbox" checked={config.autoEnabled} onChange={(event) => patch({ autoEnabled: event.target.checked })} />
               Bật lịch tự động
             </label>
-            <label className="label">
+            <div className="label">
               Chế độ
-              <select
+              <SelectDropdown
                 value={config.autoMode}
-                onChange={(event) => patch({ autoMode: event.target.value as DailyConfig['autoMode'] })}
-                className="field mt-1"
-              >
-                <option value="remind_only">Chỉ nhắc — không ghi Jira</option>
-                <option value="auto_submit">Tự ghi Jira</option>
-              </select>
-            </label>
+                onChange={(val) => patch({ autoMode: val as DailyConfig['autoMode'] })}
+                variant="field"
+                ariaLabel="Chế độ lịch tự động"
+                className="mt-1"
+                options={[
+                  { value: 'remind_only', label: 'Chỉ nhắc — không ghi Jira' },
+                  { value: 'auto_submit', label: 'Tự ghi Jira' },
+                ]}
+              />
+            </div>
             <p className="meta">
               Mặc định chỉ nhắc. Tự ghi bỏ qua ngày nghỉ, ngày trong danh sách bỏ qua, và ngày không có commit, timer hoặc worklog nếu bật yêu cầu hoạt động.
             </p>
@@ -265,18 +269,21 @@ export function AutoConfigDrawer({ onClose, onSaved, onNotify }: Props) {
               />
               Không vượt remaining estimate
             </label>
-            <label className="label">
+            <div className="label">
               Cách trừ estimate
-              <select
+              <SelectDropdown
                 value={config.defaultAdjustEstimate}
-                onChange={(event) => patch({ defaultAdjustEstimate: event.target.value as DailyConfig['defaultAdjustEstimate'] })}
-                className="field mt-1"
-              >
-                <option value="auto">auto — tự trừ</option>
-                <option value="leave">leave — giữ nguyên</option>
-                <option value="new">new — đặt mới</option>
-              </select>
-            </label>
+                onChange={(val) => patch({ defaultAdjustEstimate: val as DailyConfig['defaultAdjustEstimate'] })}
+                variant="field"
+                ariaLabel="Cách trừ estimate"
+                className="mt-1"
+                options={[
+                  { value: 'auto', label: 'auto — tự trừ' },
+                  { value: 'leave', label: 'leave — giữ nguyên' },
+                  { value: 'new', label: 'new — đặt mới' },
+                ]}
+              />
+            </div>
             <label className="label">
               Task dự phòng khi vượt estimate
               <input

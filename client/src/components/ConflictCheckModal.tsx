@@ -16,6 +16,7 @@ import {
 import { checkGitConflicts, errorText } from '../api/client'
 import type { BadgeTone } from '../semantic'
 import type { ConflictCheckResponse, ConflictFileDetail, RepoConflictCheckResult } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 export function conflictStatusBadgeMeta(
@@ -361,22 +362,20 @@ export function ConflictCheckModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="seg-pill" aria-label="Nhánh đích MR">
-              {(['origin/staging', 'origin/develop'] as const).map((branch) => (
-                <button
-                  key={branch}
-                  type="button"
-                  disabled={loading}
-                  aria-pressed={targetBranch === branch}
-                  onClick={() => {
-                    setTargetBranch(branch)
-                    void runCheck(fetchOrigin, branch)
-                  }}
-                >
-                  {branch.replace(/^origin\//, '')}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              variant="pill"
+              value={targetBranch}
+              onChange={(branch) => {
+                setTargetBranch(branch)
+                void runCheck(fetchOrigin, branch)
+              }}
+              ariaLabel="Nhánh đích MR"
+              options={(['origin/staging', 'origin/develop'] as const).map((branch) => ({
+                id: branch,
+                label: branch.replace(/^origin\//, ''),
+                disabled: loading,
+              }))}
+            />
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#52525B]">
               <input
                 type="checkbox"
@@ -407,7 +406,7 @@ export function ConflictCheckModal({
         </header>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div className="scroll-stable min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
           {error ? (
             <div className="rounded-[12px] border border-[var(--badge-danger-border)] bg-[var(--badge-danger-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--badge-danger-text)]">
               {error}
