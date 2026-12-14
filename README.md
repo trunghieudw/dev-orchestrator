@@ -151,7 +151,7 @@ On first launch, **Welcome Onboarding** walks you through connecting Jira Data C
 | [docs/documentation-map.md](./docs/documentation-map.md) | Everyone | Documentation map & source-of-truth hierarchy |
 | [docs/architecture.md](./docs/architecture.md) | Developers & Maintainers | Single-Server Mode, `%USERPROFILE%\.dev-orchestrator\`, services & build stamp |
 | [docs/development.md](./docs/development.md) | Contributors | Prerequisites, dev/prod modes, Clean Machine Testing, signing scripts |
-| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `1.2.5-beta.1` feature matrix & pending smoke tests |
+| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `v1.2.5` (Stable) feature matrix & smoke-test results |
 | [DESIGN.md](./DESIGN.md) | UI Designers & Frontend Devs | Grok Monochrome Tonal Minimalism design contract |
 | [AGENTS.md](./AGENTS.md) | AI Coding Agents & Cursor | Engineering invariants, Zero-Leak rules, and required CI gates |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Contributors | Branching, Conventional Commits, and PR checklist |
