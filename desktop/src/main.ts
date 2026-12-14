@@ -676,7 +676,11 @@ if (singleInstanceLock) {
       assertTrustedIpcSender(event, serverRunner.getPort())
       const patch = parseSettingsPatch(rawPatch)
       if (!desktopSettingsWritable) {
-        return loadSafeDesktopSettings()
+        if (patch.updateChannel) {
+          updater?.applyChannel(patch.updateChannel)
+        }
+        const safe = loadSafeDesktopSettings()
+        return patch.updateChannel ? { ...safe, updateChannel: patch.updateChannel } : safe
       }
       const next = writeDesktopSettings(patch, homeDir)
       if (patch.autoLaunch !== undefined) {

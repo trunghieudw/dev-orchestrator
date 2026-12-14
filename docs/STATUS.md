@@ -6,7 +6,7 @@ This document tracks what is **verified and shipped**, what is **in beta testing
 
 ## Current Beta Release Candidate (`1.2.5-beta.1` on `main`)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**447/447 tests passing across 122 suites**: 272 server + 131 client + 44 desktop), `npm run build`, `npm run desktop:build`, and `npm run verify:zero-leak`:
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**448/448 tests passing across 122 suites**: 272 server + 132 client + 44 desktop), `npm run build`, `npm run desktop:build`, and `npm run verify:zero-leak`:
 
 | Area | Status | Notes |
 |---|---|---|

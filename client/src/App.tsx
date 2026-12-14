@@ -895,7 +895,7 @@ function AppContent() {
   if (activeStorageGuard && !activeStorageGuard.ok) {
     return (
       <>
-        <StorageGuardScreen guard={activeStorageGuard} about={aboutInfo} onNotify={notify} />
+        <StorageGuardScreen guard={activeStorageGuard} about={aboutInfo} desktop={desktop} onNotify={notify} />
         {toast ? (
           <div
             role={toast.tone === 'err' ? 'alert' : 'status'}
