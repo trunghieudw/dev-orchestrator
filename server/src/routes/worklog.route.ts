@@ -16,6 +16,7 @@ import {
   updateWorklog,
 } from '../services/jira.service'
 import { invalidateActivityCache } from '../services/activity.service'
+import { invalidateLeaderBoardCache, invalidateLeaderComplianceCache } from '../services/leader-board.service'
 import { getTaskCommits, getTaskQaHandoff } from '../services/git.service'
 import { buildTaskApiEvidence } from '../services/api-test.service'
 import { applyTimerAction, listTimers } from '../services/timer.service'
@@ -203,6 +204,8 @@ worklogRouter.post('/tasks/:key/worklogs', async (req, res, next) => {
 
     res.json(payload)
     invalidateActivityCache()
+    invalidateLeaderBoardCache()
+    invalidateLeaderComplianceCache()
   } catch (error) {
     reject(error, next)
   }
@@ -226,6 +229,8 @@ worklogRouter.put('/tasks/:key/worklogs/:worklogId', async (req, res, next) => {
       newEstimate: body.adjustEstimate === 'new' ? body.newEstimate?.trim() : undefined,
     })
     invalidateActivityCache()
+    invalidateLeaderBoardCache()
+    invalidateLeaderComplianceCache()
     res.json({ worklog })
   } catch (error) {
     reject(error, next)
@@ -236,6 +241,8 @@ worklogRouter.delete('/tasks/:key/worklogs/:worklogId', async (req, res, next) =
   try {
     await withActiveSubmission(() => deleteWorklog(req.params.key, req.params.worklogId))
     invalidateActivityCache()
+    invalidateLeaderBoardCache()
+    invalidateLeaderComplianceCache()
     res.json({ ok: true })
   } catch (error) {
     reject(error, next)
@@ -265,6 +272,7 @@ worklogRouter.post('/tasks/:key/handoff', async (req, res, next) => {
     const body = directHandoffSchema.parse(req.body ?? {})
     const result = await executeDirectHandoff(req.params.key, body)
     invalidateActivityCache()
+    invalidateLeaderBoardCache()
     res.json(result)
   } catch (error) {
     reject(error, next)

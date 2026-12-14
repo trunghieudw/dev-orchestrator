@@ -149,6 +149,37 @@ export function jiraStartedLocalDate(started: string | null | undefined): string
   return localDateString(date)
 }
 
+export const DEFAULT_LOCAL_OFFSET_MINUTES = 7 * 60
+
+/**
+ * Chuẩn hóa mốc thời gian sang ngày YYYY-MM-DD tại múi giờ cố định (mặc định +0700),
+ * đảm bảo không lệch ngày giữa môi trường Windows +0700 và CI UTC.
+ */
+export function dateInTimezoneOffset(
+  input: Date | number | string | null | undefined,
+  offsetMinutes = DEFAULT_LOCAL_OFFSET_MINUTES,
+): string | null {
+  if (input == null) return null
+  if (typeof input === 'string') {
+    const trimmed = input.trim()
+    if (!trimmed) return null
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
+    const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+    const parsed = parseJiraStarted(trimmed)
+    if (!parsed) return null
+    if (!hasExplicitTz) {
+      return trimmed.slice(0, 10)
+    }
+    const shifted = new Date(parsed.getTime() + offsetMinutes * 60_000)
+    return `${String(shifted.getUTCFullYear()).padStart(4, '0')}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+  }
+
+  const date = input instanceof Date ? input : new Date(input)
+  if (Number.isNaN(date.getTime())) return null
+  const shifted = new Date(date.getTime() + offsetMinutes * 60_000)
+  return `${String(shifted.getUTCFullYear()).padStart(4, '0')}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+}
+
 export function ensureJiraDcTimestamp(input: string): string {
   const date = parseJiraStarted(input)
   if (!date) fail('started không hợp lệ')

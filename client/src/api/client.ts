@@ -27,10 +27,12 @@ import type {
   KeyValueEntry,
   JwtMeta,
   LeaderActionResult,
+  LeaderBoardFilter,
   LeaderBoardResponse,
   LeaderCapabilities,
   LeaderDispatchBody,
   LeaderJiraUser,
+  LeaderLogworkComplianceResponse,
   LeaderModeConfig,
   LeaderPriorityOption,
   LeaderQuickActionBody,
@@ -686,12 +688,29 @@ export function getLeaderCapabilities(params?: {
 export function getLeaderBoard(params?: {
   projectKey?: string
   refresh?: boolean
+  filter?: LeaderBoardFilter
 }): Promise<LeaderBoardResponse> {
   const qs = new URLSearchParams()
   if (params?.projectKey) qs.set('projectKey', params.projectKey)
   if (params?.refresh) qs.set('refresh', '1')
+  if (params?.filter && params.filter !== 'all') qs.set('filter', params.filter)
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return request(`/api/leader/board${suffix}`)
+}
+
+export function getLeaderLogworkCompliance(params?: {
+  projectKey?: string
+  from?: string
+  to?: string
+  refresh?: boolean
+}): Promise<LeaderLogworkComplianceResponse> {
+  const qs = new URLSearchParams()
+  if (params?.projectKey) qs.set('projectKey', params.projectKey)
+  if (params?.from) qs.set('from', params.from)
+  if (params?.to) qs.set('to', params.to)
+  if (params?.refresh) qs.set('refresh', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request(`/api/leader/logwork-compliance${suffix}`)
 }
 
 export function searchLeaderUsers(q: string, projectKey?: string): Promise<{ users: LeaderJiraUser[] }> {

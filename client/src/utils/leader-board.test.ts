@@ -8,8 +8,11 @@ import {
   canReassignLeaderTask,
   canTransitionLeaderTask,
   capacityLevelMeta,
+  complianceCellMeta,
+  computeWorkWeekPreset,
   filterLeaderMembers,
   filterTriageItems,
+  formatComplianceHours,
   formatLeaderDuration,
   matchesLeaderCardFilter,
   summarizeLeaderActionResult,
@@ -37,33 +40,86 @@ function makeCard(overrides: Partial<LeaderTaskCard> = {}): LeaderTaskCard {
     inActiveSprint: true,
     isScopeCreep: false,
     isStale: false,
+    isStaleInProgress: false,
+    isStaleReview: false,
     staleDays: 0,
     staleReason: null,
     isOverdue: false,
     overdueDays: 0,
+    isDueSoon: false,
     missingEstimate: false,
     missingDueDate: false,
+    isMissingInput: false,
+    needsLeaderAction: false,
+    leaderActionReasons: [],
     jiraUrl: 'https://jira.example.com/browse/ACME-100',
     ...overrides,
   }
 }
 
 describe('client leader-board helpers', () => {
-  it('formats durations cleanly for Sprint Health and Capacity Radar', () => {
+  it('formats durations and compliance hours cleanly', () => {
     assert.equal(formatLeaderDuration(0), '0h')
     assert.equal(formatLeaderDuration(1800), '30m')
     assert.equal(formatLeaderDuration(14400), '4h')
     assert.equal(formatLeaderDuration(5400), '1h30m')
+
+    assert.equal(formatComplianceHours(0), '0h')
+    assert.equal(formatComplianceHours(4.5 * 3600), '4.5h')
+    assert.equal(formatComplianceHours(9 * 3600), '9.0h')
+    assert.equal(complianceCellMeta('complete').label, 'Đạt chuẩn')
+    assert.equal(complianceCellMeta('missing').label, 'Chưa log')
   })
 
-  it('filters alert, scope creep, member, BA reporter, and search query consistently', () => {
-    const normal = makeCard({ key: 'ACME-101', isStale: false, isOverdue: false })
-    const stale = makeCard({ key: 'ACME-102', isStale: true, staleDays: 4, isScopeCreep: true })
+  it('computes Mon-Fri workweek presets for this_week and last_week', () => {
+    const wednesday = new Date(2026, 11, 16) // Wed 2026-12-16
+    assert.deepEqual(computeWorkWeekPreset('this_week', wednesday), {
+      from: '2026-12-14',
+      to: '2026-12-18',
+    })
+    assert.deepEqual(computeWorkWeekPreset('last_week', wednesday), {
+      from: '2026-12-07',
+      to: '2026-12-11',
+    })
+  })
+
+  it('filters Bottleneck Radar chips (stale_dev, stale_qa, overdue, due_soon, missing_input, action) accurately', () => {
+    const normal = makeCard({ key: 'ACME-101' })
+    const staleDev = makeCard({ key: 'ACME-102', isStale: true, isStaleInProgress: true, staleDays: 4 })
+    const staleQa = makeCard({
+      key: 'ACME-103',
+      statusBucket: 'waiting_qa',
+      isStale: true,
+      isStaleReview: true,
+      staleDays: 3,
+      isDueSoon: true,
+      needsLeaderAction: true,
+      leaderActionReasons: ['Kẹt Chờ kiểm quá 3 ngày'],
+    })
+    const missingInput = makeCard({
+      key: 'ACME-104',
+      missingEstimate: true,
+      isMissingInput: true,
+      needsLeaderAction: true,
+      leaderActionReasons: ['Thiếu Estimate'],
+    })
+    const overdue = makeCard({
+      key: 'ACME-105',
+      isOverdue: true,
+      overdueDays: 2,
+      needsLeaderAction: true,
+      leaderActionReasons: ['Quá hạn 2 ngày'],
+    })
 
     assert.equal(matchesLeaderCardFilter(normal, 'alerts', '', '', ''), false)
-    assert.equal(matchesLeaderCardFilter(stale, 'alerts', '', '', ''), true)
-    assert.equal(matchesLeaderCardFilter(stale, 'scope_creep', '102', 'minh.dev', 'hanh.ba'), true)
-    assert.equal(matchesLeaderCardFilter(stale, 'all', '', 'other.dev', ''), false)
+    assert.equal(matchesLeaderCardFilter(staleDev, 'stale_dev', '', '', ''), true)
+    assert.equal(matchesLeaderCardFilter(staleDev, 'stale_qa', '', '', ''), false)
+    assert.equal(matchesLeaderCardFilter(staleQa, 'stale_qa', '', '', ''), true)
+    assert.equal(matchesLeaderCardFilter(staleQa, 'due_soon', '', '', ''), true)
+    assert.equal(matchesLeaderCardFilter(staleQa, 'action', '', '', ''), true)
+    assert.equal(matchesLeaderCardFilter(missingInput, 'missing_input', '', '', ''), true)
+    assert.equal(matchesLeaderCardFilter(overdue, 'overdue', '', '', ''), true)
+    assert.equal(matchesLeaderCardFilter(staleDev, 'action', '', '', ''), false)
 
     const members: LeaderMemberCapacity[] = [
       {
@@ -83,7 +139,7 @@ describe('client leader-board helpers', () => {
         staleCount: 1,
         loadLevel: 'warning',
         loadRatio: 0.7,
-        tasks: [normal, stale],
+        tasks: [normal, staleDev, staleQa],
       },
       {
         username: 'linh.fe',
@@ -106,12 +162,12 @@ describe('client leader-board helpers', () => {
       },
     ]
 
-    const alertLanes = filterLeaderMembers(members, 'alerts', '', '', '')
-    assert.equal(alertLanes.length, 1)
-    assert.equal(alertLanes[0].tasks.map((t) => t.key).join(','), 'ACME-102')
+    const qaLanes = filterLeaderMembers(members, 'stale_qa', '', '', '')
+    assert.equal(qaLanes.length, 1)
+    assert.equal(qaLanes[0]!.tasks.map((t) => t.key).join(','), 'ACME-103')
   })
 
-  it('builds structured handoff note and removes dispatched item from triage queue immediately', () => {
+  it('builds structured handoff note and updates triageQueue & needsLeaderActionCount optimistically', () => {
     const note = buildStructuredDispatchNote({
       focusPoint: 'Kiểm tra transaction deadlock',
       acceptanceNote: 'Test retry 3 lần',
@@ -121,15 +177,19 @@ describe('client leader-board helpers', () => {
     assert.match(note, /- Lưu ý bàn giao \/ QA: Test retry 3 lần/)
 
     const triageItem: LeaderTriageItem = {
-      ...makeCard({ key: 'ACME-201' }),
+      ...makeCard({ key: 'ACME-201', needsLeaderAction: true }),
       waitingHours: 12,
       dedupeKey: 'leader:triage:ACME-201:1',
     }
     const board = {
       triageQueue: [triageItem],
+      tasks: [makeCard({ key: 'ACME-202', needsLeaderAction: true })],
+      needsLeaderActionCount: 2,
     } as LeaderBoardResponse
 
-    assert.equal(applyOptimisticDispatch(board, 'acme-201').triageQueue.length, 0)
+    const updated = applyOptimisticDispatch(board, 'acme-201')
+    assert.equal(updated.triageQueue.length, 0)
+    assert.equal(updated.needsLeaderActionCount, 1)
     assert.equal(filterTriageItems([triageItem], '201', 'hanh.ba').length, 1)
     assert.equal(capacityLevelMeta('overloaded').tone, 'danger')
 

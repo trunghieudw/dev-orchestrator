@@ -4,14 +4,24 @@ import type {
   LeaderActionResult,
   LeaderBoardResponse,
   LeaderCapabilities,
+  LeaderComplianceStatus,
   LeaderMemberCapacity,
   LeaderStatusBucket,
   LeaderTaskCard,
   LeaderTriageItem,
 } from '../types'
 
-export type LeaderViewMode = 'members' | 'status'
-export type LeaderQuickFilter = 'all' | 'alerts' | 'scope_creep'
+export type LeaderViewMode = 'members' | 'status' | 'logwork'
+export type LeaderQuickFilter =
+  | 'all'
+  | 'action'
+  | 'alerts'
+  | 'stale_dev'
+  | 'stale_qa'
+  | 'overdue'
+  | 'due_soon'
+  | 'missing_input'
+  | 'scope_creep'
 
 export const LEADER_STATUS_COLUMNS: ReadonlyArray<{
   bucket: LeaderStatusBucket
@@ -63,6 +73,76 @@ export function formatLeaderDuration(seconds: number): string {
   return `${hours}h${String(minutes).padStart(2, '0')}m`
 }
 
+export function formatComplianceHours(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds || 0))
+  if (safe === 0) return '0h'
+  const hours = safe / 3600
+  const rounded1 = Math.round(hours * 10) / 10
+  return `${rounded1.toFixed(1)}h`
+}
+
+export function complianceCellMeta(status: LeaderComplianceStatus): {
+  label: string
+  cellClass: string
+} {
+  switch (status) {
+    case 'complete':
+      return {
+        label: 'Đạt chuẩn',
+        cellClass:
+          'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534] dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300',
+      }
+    case 'partial':
+      return {
+        label: 'Thiếu giờ',
+        cellClass:
+          'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300',
+      }
+    case 'missing':
+      return {
+        label: 'Chưa log',
+        cellClass:
+          'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300',
+      }
+    case 'weekend':
+      return {
+        label: 'Cuối tuần',
+        cellClass:
+          'border-[#EBEBEB] bg-[#FAFAFA] text-[#9CA3AF] dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-500',
+      }
+    case 'future':
+      return {
+        label: 'Chưa tới',
+        cellClass:
+          'border-dashed border-[#E4E4E7] bg-white text-[#9CA3AF] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-500',
+      }
+  }
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function toLocalIso(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+export function computeWorkWeekPreset(
+  preset: 'this_week' | 'last_week',
+  baseDate: Date = new Date(),
+): { from: string; to: string } {
+  const anchor = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate())
+  const dow = anchor.getDay() // 0=CN, 1=T2 ... 6=T7
+  const diffToMonday = dow === 0 ? -6 : 1 - dow
+  anchor.setDate(anchor.getDate() + diffToMonday + (preset === 'last_week' ? -7 : 0))
+  const friday = new Date(anchor)
+  friday.setDate(anchor.getDate() + 4)
+  return {
+    from: toLocalIso(anchor),
+    to: toLocalIso(friday),
+  }
+}
+
 export function formatWaitingAge(hours: number): string {
   const safe = Math.max(0, Math.round(hours || 0))
   if (safe < 24) return `${safe}h chờ`
@@ -78,7 +158,13 @@ export function matchesLeaderCardFilter(
   memberFilter: string,
   reporterFilter: string,
 ): boolean {
-  if (filter === 'alerts' && !card.isStale && !card.isOverdue) return false
+  if (filter === 'action' && !card.needsLeaderAction) return false
+  if (filter === 'alerts' && !card.isStale && !card.isOverdue && !card.isDueSoon) return false
+  if (filter === 'stale_dev' && !card.isStaleInProgress) return false
+  if (filter === 'stale_qa' && !card.isStaleReview) return false
+  if (filter === 'overdue' && !card.isOverdue) return false
+  if (filter === 'due_soon' && !card.isDueSoon) return false
+  if (filter === 'missing_input' && !card.isMissingInput) return false
   if (filter === 'scope_creep' && !card.isScopeCreep) return false
 
   if (memberFilter && (card.assigneeUsername ?? '') !== memberFilter) return false
@@ -160,9 +246,16 @@ export function applyOptimisticDispatch(
   issueKey: string,
 ): LeaderBoardResponse {
   const upperKey = issueKey.trim().toUpperCase()
+  const nextTriage = board.triageQueue.filter((item) => item.key.toUpperCase() !== upperKey)
+  const keys = new Set<string>()
+  for (const item of nextTriage) keys.add(item.key.toUpperCase())
+  for (const task of board.tasks) {
+    if (task.needsLeaderAction) keys.add(task.key.toUpperCase())
+  }
   return {
     ...board,
-    triageQueue: board.triageQueue.filter((item) => item.key.toUpperCase() !== upperKey),
+    triageQueue: nextTriage,
+    needsLeaderActionCount: keys.size,
   }
 }
 

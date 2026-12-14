@@ -6,6 +6,7 @@ import type { JiraNotificationItem } from '../services/jira-notifications.servic
 import { ApiError } from '../utils/http'
 import type { JiraSyncStatus } from '../services/jira-sync.service'
 import { buildDemoFixtures } from './demo-fixtures'
+import { applyLeaderBoardFilter, type LeaderBoardFilter } from '../utils/leader-board'
 
 function demoJiraSyncStatus(): JiraSyncStatus {
   const config = defaultJiraSyncConfig()
@@ -575,7 +576,25 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
     if (method === 'GET' && p === '/leader/board') {
-      res.json(fx.leader.board)
+      const rawFilter = typeof req.query.filter === 'string' ? req.query.filter.trim().toLowerCase() : 'all'
+      const filter: LeaderBoardFilter =
+        rawFilter === 'action' || rawFilter === 'stale' || rawFilter === 'overdue' ? rawFilter : 'all'
+      const full = fx.leader.board
+      res.json({
+        ...full,
+        activeFilter: filter,
+        tasks: applyLeaderBoardFilter(full.tasks, filter),
+        members:
+          filter === 'all'
+            ? full.members
+            : full.members.map((m) => ({ ...m, tasks: applyLeaderBoardFilter(m.tasks, filter) })),
+      })
+      return
+    }
+    if (method === 'GET' && p === '/leader/logwork-compliance') {
+      const from = typeof req.query.from === 'string' ? req.query.from : undefined
+      const to = typeof req.query.to === 'string' ? req.query.to : undefined
+      res.json(fx.leader.getLogworkCompliance(from, to))
       return
     }
     if (method === 'GET' && p === '/leader/priorities') {

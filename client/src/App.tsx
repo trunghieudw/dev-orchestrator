@@ -450,7 +450,7 @@ export function App() {
       try {
         const board = await getLeaderBoard()
         setLeaderCapabilities(board.capabilities)
-        setLeaderTriageCount(board.triageQueue.length)
+        setLeaderTriageCount(board.needsLeaderActionCount ?? board.triageQueue.length)
       } catch {
         // Giữ badge triage gần nhất nếu JQL tạm lỗi.
       }
@@ -458,6 +458,28 @@ export function App() {
       // Bỏ qua nếu chưa cấu hình Jira PAT hoặc server đang khởi động.
     }
   }, [])
+
+  const handleLeaderCapabilitiesChanged = useCallback(
+    (caps: LeaderCapabilities) => {
+      setLeaderCapabilities(caps)
+      if (caps.effectiveEnabled) {
+        void getLeaderBoard()
+          .then((board) => setLeaderTriageCount(board.needsLeaderActionCount ?? board.triageQueue.length))
+          .catch(() => undefined)
+      } else {
+        setLeaderTriageCount(null)
+      }
+    },
+    [],
+  )
+
+  const handleLeaderBoardLoaded = useCallback(
+    ({ capabilities, triageCount, actionCount }: { capabilities: LeaderCapabilities; triageCount: number; actionCount: number }) => {
+      setLeaderCapabilities(capabilities)
+      setLeaderTriageCount(actionCount ?? triageCount)
+    },
+    [],
+  )
 
   // Gộp nhiều payload sync liên tiếp thành một lần làm mới ngầm inbox + badge sidebar.
   const runSilentRefreshRef = useRef<() => void>(() => undefined)
@@ -1118,10 +1140,7 @@ export function App() {
               setView('settings')
             }}
             onNotify={notify}
-            onBoardLoaded={({ capabilities, triageCount }) => {
-              setLeaderCapabilities(capabilities)
-              setLeaderTriageCount(triageCount)
-            }}
+            onBoardLoaded={handleLeaderBoardLoaded}
           />
         ) : view === 'settings' ? (
           <AutoConfigSettingsPage
@@ -1129,11 +1148,7 @@ export function App() {
             onOpenEditor={() => setAutoConfigOpen(true)}
             onSaved={onConfigSaved}
             onNotify={notify}
-            onLeaderCapabilitiesChanged={(caps) => {
-              setLeaderCapabilities(caps)
-              if (caps.effectiveEnabled) void refreshLeaderMeta()
-              else setLeaderTriageCount(null)
-            }}
+            onLeaderCapabilitiesChanged={handleLeaderCapabilitiesChanged}
           />
         ) : (
           <div className="workspace">

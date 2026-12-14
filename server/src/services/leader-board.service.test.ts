@@ -426,4 +426,203 @@ describe('leader-board helpers & anti-N+1 service', { concurrency: false }, () =
     const retryAdd = await appendJiraNotifications(events, '2026-12-14T08:00:05.000Z')
     assert.equal(retryAdd.length, 0)
   })
+
+  it('DO-015 & DO-016: classifies staleInProgress, staleReview, dueSoon, missingInput, bottlenecks, rhythmHighlights, and ?filter=action', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'auto',
+      projectKey: 'ERP',
+      members: [
+        { username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 },
+        { username: 'thao.dev', displayName: 'Thao Dev', role: 'FE', dailyTargetHours: 9 },
+      ],
+      baUsers: [{ username: 'vy.ba', displayName: 'Vy BA' }],
+    }
+
+    const activeSprintStr =
+      'com.atlassian.greenhopper.service.sprint.Sprint@1[id=88,name=Sprint 88,state=ACTIVE,startDate=2026-12-08T08:00:00.000+07:00,endDate=2026-12-19T18:00:00.000+07:00]'
+    const nowMs = Date.parse('2026-12-14T09:00:00.000+0700')
+    const queries: string[] = []
+
+    const searchIssues = async (jql: string): Promise<RawLeaderIssue[]> => {
+      queries.push(jql)
+      if (jql.includes('reporter in')) {
+        return [
+          // Unassigned BA triage item
+          rawIssue('ERP-910', { assignee: null, reporter: 'vy.ba', originalSec: 0, remainingSec: 0 }),
+          // Duplicate key also on board -> must be deduplicated in needsLeaderActionCount!
+          rawIssue('ERP-802', {
+            assignee: 'thao.dev',
+            statusName: 'Đang kiểm thử',
+            updated: '2026-12-10T08:00:00.000+0700',
+            sprintRaw: activeSprintStr,
+          }),
+        ]
+      }
+      return [
+        // Stale In Progress (4 days) - NOT needsLeaderAction unless overdue/missingInput
+        rawIssue('ERP-801', {
+          assignee: 'minh.dev',
+          statusName: 'In Progress',
+          updated: '2026-12-10T08:00:00.000+0700',
+          dueDate: '2026-12-18',
+          sprintRaw: activeSprintStr,
+        }),
+        // Stale Review (Chờ kiểm / Đang kiểm thử > 2 days) -> needsLeaderAction!
+        rawIssue('ERP-802', {
+          assignee: 'thao.dev',
+          statusName: 'Đang kiểm thử',
+          updated: '2026-12-10T08:00:00.000+0700',
+          dueDate: '2026-12-15', // tomorrow -> dueSoon!
+          sprintRaw: activeSprintStr,
+        }),
+        // Overdue (2 days) -> needsLeaderAction!
+        rawIssue('ERP-803', {
+          assignee: 'minh.dev',
+          statusName: 'In Progress',
+          updated: '2026-12-14T08:00:00.000+0700',
+          dueDate: '2026-12-12',
+          sprintRaw: activeSprintStr,
+        }),
+        // Missing estimate in Active Sprint -> needsLeaderAction!
+        rawIssue('ERP-804', {
+          assignee: 'thao.dev',
+          statusName: 'To Do',
+          statusCategory: 'new',
+          updated: '2026-12-14T08:00:00.000+0700',
+          dueDate: '2026-12-17',
+          originalSec: 0,
+          remainingSec: 0,
+          sprintRaw: activeSprintStr,
+        }),
+        // Healthy Done task -> never stale/overdue/missingInput
+        rawIssue('ERP-805', {
+          assignee: 'thao.dev',
+          statusName: 'Done',
+          statusCategory: 'done',
+          dueDate: '2026-12-10',
+          originalSec: 0,
+          remainingSec: 0,
+          sprintRaw: activeSprintStr,
+        }),
+      ]
+    }
+
+    const full = await getLeaderBoard(
+      { refresh: true, filter: 'all' },
+      {
+        now: () => nowMs,
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({
+          MANAGE_SPRINTS_PERMISSION: { havePermission: true },
+          ASSIGN_ISSUES: { havePermission: true },
+        }),
+        searchIssues,
+        appendNotifications: async () => [],
+      },
+    )
+
+    assert.equal(queries.length, 2)
+    assert.deepEqual(full.bottlenecks, {
+      staleInProgressCount: 1,
+      staleReviewCount: 1,
+      overdueCount: 1,
+      dueSoonCount: 1,
+      missingInputCount: 1,
+    })
+    // ERP-910 (triage) + ERP-802 (deduped) + ERP-803 + ERP-804 = 4 unique keys
+    assert.equal(full.needsLeaderActionCount, 4)
+    assert.equal(full.rhythmHighlights.qaBlockedCount, 1)
+    assert.equal(full.rhythmHighlights.flowHealthPercent, 25) // 1 of 4 open tasks is not stale/overdue (ERP-804)
+    assert.equal(full.rhythmHighlights.activeSprintCompletionPercent, 20) // 1 of 5 done
+
+    const byKey = new Map(full.tasks.map((t) => [t.key, t]))
+    assert.equal(byKey.get('ERP-801')!.isStaleInProgress, true)
+    assert.equal(byKey.get('ERP-801')!.isStaleReview, false)
+    assert.equal(byKey.get('ERP-801')!.needsLeaderAction, false)
+
+    assert.equal(byKey.get('ERP-802')!.isStaleReview, true)
+    assert.equal(byKey.get('ERP-802')!.isDueSoon, true)
+    assert.equal(byKey.get('ERP-802')!.needsLeaderAction, true)
+    assert.ok(byKey.get('ERP-802')!.leaderActionReasons.some((r) => r.includes('Chờ kiểm')))
+
+    assert.equal(byKey.get('ERP-804')!.isMissingInput, true)
+    assert.equal(byKey.get('ERP-804')!.needsLeaderAction, true)
+    assert.equal(byKey.get('ERP-805')!.isMissingInput, false)
+    assert.equal(byKey.get('ERP-805')!.isOverdue, false)
+
+    // Filter = action returns only board tasks with needsLeaderAction=true while preserving top summary
+    const actionOnly = await getLeaderBoard(
+      { refresh: true, filter: 'action' },
+      {
+        now: () => nowMs,
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({
+          MANAGE_SPRINTS_PERMISSION: { havePermission: true },
+          ASSIGN_ISSUES: { havePermission: true },
+        }),
+        searchIssues,
+        appendNotifications: async () => [],
+      },
+    )
+    assert.equal(actionOnly.activeFilter, 'action')
+    assert.deepEqual(
+      actionOnly.tasks.map((t) => t.key),
+      ['ERP-802', 'ERP-803', 'ERP-804'],
+    )
+    assert.equal(actionOnly.needsLeaderActionCount, 4)
+    assert.equal(actionOnly.bottlenecks.staleInProgressCount, 1)
+  })
+
+  it('scopes Team Hub strictly to configured members so unrelated project assignees never clutter the board', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'on',
+      projectKey: 'ERP',
+      members: [
+        { username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 },
+        { username: 'thao.dev', displayName: 'Thao Dev', role: 'FE', dailyTargetHours: 9 },
+      ],
+      baUsers: [],
+    }
+
+    const executedJql: string[] = []
+    const board = await getLeaderBoard(
+      { refresh: true },
+      {
+        now: () => Date.parse('2026-12-14T10:00:00.000+0700'),
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({
+          ASSIGN_ISSUES: { havePermission: true },
+        }),
+        searchIssues: async (jql) => {
+          executedJql.push(jql)
+          return [
+            rawIssue('ERP-901', { assignee: 'minh.dev', statusName: 'In Progress' }),
+            rawIssue('ERP-902', { assignee: 'outsider.dev', assigneeDisplayName: 'Other Team', statusName: 'In Progress' }),
+            rawIssue('ERP-903', { assignee: null, statusName: 'To Do', statusCategory: 'new' }),
+          ]
+        },
+        appendNotifications: async () => [],
+      },
+    )
+
+    assert.equal(executedJql.length, 1)
+    assert.ok(executedJql[0]!.includes('assignee in ("minh.dev", "thao.dev") AND (sprint in openSprints() OR statusCategory != Done)'))
+    assert.deepEqual(board.tasks.map((t) => t.key), ['ERP-901'])
+    assert.deepEqual(board.members.map((m) => m.username), ['minh.dev', 'thao.dev'])
+    assert.equal(board.warnings.length, 0)
+  })
 })

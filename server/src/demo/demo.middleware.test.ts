@@ -122,11 +122,38 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       const leaderBoard = (await leaderBoardRes.json()) as {
         members: Array<{ loadLevel: string }>
         triageQueue: Array<{ key: string }>
-        config?: unknown
+        bottlenecks: { staleInProgressCount: number; staleReviewCount: number; overdueCount: number; dueSoonCount: number }
+        needsLeaderActionCount: number
+        rhythmHighlights: { flowHealthPercent: number; qaBlockedCount: number }
       }
       assert.equal(leaderBoard.members.length, 6)
       assert.equal(leaderBoard.triageQueue.length, 3)
       assert.equal(leaderBoard.members.some((m) => m.loadLevel === 'overloaded'), true)
+      assert.ok(leaderBoard.bottlenecks.staleReviewCount >= 1)
+      assert.ok(leaderBoard.bottlenecks.dueSoonCount >= 1)
+      assert.ok(leaderBoard.needsLeaderActionCount >= 4)
+
+      const leaderActionRes = await fetch(`${baseUrl}/api/leader/board?filter=action`)
+      assert.equal(leaderActionRes.status, 200)
+      const leaderAction = (await leaderActionRes.json()) as {
+        activeFilter: string
+        tasks: Array<{ needsLeaderAction: boolean }>
+      }
+      assert.equal(leaderAction.activeFilter, 'action')
+      assert.ok(leaderAction.tasks.length > 0)
+      assert.equal(leaderAction.tasks.every((t) => t.needsLeaderAction), true)
+
+      const complianceRes = await fetch(`${baseUrl}/api/leader/logwork-compliance`)
+      assert.equal(complianceRes.status, 200)
+      const compliance = (await complianceRes.json()) as {
+        days: unknown[]
+        members: unknown[]
+        overEstimateIssues: Array<{ issueKey: string; overrunSeconds: number }>
+      }
+      assert.equal(compliance.days.length, 5)
+      assert.equal(compliance.members.length, 6)
+      assert.equal(compliance.overEstimateIssues.length, 2)
+      assert.ok(compliance.overEstimateIssues[0]!.overrunSeconds > 0)
 
       // Unmatched mutating requests MUST be blocked with 403 and NEVER touch disk storage
       const blockedMutation = await fetch(`${baseUrl}/api/notes`, {

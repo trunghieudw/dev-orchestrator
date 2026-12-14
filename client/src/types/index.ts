@@ -1360,12 +1360,18 @@ export type LeaderTaskCard = {
   inActiveSprint: boolean
   isScopeCreep: boolean
   isStale: boolean
+  isStaleInProgress: boolean
+  isStaleReview: boolean
   staleDays: number
   staleReason: string | null
   isOverdue: boolean
   overdueDays: number
+  isDueSoon: boolean
   missingEstimate: boolean
   missingDueDate: boolean
+  isMissingInput: boolean
+  needsLeaderAction: boolean
+  leaderActionReasons: string[]
   jiraUrl: string
 }
 
@@ -1416,13 +1422,122 @@ export type LeaderSprintHealth = {
   totalRemainingSeconds: number
 }
 
+export type LeaderBoardFilter = 'all' | 'action' | 'stale' | 'overdue'
+
+export type LeaderBottleneckSummary = {
+  staleInProgressCount: number
+  staleReviewCount: number
+  overdueCount: number
+  dueSoonCount: number
+  missingInputCount: number
+}
+
+export type LeaderTodayLogworkProgress = {
+  loggedMembers: number
+  completeMembers: number
+  totalMembers: number
+  targetHours: number
+  available: boolean
+}
+
+export type LeaderRhythmHighlights = {
+  flowHealthPercent: number
+  qaBlockedCount: number
+  activeSprintCompletionPercent: number
+  todayLogworkProgress: LeaderTodayLogworkProgress
+}
+
 export type LeaderBoardResponse = {
   projectKey: string
   capabilities: LeaderCapabilities
   sprintHealth: LeaderSprintHealth
+  bottlenecks: LeaderBottleneckSummary
+  rhythmHighlights: LeaderRhythmHighlights
+  needsLeaderActionCount: number
+  activeFilter: LeaderBoardFilter
   members: LeaderMemberCapacity[]
   triageQueue: LeaderTriageItem[]
   tasks: LeaderTaskCard[]
+  cache: {
+    cached: boolean
+    fetchedAt: string
+    ttlSeconds: number
+  }
+  warnings: string[]
+}
+
+export type LeaderComplianceStatus = 'complete' | 'partial' | 'missing' | 'weekend' | 'future'
+
+export type LeaderComplianceDayColumn = {
+  date: string
+  weekday: number
+  label: string
+  isWeekend: boolean
+  isToday: boolean
+  isFuture: boolean
+}
+
+export type LeaderComplianceCell = {
+  date: string
+  loggedSeconds: number
+  targetSeconds: number
+  status: LeaderComplianceStatus
+}
+
+export type LeaderComplianceMemberRow = {
+  username: string
+  displayName: string
+  role: string
+  dailyTargetHours: number
+  dailyTargetSeconds: number
+  cells: LeaderComplianceCell[]
+  totalLoggedSeconds: number
+  totalTargetSeconds: number
+  complianceRate: number
+  completeDaysCount: number
+  partialDaysCount: number
+  missingDaysCount: number
+  streakDays: number
+}
+
+export type LeaderOverEstimateIssue = {
+  issueKey: string
+  summary: string
+  statusName: string
+  issueType: string
+  assigneeUsername: string | null
+  assigneeDisplayName: string | null
+  originalEstimateSeconds: number
+  spentSeconds: number
+  overrunSeconds: number
+  overrunPercent: number
+  jiraUrl: string
+}
+
+export type LeaderComplianceSummary = {
+  totalLoggedSeconds: number
+  totalTargetSeconds: number
+  complianceRate: number
+  elapsedWorkdaysCount: number
+  completeCells: number
+  partialCells: number
+  missingCells: number
+  fullyCompliantMembersCount: number
+  bestStreakDays: number
+  todayLoggedMembersCount: number
+  todayCompleteMembersCount: number
+  totalMembersCount: number
+}
+
+export type LeaderLogworkComplianceResponse = {
+  projectKey: string
+  from: string
+  to: string
+  today: string
+  days: LeaderComplianceDayColumn[]
+  members: LeaderComplianceMemberRow[]
+  overEstimateIssues: LeaderOverEstimateIssue[]
+  summary: LeaderComplianceSummary
   cache: {
     cached: boolean
     fetchedAt: string

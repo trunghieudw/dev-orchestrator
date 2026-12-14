@@ -1,5 +1,18 @@
 import { getBuildInfo } from '../utils/build-info'
-import { buildMemberCapacities, buildSprintHealth } from '../utils/leader-board'
+import {
+  buildBottleneckSummary,
+  buildMemberCapacities,
+  buildRhythmHighlights,
+  buildSprintHealth,
+  countNeedsLeaderAction,
+  evaluateLeaderTaskActionReasons,
+} from '../utils/leader-board'
+import {
+  buildLogworkComplianceMatrix,
+  resolveComplianceDateRange,
+  type RawComplianceIssue,
+  type RawJiraWorklogEntry,
+} from '../utils/leader-logwork-compliance'
 import { evaluateLeaderCapabilities } from '../utils/leader-permissions'
 
 function pad(n: number): string {
@@ -1245,10 +1258,58 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
       })
 
       const isoOffset = (daysOffset: number) => toIsoDate(addDays(now, daysOffset))
+      const tomorrowIso = isoOffset(1)
       const tsOffset = (daysOffset: number, hours = 9) => {
         const d = addDays(now, daysOffset)
         d.setHours(hours, 0, 0, 0)
         return d.toISOString()
+      }
+
+      const enrichDemoTask = <
+        T extends {
+          statusBucket: 'todo' | 'in_progress' | 'waiting_qa' | 'done'
+          inActiveSprint: boolean
+          isStale: boolean
+          staleDays: number
+          isOverdue: boolean
+          overdueDays: number
+          dueDate: string | null
+          missingEstimate: boolean
+          missingDueDate: boolean
+        },
+      >(
+        card: T,
+        isTriage = false,
+      ) => {
+        const isStaleInProgress = card.isStale && card.statusBucket === 'in_progress'
+        const isStaleReview = card.isStale && card.statusBucket === 'waiting_qa'
+        const isDueSoon = Boolean(
+          !card.isOverdue &&
+            card.statusBucket !== 'done' &&
+            card.dueDate != null &&
+            (card.dueDate === today || card.dueDate === tomorrowIso),
+        )
+        const isMissingInput = card.statusBucket !== 'done' && (card.missingEstimate || card.missingDueDate)
+        const leaderActionReasons = evaluateLeaderTaskActionReasons({
+          statusBucket: card.statusBucket,
+          inActiveSprint: card.inActiveSprint,
+          isStaleReview,
+          staleDays: card.staleDays,
+          isOverdue: card.isOverdue,
+          overdueDays: card.overdueDays,
+          missingEstimate: card.missingEstimate,
+          missingDueDate: card.missingDueDate,
+          isTriage,
+        })
+        return {
+          ...card,
+          isStaleInProgress,
+          isStaleReview,
+          isDueSoon,
+          isMissingInput,
+          needsLeaderAction: isTriage || leaderActionReasons.length > 0,
+          leaderActionReasons,
+        }
       }
 
       const demoTasks = [
@@ -1468,8 +1529,8 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           reporterUsername: 'tuan.ba',
           reporterDisplayName: 'Tuan Le (BA)',
           dueDate: isoOffset(4),
-          originalEstimateSeconds: 6 * 3600,
-          remainingEstimateSeconds: 6 * 3600,
+          originalEstimateSeconds: 0,
+          remainingEstimateSeconds: 0,
           timeSpentSeconds: 0,
           created: tsOffset(-5),
           updated: tsOffset(-1),
@@ -1480,7 +1541,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           staleReason: null,
           isOverdue: false,
           overdueDays: 0,
-          missingEstimate: false,
+          missingEstimate: true,
           missingDueDate: false,
           jiraUrl: 'https://jira.acme.local/browse/ACME-1049',
         },
@@ -1513,7 +1574,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           missingDueDate: false,
           jiraUrl: 'https://jira.acme.local/browse/ACME-1050',
         },
-      ]
+      ].map((task) => enrichDemoTask(task, false))
 
       const triageQueue = [
         {
@@ -1609,7 +1670,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           waitingHours: 45,
           dedupeKey: `leader:triage:ACME-1063:${tsOffset(-2, 10)}`,
         },
-      ]
+      ].map((item) => enrichDemoTask(item, true))
 
       const members = buildMemberCapacities({
         configuredMembers: membersConfig,
@@ -1627,6 +1688,126 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
       }
 
       const sprintHealth = buildSprintHealth(sprint, demoTasks)
+      const bottlenecks = buildBottleneckSummary(demoTasks)
+      const needsLeaderActionCount = countNeedsLeaderAction(triageQueue, demoTasks)
+
+      const buildDemoLogworkCompliance = (rawFrom?: string, rawTo?: string) => {
+        const range = resolveComplianceDateRange({ from: rawFrom, to: rawTo, nowMs: now.getTime() })
+        const previewDays = buildLogworkComplianceMatrix({
+          configuredMembers: membersConfig,
+          thresholds,
+          issues: [],
+          worklogsByIssue: new Map(),
+          from: range.from,
+          to: range.to,
+          today: range.today,
+          jiraBaseUrl: 'https://jira.acme.local',
+        }).days
+
+        // Demo pattern per member across workdays: complete 9h, partial 4.5h/6h, missing 0h
+        const memberHoursPattern: Record<string, number[]> = {
+          'alexandre.le': [9, 9, 9, 9, 7.5],
+          'minh.nguyen': [9, 9, 6, 4.5, 9],
+          'thao.tran': [9, 9, 9, 9, 9],
+          'hung.pham': [9, 4.5, 9, 0, 6],
+          'linh.vo': [9, 9, 9, 4.5, 0],
+          'nam.hoang': [9, 9, 9, 9, 9],
+        }
+
+        const worklogs1043: RawJiraWorklogEntry[] = []
+        const worklogs1047: RawJiraWorklogEntry[] = []
+        let seq = 1
+        previewDays.forEach((day, idx) => {
+          if (day.isWeekend || day.isFuture) return
+          membersConfig.forEach((m, mIdx) => {
+            const pattern = memberHoursPattern[m.username] ?? [9, 9, 9, 9, 9]
+            const hours = pattern[idx % pattern.length] ?? 0
+            if (hours <= 0) return
+            const entry: RawJiraWorklogEntry = {
+              id: `demo-wl-${seq++}`,
+              started: `${day.date}T09:00:00.000+0700`,
+              timeSpentSeconds: Math.round(hours * 3600),
+              author: { name: m.username, displayName: m.displayName },
+            }
+            if (mIdx % 2 === 0) worklogs1043.push(entry)
+            else worklogs1047.push(entry)
+          })
+        })
+
+        const demoComplianceIssues: RawComplianceIssue[] = [
+          {
+            key: 'ACME-1043',
+            fields: {
+              summary: '[BE] Tối ưu lock tồn kho khi xuất bán đồng thời',
+              status: { name: 'In Progress' },
+              issuetype: { name: 'Task' },
+              assignee: { name: 'minh.nguyen', displayName: 'Minh Nguyen' },
+              timeoriginalestimate: 12 * 3600,
+              timespent: Math.round(16.5 * 3600),
+              worklog: { total: worklogs1043.length, maxResults: 50, worklogs: worklogs1043 },
+            },
+          },
+          {
+            key: 'ACME-1047',
+            fields: {
+              summary: '[FS] Lưu bộ lọc bảng đối soát theo kho & kỳ kế toán',
+              status: { name: 'Chờ kiểm' },
+              issuetype: { name: 'Story' },
+              assignee: { name: 'thao.tran', displayName: 'Thao Tran' },
+              timeoriginalestimate: 8 * 3600,
+              timespent: Math.round(10.5 * 3600),
+              worklog: { total: worklogs1047.length, maxResults: 50, worklogs: worklogs1047 },
+            },
+          },
+        ]
+
+        const wlMap = new Map<string, RawJiraWorklogEntry[]>([
+          ['ACME-1043', worklogs1043],
+          ['ACME-1047', worklogs1047],
+        ])
+
+        const matrix = buildLogworkComplianceMatrix({
+          configuredMembers: membersConfig,
+          thresholds,
+          issues: demoComplianceIssues,
+          worklogsByIssue: wlMap,
+          from: range.from,
+          to: range.to,
+          today: range.today,
+          jiraBaseUrl: 'https://jira.acme.local',
+        })
+
+        return {
+          projectKey: 'ACME',
+          from: range.from,
+          to: range.to,
+          today: range.today,
+          days: matrix.days,
+          members: matrix.members,
+          overEstimateIssues: matrix.overEstimateIssues,
+          summary: matrix.summary,
+          cache: {
+            cached: false,
+            fetchedAt: now.toISOString(),
+            ttlSeconds: 90,
+          },
+          warnings: [],
+        }
+      }
+
+      const defaultCompliance = buildDemoLogworkCompliance()
+      const rhythmHighlights = buildRhythmHighlights({
+        tasks: demoTasks,
+        sprintHealth,
+        bottlenecks,
+        todayLogworkProgress: {
+          loggedMembers: defaultCompliance.summary.todayLoggedMembersCount,
+          completeMembers: defaultCompliance.summary.todayCompleteMembersCount,
+          totalMembers: defaultCompliance.summary.totalMembersCount,
+          targetHours: thresholds.dailyLogworkTargetHours,
+          available: true,
+        },
+      })
 
       return {
         config: leaderConfig,
@@ -1635,6 +1816,10 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           projectKey: 'ACME',
           capabilities,
           sprintHealth,
+          bottlenecks,
+          rhythmHighlights,
+          needsLeaderActionCount,
+          activeFilter: 'all' as const,
           members,
           triageQueue,
           tasks: demoTasks,
@@ -1645,6 +1830,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           },
           warnings: [],
         },
+        getLogworkCompliance: buildDemoLogworkCompliance,
         priorities: [
           { id: '1', name: 'Highest' },
           { id: '2', name: 'High' },
