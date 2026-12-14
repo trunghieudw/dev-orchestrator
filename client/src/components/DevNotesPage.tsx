@@ -8,6 +8,7 @@ import type { DevNote, NoteCategory } from '../types'
 import { todayIso } from './DailyLogworkPage'
 import { ConfirmModal } from './ConfirmModal'
 import { DateTimePicker } from './DatePicker'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 type Filter = 'all' | NoteCategory
@@ -143,7 +144,7 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-white">
+    <div className="scroll-stable h-full overflow-y-auto bg-white">
       <div className="mx-auto flex max-w-[1040px] flex-col gap-4 px-8 py-8">
         <section className="rounded-[14px] bg-[#f5f5f5] p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -165,17 +166,14 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
           >
             <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ghi nhanh rồi Enter" className="field" autoComplete="off" />
           </form>
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {FILTERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilter(item.id)}
-                className={`h-7 rounded-full px-3 text-[12px] ${filter === item.id ? 'bg-[#18181b] text-white' : 'border border-[#ebebeb] bg-white text-[#52525B]'}`}
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <SlidingTabs
+              variant="pill"
+              value={filter}
+              onChange={setFilter}
+              options={FILTERS}
+              ariaLabel="Lọc danh sách ghi chú"
+            />
             <label className="ml-auto flex items-center gap-2 text-[12px] text-[#71717a]">
               <input type="checkbox" checked={showClosed} onChange={(event) => setShowClosed(event.target.checked)} />
               Hiện đã đóng
@@ -184,7 +182,7 @@ export function DevNotesPage({ notesTick, onNotesChanged, onOpenDaily, onNotify 
         </section>
 
         {visible.length === 0 ? <p className="text-[12px] text-[#71717a]">Không có ghi chú khớp bộ lọc.</p> : null}
-        <ul className="space-y-3">
+        <ul key={filter} className="panel-enter space-y-3">
           {visible.map((note) => {
             const seconds = liveNoteSeconds(note, now)
             const catMeta = noteCategoryMeta(note.category)

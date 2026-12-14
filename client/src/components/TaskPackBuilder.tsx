@@ -20,6 +20,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent,
 import { createPortal } from 'react-dom'
 import { createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
 import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
+import { SelectDropdown } from './SelectDropdown'
+import { SlidingTabs } from './SlidingTabs'
 import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
 import {
   baseBranchOptions,
@@ -737,11 +739,11 @@ export function TaskPackBuilder({
 
         {/* Section 1: Jira Description + Jira Attached Screenshots */}
         <section className="panel space-y-3 p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
             <button
               type="button"
               onClick={() => setDescCollapsed((cur) => !cur)}
-              className="inline-flex items-center gap-2 text-left"
+              className="inline-flex min-w-0 items-center gap-2 text-left"
             >
               {descCollapsed ? (
                 <ChevronRight size={15} strokeWidth={1.5} className="text-[#52525B]" />
@@ -761,7 +763,7 @@ export function TaskPackBuilder({
             </button>
 
             {!descCollapsed ? (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 {descriptionModified ? (
                   <button
                     type="button"
@@ -776,14 +778,18 @@ export function TaskPackBuilder({
                     <span>Khôi phục gốc</span>
                   </button>
                 ) : null}
-                <div className="seg-pill">
-                  <button type="button" aria-pressed={descMode === 'view'} onClick={() => setDescMode('view')}>
-                    Xem
-                  </button>
-                  <button type="button" aria-pressed={descMode === 'edit'} onClick={() => setDescMode('edit')}>
-                    Chỉnh sửa
-                  </button>
-                </div>
+                <SlidingTabs
+                  variant="underline"
+                  inline
+                  value={descMode}
+                  onChange={setDescMode}
+                  ariaLabel="Chế độ xem mô tả Jira"
+                  className="border-b border-[var(--tab-underline-border)]"
+                  options={[
+                    { id: 'view', label: 'Xem' },
+                    { id: 'edit', label: 'Chỉnh sửa' },
+                  ]}
+                />
               </div>
             ) : null}
           </div>
@@ -791,11 +797,11 @@ export function TaskPackBuilder({
           {!descCollapsed ? (
             <>
               {descMode === 'view' ? (
-                <div className="max-h-72 overflow-y-auto rounded-[10px] border border-[#EBEBEB] bg-white p-3">
+                <div key="desc-view" className="panel-enter max-h-72 overflow-y-auto rounded-[10px] border border-[#EBEBEB] bg-white p-3">
                   <DescriptionReadableView markdown={descriptionDraft} onZoomImage={openAdHocZoom} />
                 </div>
               ) : (
-                <div className="space-y-1.5">
+                <div key="desc-edit" className="panel-enter space-y-1.5">
                   <textarea
                     value={descriptionDraft}
                     onChange={(event) => setDescriptionDraft(event.target.value)}
@@ -1193,10 +1199,10 @@ export function TaskPackBuilder({
                         </label>
                       ) : null}
                       <div className="mt-2 grid gap-2 md:grid-cols-[120px_1fr_140px]">
-                        <select
+                        <SelectDropdown
                           value={repo.branchType}
-                          onChange={(event) => {
-                            const branchType = event.target.value as BranchType
+                          onChange={(val) => {
+                            const branchType = val as BranchType
                             setRepos((current) =>
                               current.map((item) =>
                                 item.id === repo.id
@@ -1205,12 +1211,14 @@ export function TaskPackBuilder({
                               ),
                             )
                           }}
-                          className="field"
-                        >
-                          <option value="feature">feature</option>
-                          <option value="bugfix">bugfix</option>
-                          <option value="hotfix">hotfix</option>
-                        </select>
+                          variant="field"
+                          ariaLabel={`Loại nhánh ${repo.name}`}
+                          options={[
+                            { value: 'feature', label: 'feature' },
+                            { value: 'bugfix', label: 'bugfix' },
+                            { value: 'hotfix', label: 'hotfix' },
+                          ]}
+                        />
                         <input
                           value={repo.branchName}
                           onChange={(event) =>
@@ -1287,15 +1295,18 @@ export function TaskPackBuilder({
 
         {/* Section 4: Spec & Kickoff Preview */}
         <section className="panel overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
-            <div className="seg">
-              <button type="button" aria-pressed={tab === 'spec'} onClick={() => setTab('spec')}>
-                spec.md
-              </button>
-              <button type="button" aria-pressed={tab === 'kickoff'} onClick={() => setTab('kickoff')}>
-                kickoff-prompt.md
-              </button>
-            </div>
+          <div className="flex min-h-[38px] items-center gap-2 border-b border-[var(--tab-underline-border)] px-3.5">
+            <SlidingTabs
+              variant="underline"
+              inline
+              value={tab}
+              onChange={setTab}
+              ariaLabel="Xem trước tệp Task Pack"
+              options={[
+                { id: 'spec', label: 'spec.md' },
+                { id: 'kickoff', label: 'kickoff-prompt.md' },
+              ]}
+            />
             {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--faint)]" /> : null}
             {previewError ? (
               <span className="min-w-0 truncate text-[11px] text-bad" title={previewError}>
@@ -1304,7 +1315,7 @@ export function TaskPackBuilder({
             ) : null}
             <button
               type="button"
-              className="btn btn-ghost ml-auto"
+              className="btn btn-ghost ml-auto shrink-0"
               onClick={() => {
                 specTouched.current = false
                 setSpecEdited(false)
@@ -1316,6 +1327,7 @@ export function TaskPackBuilder({
           </div>
           {tab === 'spec' ? (
             <textarea
+              key="spec"
               value={specDraft}
               onChange={(event) => {
                 specTouched.current = true
@@ -1323,10 +1335,10 @@ export function TaskPackBuilder({
                 setSpecDraft(event.target.value)
               }}
               spellCheck={false}
-              className="editor"
+              className="editor panel-enter"
             />
           ) : (
-            <pre className="editor overflow-auto whitespace-pre-wrap">{kickoffDraft || 'Đang tạo kickoff...'}</pre>
+            <pre key="kickoff" className="editor panel-enter overflow-auto whitespace-pre-wrap">{kickoffDraft || 'Đang tạo kickoff...'}</pre>
           )}
         </section>
       </div>

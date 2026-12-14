@@ -1,11 +1,13 @@
 import type { LeaderBaUserConfig, LeaderMemberConfig, LeaderThresholdsConfig } from '../config'
 import type { JiraNotificationInput } from '../services/jira-notifications.service'
-import { parseJiraStarted, localDateString } from './jira-time'
-import { parseSprintValue, pickActiveSprint, type ParsedSprint } from './jira-sprint'
+import { isReviewStatusName } from './handoff-rules'
+import { addIsoDays, parseSprintValue, pickActiveSprint, type ParsedSprint } from './jira-sprint'
+import { DEFAULT_LOCAL_OFFSET_MINUTES, dateInTimezoneOffset, parseJiraStarted } from './jira-time'
 import { escapeJqlString } from './jql'
 
 export type LeaderStatusBucket = 'todo' | 'in_progress' | 'waiting_qa' | 'done'
 export type CapacityLoadLevel = 'normal' | 'warning' | 'overloaded'
+export type LeaderBoardFilter = 'all' | 'action' | 'stale' | 'overdue'
 
 export type LeaderJiraUser = {
   username: string
@@ -39,12 +41,18 @@ export type LeaderTaskCard = {
   inActiveSprint: boolean
   isScopeCreep: boolean
   isStale: boolean
+  isStaleInProgress: boolean
+  isStaleReview: boolean
   staleDays: number
   staleReason: string | null
   isOverdue: boolean
   overdueDays: number
+  isDueSoon: boolean
   missingEstimate: boolean
   missingDueDate: boolean
+  isMissingInput: boolean
+  needsLeaderAction: boolean
+  leaderActionReasons: string[]
   jiraUrl: string
 }
 
@@ -95,6 +103,29 @@ export type LeaderSprintHealth = {
   totalRemainingSeconds: number
 }
 
+export type LeaderBottleneckSummary = {
+  staleInProgressCount: number
+  staleReviewCount: number
+  overdueCount: number
+  dueSoonCount: number
+  missingInputCount: number
+}
+
+export type LeaderTodayLogworkProgress = {
+  loggedMembers: number
+  completeMembers: number
+  totalMembers: number
+  targetHours: number
+  available: boolean
+}
+
+export type LeaderRhythmHighlights = {
+  flowHealthPercent: number
+  qaBlockedCount: number
+  activeSprintCompletionPercent: number
+  todayLogworkProgress: LeaderTodayLogworkProgress
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   return value as Record<string, unknown>
@@ -141,7 +172,7 @@ export function buildTeamWorkloadJql(projectKey: string, memberUsernames: readon
   if (!memberList) {
     return `project = "${safeProject}" AND sprint in openSprints() ORDER BY priority DESC, updated DESC`
   }
-  return `project = "${safeProject}" AND (sprint in openSprints() OR (assignee in (${memberList}) AND statusCategory != Done)) ORDER BY priority DESC, updated DESC`
+  return `project = "${safeProject}" AND assignee in (${memberList}) AND (sprint in openSprints() OR statusCategory != Done) ORDER BY priority DESC, updated DESC`
 }
 
 export function buildBaTriageJql(
@@ -160,11 +191,7 @@ export function buildBaTriageJql(
 export function classifyLeaderStatus(statusName: string, statusCategory?: string | null): LeaderStatusBucket {
   const cat = (statusCategory ?? '').trim().toLowerCase()
   const normalized = statusName.trim().toLowerCase()
-  if (
-    /chờ\s*kiểm|đang\s*kiểm|kiểm\s*thử|in\s*review|code\s*review|ready\s*for\s*(qa|test)|\bqa\b|\buat\b|\btesting\b/i.test(
-      normalized,
-    )
-  ) {
+  if (isReviewStatusName(statusName)) {
     return 'waiting_qa'
   }
   if (cat === 'done' || /\b(done|closed|resolved|complete|completed)\b|hoàn\s*thành|đã\s*xong|đã\s*đóng/i.test(normalized)) {
@@ -246,18 +273,35 @@ export function mapRawLeaderIssue(input: {
 
   const updatedMs = updated ? parseJiraStarted(updated)?.getTime() ?? null : null
   const idleDays = updatedMs != null ? daysBetween(updatedMs, input.nowMs) : 0
-  let isStale = false
-  let staleReason: string | null = null
-  if (statusBucket === 'in_progress' && idleDays >= input.thresholds.staleInProgressDays) {
-    isStale = true
-    staleReason = `In Progress quá ${idleDays} ngày`
-  } else if (statusBucket === 'waiting_qa' && idleDays >= input.thresholds.staleReviewDays) {
-    isStale = true
-    staleReason = `Chờ kiểm quá ${idleDays} ngày`
-  }
+  const isStaleInProgress = statusBucket === 'in_progress' && idleDays >= input.thresholds.staleInProgressDays
+  const isStaleReview = statusBucket === 'waiting_qa' && idleDays >= input.thresholds.staleReviewDays
+  const isStale = isStaleInProgress || isStaleReview
+  const staleReason = isStaleInProgress
+    ? `In Progress quá ${idleDays} ngày`
+    : isStaleReview
+      ? `Chờ kiểm quá ${idleDays} ngày`
+      : null
 
   const overdueDays = dueDateOverdueDays(dueDate, input.todayIso, statusBucket)
   const isOverdue = overdueDays > 0
+  const tomorrowIso = addIsoDays(input.todayIso, 1) ?? input.todayIso
+  const isDueSoon = Boolean(
+    !isOverdue && statusBucket !== 'done' && dueDate != null && (dueDate === input.todayIso || dueDate === tomorrowIso),
+  )
+  const missingEstimate = originalEstimateSeconds <= 0 && remainingEstimateSeconds <= 0
+  const missingDueDate = !dueDate
+  const isMissingInput = statusBucket !== 'done' && (missingEstimate || missingDueDate)
+
+  const leaderActionReasons = evaluateLeaderTaskActionReasons({
+    statusBucket,
+    inActiveSprint,
+    isStaleReview,
+    staleDays: isStale ? idleDays : 0,
+    isOverdue,
+    overdueDays,
+    missingEstimate,
+    missingDueDate,
+  })
   const base = input.jiraBaseUrl.replace(/\/+$/, '')
 
   return {
@@ -281,14 +325,131 @@ export function mapRawLeaderIssue(input: {
     inActiveSprint,
     isScopeCreep,
     isStale,
+    isStaleInProgress,
+    isStaleReview,
     staleDays: isStale ? idleDays : 0,
     staleReason,
     isOverdue,
     overdueDays,
-    missingEstimate: originalEstimateSeconds <= 0 && remainingEstimateSeconds <= 0,
-    missingDueDate: !dueDate,
+    isDueSoon,
+    missingEstimate,
+    missingDueDate,
+    isMissingInput,
+    needsLeaderAction: leaderActionReasons.length > 0,
+    leaderActionReasons,
     jiraUrl: `${base}/browse/${key}`,
   }
+}
+
+export function evaluateLeaderTaskActionReasons(input: {
+  statusBucket: LeaderStatusBucket
+  inActiveSprint: boolean
+  isStaleReview: boolean
+  staleDays: number
+  isOverdue: boolean
+  overdueDays: number
+  missingEstimate: boolean
+  missingDueDate: boolean
+  isTriage?: boolean
+}): string[] {
+  const reasons: string[] = []
+  if (input.isTriage) {
+    reasons.push('Task mới từ BA chưa phân bổ')
+  }
+  if (input.statusBucket !== 'done') {
+    if (input.isStaleReview) {
+      reasons.push(`Kẹt Chờ kiểm quá ${input.staleDays} ngày`)
+    }
+    if (input.isOverdue) {
+      reasons.push(`Quá hạn ${input.overdueDays} ngày`)
+    }
+    if (input.inActiveSprint || input.isTriage) {
+      if (input.missingEstimate) reasons.push('Thiếu Estimate')
+      if (input.missingDueDate) reasons.push('Chưa có Due Date')
+    }
+  }
+  return reasons
+}
+
+export function buildBottleneckSummary(tasks: readonly LeaderTaskCard[]): LeaderBottleneckSummary {
+  let staleInProgressCount = 0
+  let staleReviewCount = 0
+  let overdueCount = 0
+  let dueSoonCount = 0
+  let missingInputCount = 0
+
+  for (const task of tasks) {
+    if (task.statusBucket === 'done') continue
+    if (task.isStaleInProgress) staleInProgressCount += 1
+    if (task.isStaleReview) staleReviewCount += 1
+    if (task.isOverdue) overdueCount += 1
+    if (task.isDueSoon) dueSoonCount += 1
+    if (task.isMissingInput) missingInputCount += 1
+  }
+
+  return {
+    staleInProgressCount,
+    staleReviewCount,
+    overdueCount,
+    dueSoonCount,
+    missingInputCount,
+  }
+}
+
+export function buildRhythmHighlights(input: {
+  tasks: readonly LeaderTaskCard[]
+  sprintHealth: LeaderSprintHealth
+  bottlenecks: LeaderBottleneckSummary
+  todayLogworkProgress?: LeaderTodayLogworkProgress
+}): LeaderRhythmHighlights {
+  const openTasks = input.tasks.filter((task) => task.statusBucket !== 'done')
+  const blockedOpen = openTasks.filter((task) => task.isStale || task.isOverdue).length
+  const flowHealthPercent =
+    openTasks.length > 0 ? Math.max(0, Math.round(((openTasks.length - blockedOpen) / openTasks.length) * 100)) : 100
+  const activeSprintCompletionPercent =
+    input.sprintHealth.totalTasks > 0
+      ? Math.round((input.sprintHealth.counts.done / input.sprintHealth.totalTasks) * 100)
+      : 0
+
+  return {
+    flowHealthPercent,
+    qaBlockedCount: input.bottlenecks.staleReviewCount,
+    activeSprintCompletionPercent,
+    todayLogworkProgress: input.todayLogworkProgress ?? {
+      loggedMembers: 0,
+      completeMembers: 0,
+      totalMembers: 0,
+      targetHours: 9,
+      available: false,
+    },
+  }
+}
+
+export function countNeedsLeaderAction(
+  triageQueue: readonly LeaderTriageItem[],
+  tasks: readonly LeaderTaskCard[],
+): number {
+  const keys = new Set<string>()
+  for (const item of triageQueue) {
+    keys.add(item.key.toUpperCase())
+  }
+  for (const task of tasks) {
+    if (task.needsLeaderAction) {
+      keys.add(task.key.toUpperCase())
+    }
+  }
+  return keys.size
+}
+
+export function applyLeaderBoardFilter(
+  tasks: readonly LeaderTaskCard[],
+  filter: LeaderBoardFilter,
+): LeaderTaskCard[] {
+  if (filter === 'all') return [...tasks]
+  if (filter === 'action') return tasks.filter((t) => t.needsLeaderAction)
+  if (filter === 'stale') return tasks.filter((t) => t.isStale)
+  if (filter === 'overdue') return tasks.filter((t) => t.isOverdue || t.isDueSoon)
+  return [...tasks]
 }
 
 export function extractSprintSnapshot(
@@ -339,7 +500,9 @@ export function buildMemberCapacities(input: {
   configuredMembers: readonly LeaderMemberConfig[]
   tasks: readonly LeaderTaskCard[]
   thresholds: LeaderThresholdsConfig
+  includeUnconfigured?: boolean
 }): LeaderMemberCapacity[] {
+  const includeUnconfigured = input.includeUnconfigured ?? true
   const byUsername = new Map<string, LeaderMemberCapacity>()
 
   for (const member of input.configuredMembers) {
@@ -370,6 +533,7 @@ export function buildMemberCapacities(input: {
     const key = (task.assigneeUsername || '__unassigned__').toLowerCase()
     let lane = byUsername.get(key)
     if (!lane) {
+      if (!includeUnconfigured && byUsername.size > 0) continue
       lane = {
         username: task.assigneeUsername || '__unassigned__',
         displayName: task.assigneeDisplayName || (task.assigneeUsername ? task.assigneeUsername : 'Chưa giao'),
@@ -479,7 +643,7 @@ export function buildTriageQueue(input: {
   nowMs?: number
 }): LeaderTriageItem[] {
   const nowMs = input.nowMs ?? Date.now()
-  const todayIso = localDateString(new Date(nowMs))
+  const todayIso = dateInTimezoneOffset(nowMs, DEFAULT_LOCAL_OFFSET_MINUTES) ?? '1970-01-01'
   const seen = new Set<string>()
   const baNameByUser = new Map<string, string>()
   for (const ba of input.baUsers) {
@@ -504,9 +668,22 @@ export function buildTriageQueue(input: {
     const reporterDisplayName =
       (card.reporterUsername ? baNameByUser.get(card.reporterUsername.toLowerCase()) : null) ??
       card.reporterDisplayName
+    const leaderActionReasons = evaluateLeaderTaskActionReasons({
+      statusBucket: card.statusBucket,
+      inActiveSprint: card.inActiveSprint,
+      isStaleReview: card.isStaleReview,
+      staleDays: card.staleDays,
+      isOverdue: card.isOverdue,
+      overdueDays: card.overdueDays,
+      missingEstimate: card.missingEstimate,
+      missingDueDate: card.missingDueDate,
+      isTriage: true,
+    })
     items.push({
       ...card,
       reporterDisplayName,
+      needsLeaderAction: true,
+      leaderActionReasons,
       waitingHours,
       dedupeKey: `leader:triage:${card.key}:${card.created || 'unknown'}`,
     })

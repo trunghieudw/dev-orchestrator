@@ -2,6 +2,7 @@ import { Activity } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { formatHoursMinutes } from '../notes'
 import type { ActivityDay, ActivityReport } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 
 type HeatmapMode = 'all' | 'logwork' | 'git' | 'notes'
 
@@ -150,20 +151,13 @@ export function ActivityHeatmapCard({ report, loading, onOpenDate }: Props) {
           </h2>
           {headerStat ? <span className="text-[12px] tabular-nums text-[#71717a]">{headerStat}</span> : null}
         </div>
-        <div className="seg-pill" role="tablist" aria-label="Lọc biểu đồ hoạt động">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={mode === tab.id}
-              aria-pressed={mode === tab.id}
-              onClick={() => setMode(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <SlidingTabs
+          variant="pill"
+          value={mode}
+          onChange={setMode}
+          options={tabs}
+          ariaLabel="Lọc biểu đồ hoạt động"
+        />
       </div>
 
       {loading && !report ? (

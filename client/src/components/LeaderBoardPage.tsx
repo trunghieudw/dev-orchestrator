@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRightLeft,
-  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   FolderKanban,
   Inbox,
   PanelLeftClose,
@@ -11,6 +12,7 @@ import {
   Search,
   Settings,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react'
 import {
@@ -19,12 +21,12 @@ import {
   getLeaderBoard,
   getLeaderTaskTransitions,
 } from '../api/client'
-import { priorityTone } from '../semantic'
 import type {
   JiraTransition,
   LeaderBoardResponse,
   LeaderCapabilities,
   LeaderTaskCard,
+  LeaderTodayLogworkProgress,
   LeaderTriageItem,
 } from '../types'
 import {
@@ -45,14 +47,17 @@ import {
   type LeaderViewMode,
 } from '../utils/leader-board'
 import { LeaderDispatchDrawer } from './LeaderDispatchDrawer'
+import { SelectDropdown } from './SelectDropdown'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
+import { TeamLogworkComplianceView } from './TeamLogworkComplianceView'
 
 type Props = {
   reloadKey: number
   onOpenTask: (key: string) => void
   onOpenSettings: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
-  onBoardLoaded?: (payload: { capabilities: LeaderCapabilities; triageCount: number }) => void
+  onBoardLoaded?: (payload: { capabilities: LeaderCapabilities; triageCount: number; actionCount: number }) => void
 }
 
 type ActiveQuickPopover = {
@@ -88,10 +93,11 @@ export function LeaderBoardPage({
   const [quickFilter, setQuickFilter] = useState<LeaderQuickFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [memberFilter, setMemberFilter] = useState('')
-  const [reporterFilter, setReporterFilter] = useState('')
 
   const [triageCollapsed, setTriageCollapsed] = useState<boolean>(readTriageCollapsed)
   const [selectedTriage, setSelectedTriage] = useState<LeaderTriageItem | null>(null)
+  const [collapsedMembers, setCollapsedMembers] = useState<Record<string, boolean>>({})
+  const [showDoneByMember, setShowDoneByMember] = useState<Record<string, boolean>>({})
 
   const [quickPopover, setQuickPopover] = useState<ActiveQuickPopover | null>(null)
   const [quickAssignee, setQuickAssignee] = useState('')
@@ -100,29 +106,29 @@ export function LeaderBoardPage({
   const [quickTransitions, setQuickTransitions] = useState<JiraTransition[]>([])
   const [loadingTransitions, setLoadingTransitions] = useState(false)
   const [quickSubmitting, setQuickSubmitting] = useState(false)
+  const [liveTodayLogwork, setLiveTodayLogwork] = useState<LeaderTodayLogworkProgress | null>(null)
 
-  const loadBoard = useCallback(
-    async (forceRefresh = false) => {
-      if (forceRefresh) setRefreshing(true)
-      else setLoading((prev) => (board ? false : prev))
-      setError(null)
-      try {
-        const res = await getLeaderBoard({ refresh: forceRefresh })
-        setBoard(res)
-        onBoardLoaded?.({
-          capabilities: res.capabilities,
-          triageCount: res.triageQueue.length,
-        })
-      } catch (err) {
-        setError(errorText(err))
-      } finally {
-        setLoading(false)
-        setRefreshing(false)
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onBoardLoaded],
-  )
+  const onBoardLoadedRef = useRef(onBoardLoaded)
+  onBoardLoadedRef.current = onBoardLoaded
+
+  const loadBoard = useCallback(async (forceRefresh = false) => {
+    if (forceRefresh) setRefreshing(true)
+    setError(null)
+    try {
+      const res = await getLeaderBoard({ refresh: forceRefresh })
+      setBoard(res)
+      onBoardLoadedRef.current?.({
+        capabilities: res.capabilities,
+        triageCount: res.triageQueue.length,
+        actionCount: res.needsLeaderActionCount,
+      })
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
 
   useEffect(() => {
     void loadBoard(false)
@@ -138,6 +144,14 @@ export function LeaderBoardPage({
       }
       return next
     })
+  }
+
+  function toggleMemberCollapsed(username: string) {
+    setCollapsedMembers((prev) => ({ ...prev, [username]: !prev[username] }))
+  }
+
+  function toggleMemberDone(username: string) {
+    setShowDoneByMember((prev) => ({ ...prev, [username]: !prev[username] }))
   }
 
   async function openQuickAction(card: LeaderTaskCard, mode: 'reassign' | 'transition') {
@@ -198,35 +212,22 @@ export function LeaderBoardPage({
     }
   }
 
-  const reporterOptions = useMemo(() => {
-    if (!board) return []
-    const map = new Map<string, string>()
-    for (const item of [...board.triageQueue, ...board.tasks]) {
-      if (item.reporterUsername) {
-        map.set(item.reporterUsername, item.reporterDisplayName || item.reporterUsername)
-      }
-    }
-    return [...map.entries()]
-      .map(([username, displayName]) => ({ username, displayName }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName))
-  }, [board])
-
   const filteredTriage = useMemo(() => {
     if (!board) return []
-    return filterTriageItems(board.triageQueue, searchQuery, reporterFilter)
-  }, [board, reporterFilter, searchQuery])
+    return filterTriageItems(board.triageQueue, searchQuery, '')
+  }, [board, searchQuery])
 
   const filteredMembers = useMemo(() => {
     if (!board) return []
-    return filterLeaderMembers(board.members, quickFilter, searchQuery, memberFilter, reporterFilter)
-  }, [board, memberFilter, quickFilter, reporterFilter, searchQuery])
+    return filterLeaderMembers(board.members, quickFilter, searchQuery, memberFilter, '')
+  }, [board, memberFilter, quickFilter, searchQuery])
 
   const filteredStatusCards = useMemo(() => {
     if (!board) return []
     return board.tasks.filter((card) =>
-      matchesLeaderCardFilter(card, quickFilter, searchQuery, memberFilter, reporterFilter),
+      matchesLeaderCardFilter(card, quickFilter, searchQuery, memberFilter, ''),
     )
-  }, [board, memberFilter, quickFilter, reporterFilter, searchQuery])
+  }, [board, memberFilter, quickFilter, searchQuery])
 
   const cardsByStatusBucket = useMemo(() => {
     const grouped: Record<LeaderTaskCard['statusBucket'], LeaderTaskCard[]> = {
@@ -241,18 +242,19 @@ export function LeaderBoardPage({
     return grouped
   }, [filteredStatusCards])
 
-  function renderTaskCard(card: LeaderTaskCard, options: { showAssigneeChip: boolean; surface: 'card' | 'white' }) {
+  function renderTaskCard(card: LeaderTaskCard, options: { showAssigneeChip: boolean }) {
     const canReassign = canReassignLeaderTask(board?.capabilities)
     const canTransition = canTransitionLeaderTask(board?.capabilities)
     const activeQuick = quickPopover?.issueKey === card.key ? quickPopover : null
+    const actionTooltip = card.leaderActionReasons.length > 0 ? card.leaderActionReasons.join(' · ') : undefined
 
     return (
       <article
         key={card.key}
         className="rounded-[12px] border border-[#EBEBEB] bg-white p-3 space-y-2 transition-colors hover:border-[#D4D4D8] dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-700"
       >
-        {/* Nhóm 1: Key + Type + Priority */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
+        {/* Dòng 1: Mã task + Trạng thái + Giờ */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
@@ -262,18 +264,19 @@ export function LeaderBoardPage({
             >
               {card.key}
             </button>
-            <span className="truncate rounded-md bg-[#F4F4F5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
-              {card.issueType}
-            </span>
-          </div>
-          {card.priority ? (
-            <StatusBadge tone={priorityTone(card.priority)} tier="neutral" surface={options.surface}>
-              {card.priority}
+            <StatusBadge tone={statusBucketTone(card.statusBucket)} surface="white">
+              {card.statusName}
             </StatusBadge>
-          ) : null}
+          </div>
+          <span
+            className="text-[11.5px] tabular-nums text-[#71717A] dark:text-zinc-400"
+            title={`Đã log ${formatLeaderDuration(card.timeSpentSeconds)} · Còn lại ${formatLeaderDuration(card.remainingEstimateSeconds)}`}
+          >
+            {formatLeaderDuration(card.timeSpentSeconds)} / {formatLeaderDuration(card.remainingEstimateSeconds)}
+          </span>
         </div>
 
-        {/* Nhóm 2: Tiêu đề (tối đa 2 dòng) */}
+        {/* Dòng 2: Tiêu đề gọn tối đa 2 dòng */}
         <p
           onClick={() => onOpenTask(card.key)}
           className="line-clamp-2 cursor-pointer text-[13px] font-medium leading-[1.35] text-[#111111] hover:text-[#1D8BF1] dark:text-zinc-100"
@@ -282,64 +285,68 @@ export function LeaderBoardPage({
           {card.summary}
         </p>
 
-        {/* Nhóm 3: Trạng thái + Spent / Remaining (+ Assignee ở mode Trạng thái) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] tabular-nums text-[#52525B] dark:text-zinc-400">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <StatusBadge tone={statusBucketTone(card.statusBucket)} surface="white">
-              {card.statusName}
-            </StatusBadge>
+        {/* Dòng 3: Tối đa 1-2 cảnh báo trọng tâm + Thao tác nhanh */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1" title={actionTooltip}>
             {options.showAssigneeChip ? (
-              <span className="truncate text-[11.5px] text-[#71717A] dark:text-zinc-400">
+              <span className="max-w-[120px] truncate text-[11.5px] text-[#71717A] dark:text-zinc-400">
                 {card.assigneeDisplayName || 'Chưa giao'}
               </span>
             ) : null}
-          </div>
-          <span>
-            {formatLeaderDuration(card.timeSpentSeconds)} / {formatLeaderDuration(card.remainingEstimateSeconds)}
-          </span>
-        </div>
-
-        {/* Nhóm 4: Cờ cảnh báo + Hành động nhanh */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-          <div className="flex flex-wrap items-center gap-1">
             {card.isOverdue ? (
-              <StatusBadge tone="danger" surface="white">
+              <StatusBadge tone="danger" surface="white" title={actionTooltip}>
                 Quá hạn {card.overdueDays}d
               </StatusBadge>
-            ) : null}
-            {card.isStale ? (
-              <StatusBadge tone="warning" surface="white" title={card.staleReason ?? undefined}>
-                Treo {card.staleDays}d
+            ) : card.isDueSoon ? (
+              <StatusBadge tone="warning" surface="white">
+                Sắp hạn
               </StatusBadge>
             ) : null}
-            {card.isScopeCreep ? (
-              <StatusBadge tone="info" surface="white">
-                Scope Creep
+            {card.isStaleReview ? (
+              <StatusBadge tone="review" surface="white" title={card.staleReason ?? actionTooltip}>
+                Kẹt QA {card.staleDays}d
+              </StatusBadge>
+            ) : card.isStaleInProgress ? (
+              <StatusBadge tone="warning" surface="white" title={card.staleReason ?? undefined}>
+                Treo Dev {card.staleDays}d
+              </StatusBadge>
+            ) : null}
+            {!card.isOverdue && !card.isStaleReview && card.isMissingInput ? (
+              <StatusBadge
+                tone="neutral"
+                surface="white"
+                title={[card.missingEstimate ? 'Thiếu Estimate' : '', card.missingDueDate ? 'Chưa có Due Date' : '']
+                  .filter(Boolean)
+                  .join(' · ')}
+              >
+                Thiếu đầu vào
               </StatusBadge>
             ) : null}
           </div>
 
           <div className="ml-auto flex items-center gap-1">
-            <button
-              type="button"
-              disabled={!canReassign}
-              title={canReassign ? 'Đổi người xử lý' : 'Jira PAT không có quyền ASSIGN_ISSUES'}
-              onClick={() => void openQuickAction(card, 'reassign')}
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5] disabled:cursor-not-allowed disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <UserPlus size={12} strokeWidth={1.5} />
-              Đổi
-            </button>
-            <button
-              type="button"
-              disabled={!canTransition}
-              title={canTransition ? 'Chuyển trạng thái Jira' : 'Jira PAT không có quyền TRANSITION_ISSUES'}
-              onClick={() => void openQuickAction(card, 'transition')}
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px] font-medium text-[#111111] transition-colors hover:bg-[#F5F5F5] disabled:cursor-not-allowed disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <ArrowRightLeft size={12} strokeWidth={1.5} />
-              Trạng thái
-            </button>
+            {canReassign ? (
+              <button
+                type="button"
+                title="Đổi người xử lý"
+                onClick={() => void openQuickAction(card, 'reassign')}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px] font-medium text-[#3F3F46] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                <UserPlus size={12} strokeWidth={1.5} />
+                Đổi
+              </button>
+            ) : null}
+            {canTransition ? (
+              <button
+                type="button"
+                title="Chuyển trạng thái Jira"
+                onClick={() => void openQuickAction(card, 'transition')}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px] font-medium text-[#3F3F46] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                <ArrowRightLeft size={12} strokeWidth={1.5} />
+                Trạng thái
+              </button>
+            ) : null}
             <button
               type="button"
               title="Mở Task Workspace"
@@ -351,7 +358,7 @@ export function LeaderBoardPage({
           </div>
         </div>
 
-        {/* Inline Quick Action Form (chỉ mở đúng trên card đang chọn) */}
+        {/* Inline Quick Action Form */}
         {activeQuick ? (
           <div className="mt-2 space-y-2 rounded-lg border border-[#E4E4E7] bg-[#F5F5F5] p-2.5 dark:border-zinc-700 dark:bg-zinc-900">
             <div className="flex items-center justify-between text-[11.5px] font-semibold text-[#111111] dark:text-zinc-100">
@@ -367,40 +374,48 @@ export function LeaderBoardPage({
             </div>
 
             {activeQuick.mode === 'reassign' ? (
-              <select
+              <SelectDropdown
                 value={quickAssignee}
-                onChange={(e) => setQuickAssignee(e.target.value)}
-                className="h-8 w-full rounded-md border border-[#E2E2E2] bg-white px-2 text-[12px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="">Chọn thành viên...</option>
-                {board?.members.map((member) => (
-                  <option key={member.username} value={member.username}>
-                    {member.displayName} ({member.inProgressCount} đang chạy · {formatLeaderDuration(member.remainingSeconds)})
-                  </option>
-                ))}
-              </select>
+                onChange={setQuickAssignee}
+                variant="field"
+                ariaLabel="Chọn thành viên nhận việc"
+                placeholder="Chọn thành viên..."
+                className="!h-8 !text-[12px]"
+                options={[
+                  { value: '', label: 'Chọn thành viên...' },
+                  ...(board?.members ?? []).map((member) => ({
+                    value: member.username,
+                    label: member.displayName,
+                    meta: `${member.inProgressCount} làm · ${formatLeaderDuration(member.remainingSeconds)}`,
+                  })),
+                ]}
+              />
             ) : loadingTransitions ? (
               <p className="text-[11.5px] text-[#71717A]">Đang tải bước chuyển trạng thái...</p>
             ) : (
-              <select
+              <SelectDropdown
                 value={quickTransitionId}
-                onChange={(e) => setQuickTransitionId(e.target.value)}
-                className="h-8 w-full rounded-md border border-[#E2E2E2] bg-white px-2 text-[12px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="">Chọn trạng thái mới...</option>
-                {quickTransitions.map((tr) => (
-                  <option key={tr.id} value={tr.id}>
-                    → {tr.name} {tr.toName && tr.toName !== tr.name ? `(${tr.toName})` : ''}
-                  </option>
-                ))}
-              </select>
+                onChange={setQuickTransitionId}
+                variant="field"
+                ariaLabel="Chọn trạng thái mới"
+                placeholder="Chọn trạng thái mới..."
+                className="!h-8 !text-[12px]"
+                options={[
+                  { value: '', label: 'Chọn trạng thái mới...' },
+                  ...quickTransitions.map((tr) => ({
+                    value: tr.id,
+                    label: `→ ${tr.name}`,
+                    meta: tr.toName && tr.toName !== tr.name ? tr.toName : undefined,
+                  })),
+                ]}
+              />
             )}
 
             <input
               type="text"
               value={quickNote}
               onChange={(e) => setQuickNote(e.target.value)}
-              placeholder="Ghi chú ngắn đăng comment Jira (tùy chọn)"
+              placeholder="Ghi chú ngắn (tùy chọn)"
               className="h-8 w-full rounded-md border border-[#E2E2E2] bg-white px-2 text-[12px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             />
 
@@ -433,13 +448,10 @@ export function LeaderBoardPage({
 
   if (loading && !board) {
     return (
-      <div className="h-full overflow-y-auto bg-white p-6 dark:bg-zinc-950">
-        <div className="mx-auto max-w-[1440px] space-y-4">
+      <div className="scroll-stable h-full overflow-y-auto bg-white p-6 dark:bg-zinc-950">
+        <div className="mx-auto max-w-[1360px] space-y-4">
           <div className="h-24 animate-pulse rounded-[14px] bg-[#F5F5F5] dark:bg-zinc-900" />
-          <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
-            <div className="h-96 animate-pulse rounded-[14px] bg-[#F5F5F5] dark:bg-zinc-900" />
-            <div className="h-96 animate-pulse rounded-[14px] bg-[#F5F5F5] dark:bg-zinc-900" />
-          </div>
+          <div className="h-80 animate-pulse rounded-[14px] bg-[#F5F5F5] dark:bg-zinc-900" />
         </div>
       </div>
     )
@@ -473,394 +485,492 @@ export function LeaderBoardPage({
   const inProgressPct = (sprintHealth.counts.inProgress / totalSprintTasks) * 100
   const todoPct = (sprintHealth.counts.todo / totalSprintTasks) * 100
 
+  const hasConfiguredMembers = board.members.some((m) => m.isConfigured)
+  const showTriageColumn = board.triageQueue.length > 0
+  const todayLogworkProgress = liveTodayLogwork ?? board.rhythmHighlights.todayLogworkProgress
+
+  const filterChips = [
+    {
+      id: 'all' as const,
+      label: 'Tất cả',
+      count: null as number | null,
+      activeCls: 'border-[#18181B] bg-[#18181B] text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900',
+      idleCls: 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: true,
+    },
+    {
+      id: 'action' as const,
+      label: 'Cần xử lý',
+      count: board.needsLeaderActionCount,
+      activeCls: 'border-[#EF4444] bg-[#FEF2F2] text-[#B91C1C] dark:border-red-500 dark:bg-red-950/60 dark:text-red-300',
+      idleCls:
+        board.needsLeaderActionCount > 0
+          ? 'border-[#FECACA] bg-[#FEF2F2]/70 text-[#B91C1C] hover:bg-[#FEF2F2] dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
+          : 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: board.needsLeaderActionCount > 0 || quickFilter === 'action',
+    },
+    {
+      id: 'overdue' as const,
+      label: 'Quá hạn',
+      count: board.bottlenecks.overdueCount,
+      activeCls: 'border-[#EF4444] bg-[#FEF2F2] text-[#B91C1C] dark:border-red-500 dark:bg-red-950/60 dark:text-red-300',
+      idleCls: 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: board.bottlenecks.overdueCount > 0 || quickFilter === 'overdue',
+    },
+    {
+      id: 'stale_qa' as const,
+      label: 'Kẹt QA',
+      count: board.bottlenecks.staleReviewCount,
+      activeCls: 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9] dark:border-violet-500 dark:bg-violet-950/60 dark:text-violet-200',
+      idleCls: 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: board.bottlenecks.staleReviewCount > 0 || quickFilter === 'stale_qa',
+    },
+    {
+      id: 'stale_dev' as const,
+      label: 'Treo Dev',
+      count: board.bottlenecks.staleInProgressCount,
+      activeCls: 'border-[#D97706] bg-[#FFFBEB] text-[#92400E] dark:border-amber-500 dark:bg-amber-950/60 dark:text-amber-200',
+      idleCls: 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: board.bottlenecks.staleInProgressCount > 0 || quickFilter === 'stale_dev',
+    },
+    {
+      id: 'due_soon' as const,
+      label: 'Sắp hạn',
+      count: board.bottlenecks.dueSoonCount,
+      activeCls: 'border-[#D97706] bg-[#FFFBEB] text-[#92400E] dark:border-amber-500 dark:bg-amber-950/60 dark:text-amber-200',
+      idleCls: 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: board.bottlenecks.dueSoonCount > 0 || quickFilter === 'due_soon',
+    },
+    {
+      id: 'missing_input' as const,
+      label: 'Thiếu đầu vào',
+      count: board.bottlenecks.missingInputCount,
+      activeCls: 'border-[#18181B] bg-[#18181B] text-white dark:border-zinc-200 dark:bg-zinc-100 dark:text-zinc-900',
+      idleCls: 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300',
+      alwaysShow: board.bottlenecks.missingInputCount > 0 || quickFilter === 'missing_input',
+    },
+  ].filter((chip) => chip.alwaysShow)
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white dark:bg-zinc-950">
-      <div className="flex-1 overflow-y-auto px-5 py-5">
-        <div className="mx-auto max-w-[1440px] space-y-4">
-          {/* VÙNG 1: TOP STRIP */}
-          <section className="rounded-[14px] bg-[#F5F5F5] p-4 space-y-3 dark:bg-zinc-900">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
+      <div className="scroll-stable flex-1 overflow-y-auto px-6 py-6">
+        <div className="mx-auto max-w-[1360px]">
+          {/* HEADER KIỂU GROK BUILD: Tiêu đề + 1 dòng phụ → Underline Tabs trải ngang */}
+          <header>
+            <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
+              <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-[#111111] dark:text-zinc-100">
+                  <h1 className="text-[22px] font-medium tracking-[-0.02em] text-[#09090B] dark:text-zinc-50">
                     Team Hub · {board.projectKey || 'Chưa chọn Project'}
                   </h1>
                   {sprintHealth.sprint ? (
-                    <StatusBadge tone="info" surface="card">
+                    <StatusBadge tone="info" surface="white">
                       {sprintHealth.sprint.name}
-                    </StatusBadge>
-                  ) : (
-                    <StatusBadge tone="neutral" surface="card">
-                      Không thấy Active Sprint
-                    </StatusBadge>
-                  )}
-                  {sprintHealth.scopeCreepCount > 0 ? (
-                    <StatusBadge tone="warning" surface="card">
-                      +{sprintHealth.scopeCreepCount} Scope Creep
-                    </StatusBadge>
-                  ) : null}
-                  {sprintHealth.overdueCount > 0 ? (
-                    <StatusBadge tone="danger" surface="card">
-                      {sprintHealth.overdueCount} Quá hạn
-                    </StatusBadge>
-                  ) : null}
-                  {sprintHealth.staleCount > 0 ? (
-                    <StatusBadge tone="warning" surface="card">
-                      {sprintHealth.staleCount} Đang treo
                     </StatusBadge>
                   ) : null}
                 </div>
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] tabular-nums text-[#52525B] dark:text-zinc-400">
-                  <span>Tổng {sprintHealth.totalTasks} task</span>
-                  <span>Done: {sprintHealth.counts.done}</span>
-                  <span>Chờ kiểm: {sprintHealth.counts.waitingQa}</span>
-                  <span>In Progress: {sprintHealth.counts.inProgress}</span>
-                  <span>To Do: {sprintHealth.counts.todo}</span>
-                  <span>Remaining tổng: {formatLeaderDuration(sprintHealth.totalRemainingSeconds)}</span>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.5px] tabular-nums text-[#71717A] dark:text-zinc-400">
+                  <span>{board.members.length} thành viên</span>
+                  <span>
+                    Done {sprintHealth.counts.done}/{sprintHealth.totalTasks}
+                  </span>
+                  <span>Đang làm {sprintHealth.counts.inProgress}</span>
+                  <span>Chờ kiểm {sprintHealth.counts.waitingQa}</span>
+                  <span>Thông luồng {board.rhythmHighlights.flowHealthPercent}%</span>
+                  {todayLogworkProgress.available ? (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('logwork')}
+                      className="text-left transition-colors hover:text-[#1D8BF1]"
+                    >
+                      Logwork hôm nay {todayLogworkProgress.completeMembers}/{todayLogworkProgress.totalMembers}
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11.5px] tabular-nums text-[#71717A] dark:text-zinc-400">
-                  {board.cache.cached ? 'Cache RAM' : 'Vừa tải'} ·{' '}
-                  {new Date(board.cache.fetchedAt).toLocaleTimeString('vi-VN')}
-                </span>
+              <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   disabled={refreshing}
                   onClick={() => void loadBoard(true)}
-                  className="btn btn-white !h-8"
+                  title={`${board.cache.cached ? 'Cache RAM' : 'Vừa tải'} · ${new Date(board.cache.fetchedAt).toLocaleTimeString('vi-VN')}`}
+                  className="btn btn-white !h-8 !px-2.5"
                 >
                   <RefreshCw size={14} strokeWidth={1.5} className={refreshing ? 'animate-spin' : ''} />
                   {refreshing ? 'Đang tải...' : 'Làm mới'}
                 </button>
-                <button type="button" onClick={onOpenSettings} className="btn btn-white !h-8" title="Cấu hình Leader Mode">
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="btn btn-white !h-8 !px-2.5"
+                  title="Quản lý danh sách thành viên & cài đặt Team Hub"
+                >
                   <Settings size={14} strokeWidth={1.5} />
                   Cấu hình
                 </button>
               </div>
             </div>
 
-            {/* Thanh tiến độ phân đoạn Sprint */}
-            <div
-              className="flex h-2 w-full overflow-hidden rounded-full bg-[#E4E4E7] dark:bg-zinc-800"
-              aria-label="Phân bổ tiến độ Sprint"
-            >
-              {donePct > 0 ? <div style={{ width: `${donePct}%`, backgroundColor: '#22C55E' }} title={`Done: ${sprintHealth.counts.done}`} /> : null}
-              {waitingPct > 0 ? <div style={{ width: `${waitingPct}%`, backgroundColor: '#7C3AED' }} title={`Chờ kiểm: ${sprintHealth.counts.waitingQa}`} /> : null}
-              {inProgressPct > 0 ? <div style={{ width: `${inProgressPct}%`, backgroundColor: '#1D8BF1' }} title={`In Progress: ${sprintHealth.counts.inProgress}`} /> : null}
-              {todoPct > 0 ? <div style={{ width: `${todoPct}%`, backgroundColor: '#A1A1AA' }} title={`To Do: ${sprintHealth.counts.todo}`} /> : null}
-            </div>
+            <SlidingTabs
+              variant="underline"
+              value={viewMode}
+              onChange={setViewMode}
+              ariaLabel="Góc nhìn Team Hub"
+              className="mt-4"
+              options={[
+                { id: 'members', label: 'Thành viên' },
+                { id: 'status', label: 'Trạng thái' },
+                { id: 'logwork', label: 'Logwork 9h' },
+              ]}
+            />
+          </header>
 
-            {/* Thanh chuyển góc nhìn & bộ lọc */}
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <div className="seg">
-                <button type="button" aria-pressed={viewMode === 'members'} onClick={() => setViewMode('members')}>
-                  Theo Thành viên
-                </button>
-                <button type="button" aria-pressed={viewMode === 'status'} onClick={() => setViewMode('status')}>
-                  Theo Trạng thái
-                </button>
-              </div>
-
-              <div className="seg">
-                <button type="button" aria-pressed={quickFilter === 'all'} onClick={() => setQuickFilter('all')}>
-                  Tất cả
-                </button>
-                <button type="button" aria-pressed={quickFilter === 'alerts'} onClick={() => setQuickFilter('alerts')}>
-                  Treo / Quá hạn
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={quickFilter === 'scope_creep'}
-                  onClick={() => setQuickFilter('scope_creep')}
+          {/* Khoảng thở 16px → Thanh tiến độ & bộ lọc + Nội dung chính */}
+          <div className="mt-4 space-y-4">
+            {viewMode !== 'logwork' ? (
+              <section className="space-y-3 rounded-[14px] bg-[#F5F5F5] px-4 py-3 dark:bg-zinc-900">
+                {/* Thanh tiến độ phân đoạn mảnh */}
+                <div
+                  className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#E4E4E7] dark:bg-zinc-800"
+                  aria-label="Phân bổ tiến độ Sprint"
                 >
-                  Scope Creep
-                </button>
-              </div>
-
-              <div className="relative min-w-[180px] flex-1 max-w-[260px]">
-                <Search
-                  size={14}
-                  strokeWidth={1.5}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#71717A]"
-                />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Tìm mã task / tiêu đề..."
-                  className="h-8 w-full rounded-full border border-[#E2E2E2] bg-white pl-8 pr-3 text-[12.5px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                />
-              </div>
-
-              <select
-                aria-label="Lọc theo Thành viên"
-                value={memberFilter}
-                onChange={(e) => setMemberFilter(e.target.value)}
-                className="h-8 rounded-full border border-[#E2E2E2] bg-white px-3 text-[12.5px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="">Tất cả thành viên</option>
-                {board.members.map((m) => (
-                  <option key={m.username} value={m.username}>
-                    {m.displayName} ({m.totalOpenCount})
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="Lọc theo người tạo / BA"
-                value={reporterFilter}
-                onChange={(e) => setReporterFilter(e.target.value)}
-                className="h-8 rounded-full border border-[#E2E2E2] bg-white px-3 text-[12.5px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="">Mọi người tạo (BA)</option>
-                {reporterOptions.map((r) => (
-                  <option key={r.username} value={r.username}>
-                    BA: {r.displayName}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {board.warnings.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                <AlertTriangle size={14} strokeWidth={1.6} className="shrink-0" />
-                <span>{board.warnings.join(' · ')}</span>
-              </div>
-            ) : null}
-          </section>
-
-          {/* VÙNG 2 + VÙNG 3: TRIAGE QUEUE + TEAM EXECUTION BOARD */}
-          <div
-            className={`grid gap-4 ${
-              triageCollapsed ? 'lg:grid-cols-[52px_minmax(0,1fr)]' : 'lg:grid-cols-[320px_minmax(0,1fr)]'
-            }`}
-          >
-            {/* VÙNG 2: BA TRIAGE QUEUE */}
-            {triageCollapsed ? (
-              <aside className="flex flex-col items-center gap-3 rounded-[14px] bg-[#F5F5F5] py-3 dark:bg-zinc-900">
-                <button
-                  type="button"
-                  onClick={toggleTriageCollapsed}
-                  title="Mở BA Triage Queue"
-                  aria-label="Mở BA Triage Queue"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#111111] hover:bg-[#EAEAEA] dark:bg-zinc-950 dark:text-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <PanelLeftOpen size={16} strokeWidth={1.5} />
-                </button>
-                <span className="rounded-full bg-[#18181B] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-900">
-                  {filteredTriage.length}
-                </span>
-              </aside>
-            ) : (
-              <aside className="flex flex-col rounded-[14px] bg-[#F5F5F5] p-3.5 dark:bg-zinc-900">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Inbox size={16} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
-                    <h2 className="text-[13.5px] font-semibold text-[#111111] dark:text-zinc-100">
-                      BA Triage Queue
-                    </h2>
-                    <span className="rounded-full bg-[#18181B] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-900">
-                      {filteredTriage.length}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={toggleTriageCollapsed}
-                    title="Thu gọn cột Triage"
-                    aria-label="Thu gọn cột Triage"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#52525B] hover:bg-[#EAEAEA] hover:text-[#111111] dark:text-zinc-400 dark:hover:bg-zinc-800"
-                  >
-                    <PanelLeftClose size={15} strokeWidth={1.5} />
-                  </button>
+                  {donePct > 0 ? <div style={{ width: `${donePct}%`, backgroundColor: '#22C55E' }} title={`Done: ${sprintHealth.counts.done}`} /> : null}
+                  {waitingPct > 0 ? <div style={{ width: `${waitingPct}%`, backgroundColor: '#7C3AED' }} title={`Chờ kiểm: ${sprintHealth.counts.waitingQa}`} /> : null}
+                  {inProgressPct > 0 ? <div style={{ width: `${inProgressPct}%`, backgroundColor: '#1D8BF1' }} title={`In Progress: ${sprintHealth.counts.inProgress}`} /> : null}
+                  {todoPct > 0 ? <div style={{ width: `${todoPct}%`, backgroundColor: '#A1A1AA' }} title={`To Do: ${sprintHealth.counts.todo}`} /> : null}
                 </div>
 
-                {filteredTriage.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-[#D4D4D8] bg-white/80 px-4 py-8 text-center dark:border-zinc-700 dark:bg-zinc-950/60">
-                    <CheckCircle2 size={24} strokeWidth={1.5} className="text-[#22C55E]" />
-                    <p className="mt-2 text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
-                      Inbox Zero
-                    </p>
-                    <p className="mt-1 text-[12px] text-[#71717A] dark:text-zinc-400">
-                      Không còn task BA chờ điều phối khớp bộ lọc hiện tại.
-                    </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {filterChips.map((chip) => {
+                      const active = quickFilter === chip.id
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setQuickFilter((current) => (current === chip.id && chip.id !== 'all' ? 'all' : chip.id))
+                          }
+                          className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium tabular-nums transition-colors ${
+                            active ? chip.activeCls : chip.idleCls
+                          }`}
+                        >
+                          <span>{chip.label}</span>
+                          {chip.count != null ? <span className="font-semibold">{chip.count}</span> : null}
+                        </button>
+                      )
+                    })}
                   </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-[200px]">
+                      <Search
+                        size={13}
+                        strokeWidth={1.5}
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#71717A]"
+                      />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Tìm mã / tiêu đề..."
+                        className="h-7 w-full rounded-full border border-[#E2E2E2] bg-white pl-7 pr-2.5 text-[12px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      />
+                    </div>
+                    {board.members.length > 1 ? (
+                      <SelectDropdown
+                        value={memberFilter}
+                        onChange={setMemberFilter}
+                        variant="pill"
+                        align="right"
+                        menuMinWidth={220}
+                        ariaLabel="Lọc theo Thành viên"
+                        options={[
+                          { value: '', label: `Tất cả (${board.members.length})` },
+                          ...board.members.map((m) => ({
+                            value: m.username,
+                            label: m.displayName,
+                            meta: `${m.totalOpenCount}`,
+                          })),
+                        ]}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+
+                {!hasConfiguredMembers ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-[12px] text-[#52525B] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                    <div className="flex items-center gap-2">
+                      <Users size={14} strokeWidth={1.5} className="shrink-0 text-[#1D8BF1]" />
+                      <span>
+                        Bạn chưa chọn thành viên team — đang hiện toàn bộ Active Sprint của {board.projectKey}. Thêm thành viên để chỉ theo dõi đúng nhóm của bạn.
+                      </span>
+                    </div>
+                    <button type="button" onClick={onOpenSettings} className="btn btn-black !h-7 !px-2.5 !text-[11.5px]">
+                      Chọn thành viên team
+                    </button>
+                  </div>
+                ) : null}
+
+                {board.warnings.length > 0 && hasConfiguredMembers ? (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    <AlertTriangle size={14} strokeWidth={1.6} className="shrink-0" />
+                    <span>{board.warnings.join(' · ')}</span>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {/* VÙNG CHÍNH */}
+            <div key={viewMode} className="panel-enter">
+          {viewMode === 'logwork' ? (
+            <TeamLogworkComplianceView
+              projectKey={board.projectKey}
+              reloadKey={reloadKey}
+              onOpenTask={onOpenTask}
+              onOpenSettings={onOpenSettings}
+              onNotify={onNotify}
+              onComplianceLoaded={setLiveTodayLogwork}
+            />
+          ) : (
+            <div
+              className={
+                showTriageColumn
+                  ? `grid gap-4 ${
+                      triageCollapsed ? 'lg:grid-cols-[52px_minmax(0,1fr)]' : 'lg:grid-cols-[300px_minmax(0,1fr)]'
+                    }`
+                  : ''
+              }
+            >
+              {/* Cột BA Triage chỉ hiện khi thực sự có task BA chờ phân bổ */}
+              {showTriageColumn ? (
+                triageCollapsed ? (
+                  <aside className="flex flex-col items-center gap-3 rounded-[14px] bg-[#F5F5F5] py-3 dark:bg-zinc-900">
+                    <button
+                      type="button"
+                      onClick={toggleTriageCollapsed}
+                      title="Mở BA Triage Queue"
+                      aria-label="Mở BA Triage Queue"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#111111] hover:bg-[#EAEAEA] dark:bg-zinc-950 dark:text-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <PanelLeftOpen size={16} strokeWidth={1.5} />
+                    </button>
+                    <span className="rounded-full bg-[#18181B] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-900">
+                      {filteredTriage.length}
+                    </span>
+                  </aside>
                 ) : (
-                  <div className="space-y-2.5">
-                    {filteredTriage.map((item) => (
-                      <div
-                        key={item.key}
-                        onClick={() => setSelectedTriage(item)}
-                        className="cursor-pointer rounded-[12px] border border-[#EBEBEB] bg-white p-3 space-y-2 transition-colors hover:border-[#1D8BF1] dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-[#1D8BF1]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className="key">{item.key}</span>
-                            <span className="rounded bg-[#F4F4F5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
-                              {item.issueType}
-                            </span>
-                          </div>
-                          <span className="text-[11px] tabular-nums text-[#71717A] dark:text-zinc-400">
-                            {formatWaitingAge(item.waitingHours)}
-                          </span>
-                        </div>
-
-                        <p className="line-clamp-2 text-[13px] font-medium leading-[1.35] text-[#111111] dark:text-zinc-100">
-                          {item.summary}
-                        </p>
-
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11.5px] text-[#71717A] dark:text-zinc-400">
-                          <span className="truncate">
-                            BA: {item.reporterDisplayName || item.reporterUsername || '—'}
-                          </span>
-                          {canDispatchLeaderTask(board.capabilities) ? (
-                            <span className="font-medium text-[#1D8BF1]">Giao việc →</span>
-                          ) : (
-                            <span className="text-[#71717A]" title="Jira PAT không có quyền ASSIGN_ISSUES">
-                              Chỉ xem (thiếu quyền)
-                            </span>
-                          )}
-                        </div>
-
-                        {item.missingEstimate || item.missingDueDate ? (
-                          <div className="flex flex-wrap gap-1">
-                            {item.missingEstimate ? (
-                              <StatusBadge tone="warning" surface="white">
-                                Thiếu Estimate
-                              </StatusBadge>
-                            ) : null}
-                            {item.missingDueDate ? (
-                              <StatusBadge tone="neutral" surface="white">
-                                Chưa Due Date
-                              </StatusBadge>
-                            ) : null}
-                          </div>
-                        ) : null}
+                  <aside className="flex flex-col rounded-[14px] bg-[#F5F5F5] p-3.5 dark:bg-zinc-900">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Inbox size={15} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
+                        <h2 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
+                          BA chờ giao
+                        </h2>
+                        <span className="rounded-full bg-[#18181B] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-900">
+                          {filteredTriage.length}
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </aside>
-            )}
+                      <button
+                        type="button"
+                        onClick={toggleTriageCollapsed}
+                        title="Thu gọn"
+                        aria-label="Thu gọn cột BA chờ giao"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#52525B] hover:bg-[#EAEAEA] hover:text-[#111111] dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      >
+                        <PanelLeftClose size={15} strokeWidth={1.5} />
+                      </button>
+                    </div>
 
-            {/* VÙNG 3: TEAM EXECUTION BOARD */}
-            <main className="min-w-0">
-              {viewMode === 'members' ? (
-                filteredMembers.length === 0 ? (
-                  <div className="rounded-[14px] bg-[#F5F5F5] p-8 text-center dark:bg-zinc-900">
-                    <p className="text-[13.5px] font-medium text-[#111111] dark:text-zinc-100">
-                      Không có lane thành viên nào khớp bộ lọc.
-                    </p>
-                    <p className="mt-1 text-[12px] text-[#71717A] dark:text-zinc-400">
-                      Kiểm tra bộ lọc hiện tại hoặc thêm thành viên trong Cấu hình → Leader Mode.
-                    </p>
-                  </div>
+                    <div className="space-y-2">
+                      {filteredTriage.map((item) => (
+                        <div
+                          key={item.key}
+                          onClick={() => setSelectedTriage(item)}
+                          className="cursor-pointer rounded-[12px] border border-[#EBEBEB] bg-white p-3 space-y-1.5 transition-colors hover:border-[#1D8BF1] dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-[#1D8BF1]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="key">{item.key}</span>
+                            <span className="text-[11px] tabular-nums text-[#71717A] dark:text-zinc-400">
+                              {formatWaitingAge(item.waitingHours)}
+                            </span>
+                          </div>
+                          <p className="line-clamp-2 text-[12.5px] font-medium leading-[1.35] text-[#111111] dark:text-zinc-100">
+                            {item.summary}
+                          </p>
+                          <div className="flex items-center justify-between gap-1.5 text-[11.5px] text-[#71717A] dark:text-zinc-400">
+                            <span className="truncate">
+                              {item.reporterDisplayName || item.reporterUsername || 'BA'}
+                            </span>
+                            {canDispatchLeaderTask(board.capabilities) ? (
+                              <span className="font-medium text-[#1D8BF1]">Giao việc →</span>
+                            ) : (
+                              <span>Chỉ xem</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </aside>
+                )
+              ) : null}
+
+              {/* VÙNG CHÍNH: TEAM EXECUTION BOARD */}
+              <main className="min-w-0">
+                {viewMode === 'members' ? (
+                  filteredMembers.length === 0 ? (
+                    <div className="rounded-[14px] bg-[#F5F5F5] p-8 text-center dark:bg-zinc-900">
+                      <p className="text-[13.5px] font-medium text-[#111111] dark:text-zinc-100">
+                        Không có task nào khớp bộ lọc hiện tại.
+                      </p>
+                      {quickFilter !== 'all' || searchQuery || memberFilter ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickFilter('all')
+                            setSearchQuery('')
+                            setMemberFilter('')
+                          }}
+                          className="btn btn-white mt-3"
+                        >
+                          Xóa bộ lọc
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredMembers.map((member) => {
+                        const meta = capacityLevelMeta(member.loadLevel)
+                        const isCollapsed = Boolean(collapsedMembers[member.username])
+                        const activeTasks = member.tasks.filter((t) => t.statusBucket !== 'done')
+                        const doneTasks = member.tasks.filter((t) => t.statusBucket === 'done')
+                        const showingDone =
+                          Boolean(showDoneByMember[member.username]) || (activeTasks.length === 0 && doneTasks.length > 0 && quickFilter !== 'all')
+
+                        return (
+                          <section
+                            key={member.username}
+                            className="rounded-[14px] bg-[#F5F5F5] p-3.5 space-y-3 dark:bg-zinc-900"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleMemberCollapsed(member.username)}
+                                className="flex min-w-0 items-center gap-2 text-left"
+                              >
+                                {isCollapsed ? (
+                                  <ChevronRight size={15} strokeWidth={1.6} className="shrink-0 text-[#71717A]" />
+                                ) : (
+                                  <ChevronDown size={15} strokeWidth={1.6} className="shrink-0 text-[#71717A]" />
+                                )}
+                                <h3 className="truncate text-[14px] font-semibold text-[#111111] dark:text-zinc-100">
+                                  {member.displayName}
+                                </h3>
+                                {member.role ? (
+                                  <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
+                                    {member.role}
+                                  </span>
+                                ) : null}
+                              </button>
+
+                              <div className="flex flex-wrap items-center gap-3 text-[12px] tabular-nums text-[#52525B] dark:text-zinc-400">
+                                <span>
+                                  Đang làm: <strong className="text-[#111111] dark:text-zinc-100">{member.inProgressCount}</strong>
+                                </span>
+                                {member.waitingQaCount > 0 ? <span>Chờ kiểm: {member.waitingQaCount}</span> : null}
+                                {member.todoCount > 0 ? <span>To Do: {member.todoCount}</span> : null}
+                                <span>Còn: {formatLeaderDuration(member.remainingSeconds)}</span>
+                                <StatusBadge tone={meta.tone} surface="card">
+                                  {meta.label}
+                                </StatusBadge>
+                              </div>
+                            </div>
+
+                            {!isCollapsed ? (
+                              <>
+                                {activeTasks.length === 0 && doneTasks.length === 0 ? (
+                                  <p className="rounded-[10px] border border-dashed border-[#D4D4D8] bg-white/60 px-3 py-2.5 text-[12px] text-[#71717A] dark:border-zinc-800 dark:bg-zinc-950/40">
+                                    Không có task nào đang mở.
+                                  </p>
+                                ) : (
+                                  <div className="space-y-2.5">
+                                    {activeTasks.length > 0 ? (
+                                      <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                                        {activeTasks.map((card) => renderTaskCard(card, { showAssigneeChip: false }))}
+                                      </div>
+                                    ) : (
+                                      <p className="text-[12px] text-[#71717A] dark:text-zinc-400">
+                                        Không còn task đang mở trong bộ lọc này.
+                                      </p>
+                                    )}
+
+                                    {doneTasks.length > 0 ? (
+                                      <div className="pt-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleMemberDone(member.username)}
+                                          className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#71717A] hover:text-[#111111] dark:hover:text-zinc-200"
+                                        >
+                                          {showingDone ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                          <span>
+                                            {showingDone
+                                              ? `Ẩn ${doneTasks.length} việc đã xong`
+                                              : `Hiện ${doneTasks.length} việc đã xong trong Sprint`}
+                                          </span>
+                                        </button>
+                                        {showingDone ? (
+                                          <div className="mt-2 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3 opacity-80">
+                                            {doneTasks.map((card) => renderTaskCard(card, { showAssigneeChip: false }))}
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                )}
+                              </>
+                            ) : null}
+                          </section>
+                        )
+                      })}
+                    </div>
+                  )
                 ) : (
-                  <div className="space-y-3">
-                    {filteredMembers.map((member) => {
-                      const meta = capacityLevelMeta(member.loadLevel)
-                      const barPct = Math.min(100, Math.round(member.loadRatio * 100))
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                    {LEADER_STATUS_COLUMNS.map((col) => {
+                      const colCards = cardsByStatusBucket[col.bucket]
                       return (
                         <section
-                          key={member.username}
-                          className="rounded-[14px] bg-[#F5F5F5] p-3.5 space-y-3 dark:bg-zinc-900"
+                          key={col.bucket}
+                          className="flex flex-col rounded-[14px] bg-[#F5F5F5] p-3 space-y-2.5 dark:bg-zinc-900"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="text-[14px] font-semibold text-[#111111] dark:text-zinc-100">
-                                {member.displayName}
-                              </h3>
-                              {member.role ? (
-                                <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
-                                  {member.role}
-                                </span>
-                              ) : null}
-                              {!member.isConfigured ? (
-                                <span className="text-[11px] text-[#71717A]">(Ngoài cấu hình)</span>
-                              ) : null}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-3 text-[12px] tabular-nums text-[#52525B] dark:text-zinc-400">
-                              <span>
-                                Đang làm: <strong className="text-[#111111] dark:text-zinc-100">{member.inProgressCount}</strong>
-                              </span>
-                              <span>Chờ kiểm: {member.waitingQaCount}</span>
-                              <span>
-                                Remaining:{' '}
-                                <strong className="text-[#111111] dark:text-zinc-100">
-                                  {formatLeaderDuration(member.remainingSeconds)}
-                                </strong>
-                              </span>
-                              {member.overdueCount > 0 ? (
-                                <span className="font-medium text-[#B91C1C] dark:text-red-400">
-                                  Quá hạn: {member.overdueCount}
-                                </span>
-                              ) : null}
-                              <StatusBadge tone={meta.tone} surface="card">
-                                {meta.label}
-                              </StatusBadge>
-                            </div>
+                          <div className="flex items-center justify-between gap-2 px-0.5">
+                            <StatusBadge tone={col.tone} surface="card">
+                              {col.label}
+                            </StatusBadge>
+                            <span className="text-[12px] font-semibold tabular-nums text-[#52525B] dark:text-zinc-400">
+                              {colCards.length}
+                            </span>
                           </div>
-
-                          <div className="h-1 w-full overflow-hidden rounded-full bg-[#E4E4E7] dark:bg-zinc-800">
-                            <div
-                              className="h-full rounded-full transition-all"
-                              style={{ width: `${Math.max(2, barPct)}%`, backgroundColor: meta.barColor }}
-                            />
-                          </div>
-
-                          {member.tasks.length === 0 ? (
-                            <p className="rounded-[10px] border border-dashed border-[#D4D4D8] bg-white/60 px-3 py-2.5 text-[12px] text-[#71717A] dark:border-zinc-800 dark:bg-zinc-950/40">
-                              Hiện không có task mở trong lane này.
+                          {colCards.length === 0 ? (
+                            <p className="rounded-[10px] border border-dashed border-[#D4D4D8] bg-white/60 px-3 py-4 text-center text-[12px] text-[#71717A] dark:border-zinc-800 dark:bg-zinc-950/40">
+                              Trống
                             </p>
                           ) : (
-                            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-                              {member.tasks.map((card) =>
-                                renderTaskCard(card, { showAssigneeChip: false, surface: 'white' }),
-                              )}
+                            <div className="space-y-2">
+                              {colCards.map((card) => renderTaskCard(card, { showAssigneeChip: true }))}
                             </div>
                           )}
                         </section>
                       )
                     })}
                   </div>
-                )
-              ) : (
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                  {LEADER_STATUS_COLUMNS.map((col) => {
-                    const colCards = cardsByStatusBucket[col.bucket]
-                    return (
-                      <section
-                        key={col.bucket}
-                        className="flex flex-col rounded-[14px] bg-[#F5F5F5] p-3 space-y-2.5 dark:bg-zinc-900"
-                      >
-                        <div className="flex items-center justify-between gap-2 px-0.5">
-                          <StatusBadge tone={col.tone} surface="card">
-                            {col.label}
-                          </StatusBadge>
-                          <span className="text-[12px] font-semibold tabular-nums text-[#52525B] dark:text-zinc-400">
-                            {colCards.length}
-                          </span>
-                        </div>
-                        {colCards.length === 0 ? (
-                          <p className="rounded-[10px] border border-dashed border-[#D4D4D8] bg-white/60 px-3 py-4 text-center text-[12px] text-[#71717A] dark:border-zinc-800 dark:bg-zinc-950/40">
-                            Trống
-                          </p>
-                        ) : (
-                          <div className="space-y-2">
-                            {colCards.map((card) =>
-                              renderTaskCard(card, { showAssigneeChip: true, surface: 'white' }),
-                            )}
-                          </div>
-                        )}
-                      </section>
-                    )
-                  })}
-                </div>
-              )}
-            </main>
+                )}
+              </main>
+            </div>
+          )}
+            </div>
           </div>
         </div>
       </div>
@@ -881,9 +991,10 @@ export function LeaderBoardPage({
           setBoard((current) => {
             if (!current) return current
             const optimistic = applyOptimisticDispatch(current, issueKey)
-            onBoardLoaded?.({
+            onBoardLoadedRef.current?.({
               capabilities: optimistic.capabilities,
               triageCount: optimistic.triageQueue.length,
+              actionCount: optimistic.needsLeaderActionCount,
             })
             return optimistic
           })

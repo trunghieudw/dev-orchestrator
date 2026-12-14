@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Plus, RefreshCw, Search, Shield, Trash2, Users, Wrench } from 'lucide-react'
 import {
   errorText,
@@ -15,6 +15,7 @@ import type {
   LeaderModeConfig,
   LeaderModeSetting,
 } from '../types'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
@@ -24,8 +25,12 @@ type Props = {
 }
 
 const MODE_OPTIONS: ReadonlyArray<{ id: LeaderModeSetting; label: string; hint: string }> = [
-  { id: 'auto', label: 'Tự động', hint: 'Chỉ bật khi Jira PAT có quyền quản trị Sprint / Project' },
-  { id: 'on', label: 'Luôn bật', hint: 'Hiện Team Hub trên Sidebar bất kể kết quả dò quyền' },
+  { id: 'auto', label: 'Tự động', hint: 'Chỉ tự bật khi Jira PAT có quyền quản trị Sprint / Project' },
+  {
+    id: 'on',
+    label: 'Luôn bật',
+    hint: 'Bật bằng PAT hiện tại để theo dõi tiến độ & Logwork 9h',
+  },
   { id: 'off', label: 'Tắt', hint: 'Ẩn hoàn toàn Team Hub với không gian làm việc này' },
 ]
 
@@ -59,6 +64,11 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
   const [manualUsername, setManualUsername] = useState('')
   const [manualDisplayName, setManualDisplayName] = useState('')
 
+  const onNotifyRef = useRef(onNotify)
+  onNotifyRef.current = onNotify
+  const onCapabilitiesChangedRef = useRef(onCapabilitiesChanged)
+  onCapabilitiesChangedRef.current = onCapabilitiesChanged
+
   const loadAll = useCallback(async () => {
     setLoading(true)
     try {
@@ -70,13 +80,13 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
       setResolvedProjectKey(resolved)
       setCapabilities(caps)
       setDirty(false)
-      onCapabilitiesChanged?.(caps)
+      onCapabilitiesChangedRef.current?.(caps)
     } catch (error) {
-      onNotify(errorText(error), 'err')
+      onNotifyRef.current(errorText(error), 'err')
     } finally {
       setLoading(false)
     }
-  }, [onCapabilitiesChanged, onNotify])
+  }, [])
 
   useEffect(() => {
     void loadAll()
@@ -85,7 +95,7 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
   const effectiveProject = (config?.projectKey || resolvedProjectKey || '').trim().toUpperCase()
 
   useEffect(() => {
-    const query = userQuery.trim()
+    const query = userQuery.trim().replace(/^@+/, '')
     if (!query || query.length < 2) {
       setUserResults([])
       setUserSearchErr(null)
@@ -110,17 +120,22 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
     }
   }, [effectiveProject, userQuery])
 
-  async function persistConfig(nextConfig: LeaderModeConfig, successMsg?: string) {
+  async function persistConfig(
+    nextConfig: LeaderModeConfig,
+    successMsg?: string,
+    rollbackConfig?: LeaderModeConfig,
+  ) {
     setSaving(true)
     try {
       const result = await updateLeaderConfig(nextConfig)
       setConfig(result.config)
       setCapabilities(result.capabilities)
       setDirty(false)
-      onCapabilitiesChanged?.(result.capabilities)
-      onNotify(successMsg ?? 'Đã lưu cấu hình Leader Mode', 'ok')
+      onCapabilitiesChangedRef.current?.(result.capabilities)
+      onNotifyRef.current(successMsg ?? 'Đã lưu cấu hình Leader Mode', 'ok')
     } catch (error) {
-      onNotify(errorText(error), 'err')
+      if (rollbackConfig) setConfig(rollbackConfig)
+      onNotifyRef.current(errorText(error), 'err')
     } finally {
       setSaving(false)
     }
@@ -138,44 +153,48 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
         refresh: true,
       })
       setCapabilities(caps)
-      onCapabilitiesChanged?.(caps)
-      onNotify(
+      onCapabilitiesChangedRef.current?.(caps)
+      onNotifyRef.current(
         caps.effectiveEnabled ? `Team Hub đang bật (${caps.projectKey || 'auto'})` : `Team Hub đang ẩn: ${caps.reason}`,
         'ok',
       )
     } catch (error) {
-      onNotify(errorText(error), 'err')
+      onNotifyRef.current(errorText(error), 'err')
     } finally {
       setProbing(false)
     }
   }
 
   function addMember(user: { username: string; displayName: string }) {
-    if (!config) return
-    const key = user.username.trim().toLowerCase()
+    if (!config || saving) return
+    const cleanUsername = user.username.trim().replace(/^@+/, '')
+    const key = cleanUsername.toLowerCase()
     if (!key) return
     if (config.members.some((m) => m.username.toLowerCase() === key)) {
-      onNotify(`@${user.username} đã có trong danh sách thành viên`, 'ok')
+      onNotifyRef.current(`@${cleanUsername} đã có trong danh sách thành viên`, 'ok')
       return
     }
     const nextMember: LeaderMemberConfig = {
-      username: user.username.trim(),
-      displayName: user.displayName.trim() || user.username.trim(),
+      username: cleanUsername,
+      displayName: user.displayName.trim() || cleanUsername,
       role: '',
       dailyTargetHours: config.thresholds.dailyLogworkTargetHours || 9,
     }
+    const prev = config
     const next = { ...config, members: [...config.members, nextMember] }
     setConfig(next)
-    setDirty(true)
+    void persistConfig(next, `Đã thêm ${nextMember.displayName} vào danh sách Thành viên`, prev)
   }
 
   function removeMember(username: string) {
-    if (!config) return
-    setConfig({
+    if (!config || saving) return
+    const prev = config
+    const next = {
       ...config,
       members: config.members.filter((m) => m.username.toLowerCase() !== username.toLowerCase()),
-    })
-    setDirty(true)
+    }
+    setConfig(next)
+    void persistConfig(next, `Đã xóa @${username} khỏi danh sách Thành viên`, prev)
   }
 
   function updateMemberField(
@@ -193,35 +212,40 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
   }
 
   function addBaUser(user: { username: string; displayName: string }) {
-    if (!config) return
-    const key = user.username.trim().toLowerCase()
+    if (!config || saving) return
+    const cleanUsername = user.username.trim().replace(/^@+/, '')
+    const key = cleanUsername.toLowerCase()
     if (!key) return
     if (config.baUsers.some((b) => b.username.toLowerCase() === key)) {
-      onNotify(`@${user.username} đã có trong danh sách BA`, 'ok')
+      onNotifyRef.current(`@${cleanUsername} đã có trong danh sách BA`, 'ok')
       return
     }
     const nextBa: LeaderBaUserConfig = {
-      username: user.username.trim(),
-      displayName: user.displayName.trim() || user.username.trim(),
+      username: cleanUsername,
+      displayName: user.displayName.trim() || cleanUsername,
     }
-    setConfig({ ...config, baUsers: [...config.baUsers, nextBa] })
-    setDirty(true)
+    const prev = config
+    const next = { ...config, baUsers: [...config.baUsers, nextBa] }
+    setConfig(next)
+    void persistConfig(next, `Đã thêm ${nextBa.displayName} vào danh sách BA`, prev)
   }
 
   function removeBaUser(username: string) {
-    if (!config) return
-    setConfig({
+    if (!config || saving) return
+    const prev = config
+    const next = {
       ...config,
       baUsers: config.baUsers.filter((b) => b.username.toLowerCase() !== username.toLowerCase()),
-    })
-    setDirty(true)
+    }
+    setConfig(next)
+    void persistConfig(next, `Đã xóa @${username} khỏi danh sách BA`, prev)
   }
 
   function handleAddManual(kind: 'member' | 'ba') {
-    const username = manualUsername.trim()
+    const username = manualUsername.trim().replace(/^@+/, '')
     const displayName = manualDisplayName.trim() || username
     if (!username) {
-      onNotify('Cần nhập username Jira DC', 'err')
+      onNotifyRef.current('Cần nhập username Jira DC', 'err')
       return
     }
     if (kind === 'member') addMember({ username, displayName })
@@ -277,13 +301,13 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
       {/* Khối 1: Chế độ & Dò quyền Jira PAT */}
       <section className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex min-h-[32px] shrink-0 items-center gap-2">
             <Shield size={16} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
             <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[#111111] dark:text-zinc-100">
               Chế độ Team Hub & Phân quyền Jira DC
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex min-h-[32px] shrink-0 items-center gap-2">
             {capabilities ? (
               <StatusBadge tone={capabilities.effectiveEnabled ? 'success' : 'neutral'} surface="white">
                 {capabilities.effectiveEnabled ? 'Team Hub đang bật' : 'Team Hub đang ẩn'}
@@ -304,28 +328,30 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
         </div>
 
         <div className="rounded-[14px] bg-[#F5F5F5] p-4 space-y-4 dark:bg-zinc-900">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
+            <div className="min-w-0 flex-1">
               <p className="text-[13.5px] font-medium text-[#111111] dark:text-zinc-100">Chế độ kích hoạt</p>
-              <p className="text-[12px] text-[#71717A] dark:text-zinc-400">{activeModeHint}</p>
+              <p className="min-h-[18px] truncate text-[12px] text-[#71717A] dark:text-zinc-400" title={activeModeHint}>
+                {activeModeHint}
+              </p>
             </div>
-            <div className="seg">
-              {MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={config.mode === opt.id}
-                  disabled={saving}
-                  onClick={() => {
-                    const next = { ...config, mode: opt.id }
-                    setConfig(next)
-                    void persistConfig(next, `Đã chuyển Leader Mode sang "${opt.label}"`)
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              variant="pill"
+              value={config.mode}
+              ariaLabel="Chế độ kích hoạt Leader Mode"
+              className="shrink-0"
+              onChange={(nextMode) => {
+                const label = MODE_OPTIONS.find((item) => item.id === nextMode)?.label ?? nextMode
+                const next = { ...config, mode: nextMode }
+                setConfig(next)
+                void persistConfig(next, `Đã chuyển Leader Mode sang "${label}"`)
+              }}
+              options={MODE_OPTIONS.map((opt) => ({
+                id: opt.id,
+                label: opt.label,
+                disabled: saving,
+              }))}
+            />
           </div>
 
           <div className="grid gap-3 border-t border-[#EBEBEB] pt-3.5 sm:grid-cols-[1fr_auto] dark:border-zinc-800">
@@ -368,31 +394,70 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
 
           {capabilities ? (
             <div className="rounded-[10px] border border-[#EBEBEB] bg-white p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#52525B] dark:text-zinc-400">
-                <span>
-                  <strong className="font-medium text-[#111111] dark:text-zinc-100">Kết quả dò quyền:</strong>{' '}
+              <div className="flex flex-wrap items-start justify-between gap-2 text-[12px] text-[#52525B] sm:flex-nowrap dark:text-zinc-400">
+                <span className="min-w-0 flex-1">
+                  <strong className="font-medium text-[#111111] dark:text-zinc-100">Trạng thái PAT:</strong>{' '}
                   {capabilities.reason}
                 </span>
-                <span className="tabular-nums text-[11.5px] text-[#71717A]">
-                  {capabilitySourceLabel(capabilities.source)} · {new Date(capabilities.checkedAt).toLocaleTimeString('vi-VN')}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {config.mode === 'auto' && !capabilities.effectiveEnabled ? (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        const next = { ...config, mode: 'on' as const }
+                        setConfig(next)
+                        void persistConfig(next, 'Đã bật Team Hub với PAT hiện tại')
+                      }}
+                      className="btn btn-black !h-7 !px-2.5 !text-[11.5px]"
+                    >
+                      Bật Team Hub ngay
+                    </button>
+                  ) : null}
+                  <span className="tabular-nums text-[11.5px] text-[#71717A]">
+                    {capabilitySourceLabel(capabilities.source)} · {new Date(capabilities.checkedAt).toLocaleTimeString('vi-VN')}
+                  </span>
+                </div>
               </div>
               {capabilities.error ? (
                 <p className="text-[12px] text-[#B91C1C] dark:text-red-400">{capabilities.error}</p>
               ) : null}
               <div className="flex flex-wrap gap-1.5">
-                {permissionItems.map((perm) => (
-                  <StatusBadge
-                    key={perm.apiKey}
-                    tone={perm.granted ? 'success' : 'neutral'}
-                    tier={perm.granted ? 'tinted' : 'neutral'}
-                    surface="white"
-                    title={`${perm.apiKey}${perm.hint ? ` (${perm.hint})` : ''}`}
-                  >
-                    {perm.label}: {perm.granted ? 'Có' : 'Không'}
-                  </StatusBadge>
-                ))}
+                <StatusBadge
+                  tone={capabilities.source === 'error' || capabilities.source === 'unconfigured' ? 'neutral' : 'success'}
+                  tier={capabilities.source === 'error' || capabilities.source === 'unconfigured' ? 'neutral' : 'tinted'}
+                  surface="white"
+                  title="Đọc tiến độ Sprint, Capacity Radar, Bottleneck Radar và Logwork 9h chỉ cần quyền xem Project của PAT thường"
+                >
+                  Theo dõi tiến độ &amp; Logwork 9h:{' '}
+                  {capabilities.source === 'error' || capabilities.source === 'unconfigured' ? 'Chưa sẵn sàng' : 'Khả dụng'}
+                </StatusBadge>
+                {permissionItems
+                  .filter((p) => p.apiKey === 'ASSIGN_ISSUES' || p.apiKey === 'TRANSITION_ISSUES')
+                  .map((perm) => (
+                    <StatusBadge
+                      key={perm.apiKey}
+                      tone={perm.granted ? 'success' : 'neutral'}
+                      tier={perm.granted ? 'tinted' : 'neutral'}
+                      surface="white"
+                      title={`${perm.apiKey}${perm.hint ? ` (${perm.hint})` : ''}`}
+                    >
+                      {perm.label}: {perm.granted ? 'Có' : 'Chỉ xem'}
+                    </StatusBadge>
+                  ))}
               </div>
+              <p className="text-[11.5px] text-[#71717A] dark:text-zinc-400">
+                Quyền quản trị Sprint (chỉ dùng cho chế độ Tự động — không bắt buộc khi bật Team Hub):{' '}
+                {permissionItems
+                  .filter(
+                    (p) =>
+                      p.apiKey === 'MANAGE_SPRINTS_PERMISSION' ||
+                      p.apiKey === 'START_STOP_SPRINTS_PERMISSION' ||
+                      p.apiKey === 'ADMINISTER_PROJECTS',
+                  )
+                  .map((p) => `${p.label}: ${p.granted ? 'Có' : 'Không'}`)
+                  .join(' · ')}
+              </p>
             </div>
           ) : null}
         </div>
@@ -401,7 +466,7 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
       {/* Khối 2: Thành viên Team & BA */}
       <section className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex min-h-[32px] shrink-0 items-center gap-2">
             <Users size={16} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
             <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[#111111] dark:text-zinc-100">
               Thành viên Team & Người giao việc (BA)
@@ -443,28 +508,46 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
               <p className="text-[12px] text-[#B91C1C] dark:text-red-400">{userSearchErr}</p>
             ) : userResults.length > 0 ? (
               <div className="max-h-48 divide-y divide-[#EBEBEB] overflow-y-auto rounded-lg border border-[#EBEBEB] bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-950">
-                {userResults.map((user) => (
-                  <div key={user.username} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-[13px] font-medium text-[#111111] dark:text-zinc-100">
-                        {user.displayName}
-                      </p>
-                      <p className="truncate text-[11.5px] text-[#71717A]">@{user.username}</p>
+                {userResults.map((user) => {
+                  const isMember = config.members.some(
+                    (m) => m.username.toLowerCase() === user.username.toLowerCase(),
+                  )
+                  const isBa = config.baUsers.some(
+                    (b) => b.username.toLowerCase() === user.username.toLowerCase(),
+                  )
+                  return (
+                    <div key={user.username} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-[13px] font-medium text-[#111111] dark:text-zinc-100">
+                          {user.displayName}
+                        </p>
+                        <p className="truncate text-[11.5px] text-[#71717A]">@{user.username}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={saving || isMember}
+                          onClick={() => addMember(user)}
+                          className="btn btn-soft !h-7 !px-2.5 !text-[12px] disabled:opacity-60"
+                        >
+                          {isMember ? <Check size={13} strokeWidth={1.75} /> : <Plus size={13} strokeWidth={1.5} />}
+                          {isMember ? 'Đã thêm' : 'Thành viên'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving || isBa}
+                          onClick={() => addBaUser(user)}
+                          className="btn btn-white !h-7 !px-2.5 !text-[12px] disabled:opacity-60"
+                        >
+                          {isBa ? <Check size={13} strokeWidth={1.75} /> : <Plus size={13} strokeWidth={1.5} />}
+                          {isBa ? 'Đã là BA' : 'BA'}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <button type="button" onClick={() => addMember(user)} className="btn btn-soft !h-7 !px-2.5 !text-[12px]">
-                        <Plus size={13} strokeWidth={1.5} />
-                        Thành viên
-                      </button>
-                      <button type="button" onClick={() => addBaUser(user)} className="btn btn-white !h-7 !px-2.5 !text-[12px]">
-                        <Plus size={13} strokeWidth={1.5} />
-                        BA
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
-            ) : userQuery.trim().length >= 2 ? (
+            ) : userQuery.trim().replace(/^@+/, '').length >= 2 ? (
               <p className="text-[12px] text-[#71717A]">Không thấy user khớp "{userQuery.trim()}" trên Jira.</p>
             ) : null}
 
@@ -508,7 +591,7 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
                   {config.members.map((member) => (
                     <div
                       key={member.username}
-                      className="flex flex-wrap items-center gap-2 rounded-lg border border-[#EBEBEB] bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950"
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-[#EBEBEB] bg-white px-3 py-2 sm:flex-nowrap dark:border-zinc-800 dark:bg-zinc-950"
                     >
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13px] font-medium text-[#111111] dark:text-zinc-100">
@@ -522,9 +605,9 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
                         value={member.role}
                         placeholder="Vai trò (BE/FE)"
                         onChange={(e) => updateMemberField(member.username, { role: e.target.value })}
-                        className="h-7 w-24 rounded-md border border-[#E2E2E2] bg-[#FAFAFA] px-2 text-[12px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                        className="h-7 w-24 shrink-0 rounded-md border border-[#E2E2E2] bg-[#FAFAFA] px-2 text-[12px] text-[#111111] outline-none focus:border-[#1D8BF1] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                       />
-                      <label className="flex items-center gap-1 text-[11.5px] text-[#71717A]">
+                      <label className="flex shrink-0 items-center gap-1 text-[11.5px] text-[#71717A]">
                         <input
                           type="number"
                           min={1}
@@ -546,7 +629,7 @@ export function LeaderSettingsSection({ reloadKey, onNotify, onCapabilitiesChang
                         type="button"
                         aria-label={`Xóa ${member.displayName}`}
                         onClick={() => removeMember(member.username)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-[#FEE2E2] hover:text-[#B91C1C]"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-[#FEE2E2] hover:text-[#B91C1C]"
                       >
                         <Trash2 size={14} strokeWidth={1.5} />
                       </button>

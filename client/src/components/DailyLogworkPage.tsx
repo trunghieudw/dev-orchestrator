@@ -26,6 +26,7 @@ import { dailyBarSegments, dailyBatchStatusTone, dailySourceTone, jiraStatusTone
 import { AutoConfigDrawer } from './AutoConfigDrawer'
 import { ConfirmModal } from './ConfirmModal'
 import { DatePicker, DateTimePicker } from './DatePicker'
+import { SelectDropdown } from './SelectDropdown'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
@@ -505,7 +506,7 @@ export function DailyLogworkPage({
 
   return (
     <div className="fill-view">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
         <div className="frame flex flex-col gap-4 px-4 py-4">
           <section className="panel p-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -695,18 +696,21 @@ export function DailyLogworkPage({
                               className="mt-1"
                             />
                           </div>
-                          <label className="label">
+                          <div className="label">
                             Remaining
-                            <select
+                            <SelectDropdown
                               value={editAdjust}
-                              onChange={(event) => setEditAdjust(event.target.value as 'auto' | 'leave' | 'new')}
-                              className="field mt-1"
-                            >
-                              <option value="auto">auto — tự trừ</option>
-                              <option value="leave">leave — giữ nguyên</option>
-                              <option value="new">new — đặt mới</option>
-                            </select>
-                          </label>
+                              onChange={(val) => setEditAdjust(val as 'auto' | 'leave' | 'new')}
+                              variant="field"
+                              ariaLabel="Cách trừ remaining"
+                              className="mt-1"
+                              options={[
+                                { value: 'auto', label: 'auto — tự trừ' },
+                                { value: 'leave', label: 'leave — giữ nguyên' },
+                                { value: 'new', label: 'new — đặt mới' },
+                              ]}
+                            />
+                          </div>
                           {editAdjust === 'new' ? (
                             <label className="label">
                               Remaining mới
@@ -870,18 +874,21 @@ export function DailyLogworkPage({
                           className="mt-1"
                         />
                       </div>
-                      <label className="label">
+                      <div className="label">
                         Remaining
-                        <select
+                        <SelectDropdown
                           value={row.adjustEstimate}
-                          onChange={(event) => updateRow(row.rowId, { adjustEstimate: event.target.value as EditableRow['adjustEstimate'] })}
-                          className="field mt-1"
-                        >
-                          <option value="auto">auto — tự trừ</option>
-                          <option value="leave">leave — giữ nguyên</option>
-                          <option value="new">new — đặt mới</option>
-                        </select>
-                      </label>
+                          onChange={(val) => updateRow(row.rowId, { adjustEstimate: val as EditableRow['adjustEstimate'] })}
+                          variant="field"
+                          ariaLabel={`Remaining ${row.issueKey}`}
+                          className="mt-1"
+                          options={[
+                            { value: 'auto', label: 'auto — tự trừ' },
+                            { value: 'leave', label: 'leave — giữ nguyên' },
+                            { value: 'new', label: 'new — đặt mới' },
+                          ]}
+                        />
+                      </div>
                       {row.adjustEstimate === 'new' ? (
                         <label className="label">
                           Remaining mới

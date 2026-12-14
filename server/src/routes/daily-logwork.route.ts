@@ -5,6 +5,7 @@ import { localDateString, tryParseDuration } from '../utils/jira-time'
 import { readDailyConfig, writeDailyConfig } from '../services/daily-config.service'
 import { buildDailyPlan, executeBatchLogwork, listHistory, undoBatch } from '../services/daily-logwork.service'
 import { invalidateActivityCache } from '../services/activity.service'
+import { invalidateLeaderBoardCache, invalidateLeaderComplianceCache } from '../services/leader-board.service'
 import { getSchedulerStatus } from '../services/scheduler.service'
 
 export const dailyLogworkRouter = Router()
@@ -74,6 +75,8 @@ dailyLogworkRouter.post('/submit', async (req, res, next) => {
     })
     const run = await executeBatchLogwork(body.date, entries, { allowOverTarget: body.allowOverTarget, mode: 'manual' })
     invalidateActivityCache()
+    invalidateLeaderBoardCache()
+    invalidateLeaderComplianceCache()
     res.json(run)
   } catch (error) {
     reject(error, next)
@@ -84,6 +87,8 @@ dailyLogworkRouter.post('/undo/:runId', async (req, res, next) => {
   try {
     const run = await undoBatch(req.params.runId)
     invalidateActivityCache()
+    invalidateLeaderBoardCache()
+    invalidateLeaderComplianceCache()
     res.json(run)
   } catch (error) {
     reject(error, next)

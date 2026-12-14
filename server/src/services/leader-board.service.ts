@@ -1,23 +1,42 @@
 import { getConfig, normalizeIssueKey, type LeaderModeConfig } from '../config'
 import { withActiveSubmission } from '../utils/active-submissions'
 import { ApiError, axiosFailure, createPatClient } from '../utils/http'
-import { localDateString, parseJiraStarted } from '../utils/jira-time'
+import { DEFAULT_LOCAL_OFFSET_MINUTES, dateInTimezoneOffset, parseJiraStarted } from '../utils/jira-time'
 import {
+  applyLeaderBoardFilter,
   buildBaTriageJql,
+  buildBottleneckSummary,
   buildMemberCapacities,
+  buildRhythmHighlights,
   buildSprintHealth,
   buildTeamWorkloadJql,
   buildTriageNotificationEvents,
   buildTriageQueue,
+  countNeedsLeaderAction,
   extractSprintSnapshot,
   mapRawLeaderIssue,
+  type LeaderBoardFilter,
+  type LeaderBottleneckSummary,
   type LeaderJiraUser,
   type LeaderMemberCapacity,
+  type LeaderRhythmHighlights,
   type LeaderSprintHealth,
   type LeaderTaskCard,
+  type LeaderTodayLogworkProgress,
   type LeaderTriageItem,
   type RawLeaderIssue,
 } from '../utils/leader-board'
+import {
+  WORKLOG_FETCH_CONCURRENCY,
+  buildLogworkComplianceMatrix,
+  buildTeamLogworkComplianceJql,
+  extractIssueWorklogState,
+  resolveComplianceDateRange,
+  runWithConcurrency,
+  type LeaderLogworkComplianceResponse,
+  type RawComplianceIssue,
+  type RawJiraWorklogEntry,
+} from '../utils/leader-logwork-compliance'
 import {
   buildMyPermissionsParams,
   evaluateLeaderCapabilities,
@@ -38,8 +57,20 @@ import { resolveEffectiveProjectKey } from './leader-config.service'
 
 export const LEADER_CAPABILITIES_CACHE_TTL_MS = 90_000
 export const LEADER_BOARD_CACHE_TTL_MS = 90_000
+export const LEADER_COMPLIANCE_CACHE_TTL_MS = 90_000
 const LEADER_MAX_SEARCH_PAGES = 4
 const LEADER_PAGE_SIZE = 100
+
+const COMPLIANCE_WORKLOG_FIELDS = [
+  'summary',
+  'assignee',
+  'status',
+  'issuetype',
+  'timeoriginalestimate',
+  'timeestimate',
+  'timespent',
+  'worklog',
+].join(',')
 
 const BASE_LEADER_FIELDS = [
   'summary',
@@ -60,6 +91,10 @@ export type LeaderBoardResponse = {
   projectKey: string
   capabilities: LeaderCapabilities
   sprintHealth: LeaderSprintHealth
+  bottlenecks: LeaderBottleneckSummary
+  rhythmHighlights: LeaderRhythmHighlights
+  needsLeaderActionCount: number
+  activeFilter: LeaderBoardFilter
   members: LeaderMemberCapacity[]
   triageQueue: LeaderTriageItem[]
   tasks: LeaderTaskCard[]
@@ -69,6 +104,16 @@ export type LeaderBoardResponse = {
     ttlSeconds: number
   }
   warnings: string[]
+}
+
+export type LeaderComplianceIo = {
+  now?: () => number
+  getLeaderConfig?: () => LeaderModeConfig
+  resolveProjectKey?: (explicit?: string | null) => Promise<string>
+  getJiraBaseUrl?: () => string
+  searchIssues?: (jql: string, fields: string) => Promise<RawComplianceIssue[]>
+  fetchIssueWorklogs?: (issueKey: string) => Promise<RawJiraWorklogEntry[]>
+  worklogConcurrency?: number
 }
 
 export type LeaderStepResult = {
@@ -123,10 +168,12 @@ type CacheEntry<T> = {
 
 let capabilitiesCache: CacheEntry<LeaderCapabilities> | null = null
 let boardCache: CacheEntry<LeaderBoardResponse> | null = null
+const complianceCache = new Map<string, CacheEntry<LeaderLogworkComplianceResponse>>()
 
 eventHub.subscribe((event) => {
   if (event === 'jira:sync-events') {
     boardCache = null
+    complianceCache.clear()
   }
 })
 
@@ -138,9 +185,14 @@ export function invalidateLeaderBoardCache(): void {
   boardCache = null
 }
 
+export function invalidateLeaderComplianceCache(): void {
+  complianceCache.clear()
+}
+
 export function invalidateLeaderCaches(): void {
   capabilitiesCache = null
   boardCache = null
+  complianceCache.clear()
 }
 
 function getJiraPatClient() {
@@ -284,12 +336,93 @@ function buildBoardCacheKey(projectKey: string, cfg: LeaderModeConfig): string {
   return `${cfg.mode}|${projectKey}|${membersKey}|${baKey}|${cfg.triageJqlOverride}|${thresholdKey}`
 }
 
+async function defaultSearchComplianceIssues(jql: string, fields: string): Promise<RawComplianceIssue[]> {
+  return (await defaultSearchLeaderIssues(jql, fields)) as unknown as RawComplianceIssue[]
+}
+
+async function defaultFetchAllIssueWorklogs(issueKey: string): Promise<RawJiraWorklogEntry[]> {
+  const key = normalizeIssueKey(issueKey)
+  const client = getJiraPatClient()
+  const all: RawJiraWorklogEntry[] = []
+  let startAt = 0
+  const maxResults = 100
+  for (let page = 0; page < 10; page += 1) {
+    const res = await client.get<{ worklogs?: RawJiraWorklogEntry[]; total?: number }>(
+      `/rest/api/2/issue/${encodeURIComponent(key)}/worklog`,
+      { params: { startAt, maxResults } },
+    )
+    if (res.status >= 400) throw axiosFailure(res.status, res.data)
+    const batch = Array.isArray(res.data?.worklogs) ? res.data.worklogs : []
+    all.push(...batch)
+    startAt += batch.length
+    const total = typeof res.data?.total === 'number' ? res.data.total : startAt
+    if (batch.length === 0 || startAt >= total) break
+  }
+  return all
+}
+
+function getCachedTodayLogworkProgress(
+  projectKey: string,
+  todayIso: string,
+  nowMs: number,
+  leaderCfg: LeaderModeConfig,
+): LeaderTodayLogworkProgress {
+  for (const entry of complianceCache.values()) {
+    if (entry.expiresAt <= nowMs) continue
+    if (entry.value.projectKey !== projectKey) continue
+    if (entry.value.today !== todayIso) continue
+    if (!entry.value.days.some((d) => d.date === todayIso)) continue
+    return {
+      loggedMembers: entry.value.summary.todayLoggedMembersCount,
+      completeMembers: entry.value.summary.todayCompleteMembersCount,
+      totalMembers: entry.value.summary.totalMembersCount,
+      targetHours: leaderCfg.thresholds.dailyLogworkTargetHours,
+      available: true,
+    }
+  }
+  return {
+    loggedMembers: 0,
+    completeMembers: 0,
+    totalMembers: leaderCfg.members.length,
+    targetHours: leaderCfg.thresholds.dailyLogworkTargetHours,
+    available: false,
+  }
+}
+
+function projectFilteredBoard(
+  full: LeaderBoardResponse,
+  filter: LeaderBoardFilter,
+  overrides?: { capabilities?: LeaderCapabilities; cached?: boolean; todayLogworkProgress?: LeaderTodayLogworkProgress },
+): LeaderBoardResponse {
+  const filteredTasks = applyLeaderBoardFilter(full.tasks, filter)
+  const filteredMembers =
+    filter === 'all'
+      ? full.members
+      : full.members.map((member) => ({
+          ...member,
+          tasks: applyLeaderBoardFilter(member.tasks, filter),
+        }))
+
+  return {
+    ...full,
+    capabilities: overrides?.capabilities ?? full.capabilities,
+    rhythmHighlights: overrides?.todayLogworkProgress
+      ? { ...full.rhythmHighlights, todayLogworkProgress: overrides.todayLogworkProgress }
+      : full.rhythmHighlights,
+    activeFilter: filter,
+    tasks: filteredTasks,
+    members: filteredMembers,
+    cache: overrides?.cached !== undefined ? { ...full.cache, cached: overrides.cached } : full.cache,
+  }
+}
+
 export async function getLeaderBoard(
-  options?: { projectKey?: string; refresh?: boolean },
+  options?: { projectKey?: string; refresh?: boolean; filter?: LeaderBoardFilter },
   io: LeaderBoardIo = {},
 ): Promise<LeaderBoardResponse> {
   const useSharedCache = Object.keys(io).length === 0
   const nowMs = (io.now ?? Date.now)()
+  const filter: LeaderBoardFilter = options?.filter ?? 'all'
   const leaderCfg = (io.getLeaderConfig ?? (() => getConfig().leaderMode))()
   const capabilities = await getLeaderCapabilities({ projectKey: options?.projectKey, refresh: options?.refresh }, io)
   const projectKey = capabilities.projectKey
@@ -298,16 +431,18 @@ export async function getLeaderBoard(
     throw new ApiError(400, 'Chưa cấu hình Project Key cho Leader Mode trong Cài đặt.')
   }
 
+  const todayIso = dateInTimezoneOffset(nowMs, DEFAULT_LOCAL_OFFSET_MINUTES) ?? '1970-01-01'
+  const todayLogworkProgress = useSharedCache
+    ? getCachedTodayLogworkProgress(projectKey, todayIso, nowMs, leaderCfg)
+    : undefined
+
   const cacheKey = buildBoardCacheKey(projectKey, leaderCfg)
   if (useSharedCache && !options?.refresh && boardCache && boardCache.key === cacheKey && boardCache.expiresAt > nowMs) {
-    return {
-      ...boardCache.value,
+    return projectFilteredBoard(boardCache.value, filter, {
       capabilities,
-      cache: {
-        ...boardCache.value.cache,
-        cached: true,
-      },
-    }
+      cached: true,
+      todayLogworkProgress,
+    })
   }
 
   const warnings: string[] = []
@@ -326,8 +461,8 @@ export async function getLeaderBoard(
     leaderCfg.triageJqlOverride,
   )
 
-  if (!triageJql) {
-    warnings.push('Chưa cấu hình danh sách BA (baUsers) hoặc Triage JQL — hàng đợi BA Triage đang để trống.')
+  if (!triageJql && leaderCfg.members.length === 0) {
+    warnings.push('Chưa cấu hình danh sách thành viên (members) hoặc BA (baUsers) trong Leader Mode.')
   }
 
   // Strictly at most 2 batched JQL queries (zero N+1 per-member calls).
@@ -343,7 +478,11 @@ export async function getLeaderBoard(
 
   const activeSprint = extractSprintSnapshot(teamRaw, sprintFieldId)
   const activeSprintStartMs = activeSprint?.startDate ? parseJiraStarted(activeSprint.startDate)?.getTime() ?? null : null
-  const todayIso = localDateString(new Date(nowMs))
+
+  const configuredMemberSet = new Set(
+    leaderCfg.members.map((m) => m.username.trim().toLowerCase()).filter(Boolean),
+  )
+  const restrictToConfigured = configuredMemberSet.size > 0
 
   const seenTeam = new Set<string>()
   const tasks: LeaderTaskCard[] = []
@@ -358,6 +497,10 @@ export async function getLeaderBoard(
       todayIso,
     })
     if (!mapped || seenTeam.has(mapped.key)) continue
+    if (restrictToConfigured) {
+      const assigneeLower = (mapped.assigneeUsername ?? '').trim().toLowerCase()
+      if (!assigneeLower || !configuredMemberSet.has(assigneeLower)) continue
+    }
     seenTeam.add(mapped.key)
     tasks.push(mapped)
   }
@@ -375,9 +518,24 @@ export async function getLeaderBoard(
     configuredMembers: leaderCfg.members,
     tasks,
     thresholds: leaderCfg.thresholds,
+    includeUnconfigured: !restrictToConfigured,
   })
 
   const sprintHealth = buildSprintHealth(activeSprint, tasks)
+  const bottlenecks = buildBottleneckSummary(tasks)
+  const rhythmHighlights = buildRhythmHighlights({
+    tasks,
+    sprintHealth,
+    bottlenecks,
+    todayLogworkProgress: todayLogworkProgress ?? {
+      loggedMembers: 0,
+      completeMembers: 0,
+      totalMembers: leaderCfg.members.length,
+      targetHours: leaderCfg.thresholds.dailyLogworkTargetHours,
+      available: false,
+    },
+  })
+  const needsLeaderActionCount = countNeedsLeaderAction(triageQueue, tasks)
 
   if (triageQueue.length > 0) {
     try {
@@ -390,10 +548,14 @@ export async function getLeaderBoard(
     }
   }
 
-  const response: LeaderBoardResponse = {
+  const fullResponse: LeaderBoardResponse = {
     projectKey,
     capabilities,
     sprintHealth,
+    bottlenecks,
+    rhythmHighlights,
+    needsLeaderActionCount,
+    activeFilter: 'all',
     members,
     triageQueue,
     tasks,
@@ -409,8 +571,136 @@ export async function getLeaderBoard(
     boardCache = {
       key: cacheKey,
       expiresAt: nowMs + LEADER_BOARD_CACHE_TTL_MS,
-      value: response,
+      value: fullResponse,
     }
+  }
+
+  return projectFilteredBoard(fullResponse, filter)
+}
+
+export async function getLeaderLogworkCompliance(
+  options?: { projectKey?: string; from?: string; to?: string; refresh?: boolean },
+  io: LeaderComplianceIo = {},
+): Promise<LeaderLogworkComplianceResponse> {
+  const useSharedCache = Object.keys(io).length === 0
+  const nowMs = (io.now ?? Date.now)()
+  const leaderCfg = (io.getLeaderConfig ?? (() => getConfig().leaderMode))()
+  const projectKey = await (io.resolveProjectKey ?? resolveEffectiveProjectKey)(options?.projectKey)
+
+  if (!projectKey) {
+    throw new ApiError(400, 'Chưa cấu hình Project Key cho Leader Mode trong Cài đặt.')
+  }
+
+  const { from, to, today } = resolveComplianceDateRange({
+    from: options?.from,
+    to: options?.to,
+    nowMs,
+  })
+
+  const membersKey = leaderCfg.members
+    .map((m) => `${m.username.trim().toLowerCase()}:${m.dailyTargetHours ?? leaderCfg.thresholds.dailyLogworkTargetHours}`)
+    .join(',')
+  const cacheKey = `${projectKey}|${from}|${to}|${membersKey}|${leaderCfg.thresholds.dailyLogworkTargetHours}`
+
+  if (useSharedCache && !options?.refresh) {
+    const cached = complianceCache.get(cacheKey)
+    if (cached && cached.expiresAt > nowMs) {
+      return {
+        ...cached.value,
+        cache: { ...cached.value.cache, cached: true },
+      }
+    }
+  }
+
+  const jiraBaseUrl = (io.getJiraBaseUrl ?? (() => getConfig().jiraBaseUrl))()
+  const jql = buildTeamLogworkComplianceJql(
+    projectKey,
+    from,
+    to,
+    leaderCfg.members.map((m) => m.username),
+  )
+
+  const warnings: string[] = []
+  let issues: RawComplianceIssue[] = []
+  const worklogsByIssue = new Map<string, readonly RawJiraWorklogEntry[]>()
+
+  if (!jql) {
+    warnings.push('Chưa cấu hình danh sách thành viên (members) trong Leader Mode — bỏ qua truy vấn worklog.')
+  } else {
+    const runSearch = io.searchIssues ?? defaultSearchComplianceIssues
+    issues = await runSearch(jql, COMPLIANCE_WORKLOG_FIELDS)
+
+    const paginatedKeys: string[] = []
+    for (const issue of issues) {
+      const state = extractIssueWorklogState(issue)
+      if (!state) continue
+      if (state.needsPagination) {
+        paginatedKeys.push(state.issueKey)
+      } else {
+        worklogsByIssue.set(state.issueKey, state.inlineWorklogs)
+      }
+    }
+
+    if (paginatedKeys.length > 0) {
+      const fetchAll = io.fetchIssueWorklogs ?? defaultFetchAllIssueWorklogs
+      const concurrency = io.worklogConcurrency ?? WORKLOG_FETCH_CONCURRENCY
+      const fetched = await runWithConcurrency(paginatedKeys, concurrency, async (key) => {
+        try {
+          const list = await fetchAll(key)
+          return { key, list, error: null as string | null }
+        } catch (err) {
+          return {
+            key,
+            list: null as RawJiraWorklogEntry[] | null,
+            error: err instanceof Error ? err.message : String(err),
+          }
+        }
+      })
+
+      for (const item of fetched) {
+        if (item.list) {
+          worklogsByIssue.set(item.key, item.list)
+        } else {
+          warnings.push(`Không tải hết worklog phân trang của ${item.key}: ${item.error ?? 'lỗi kết nối'}`)
+        }
+      }
+    }
+  }
+
+  const computed = buildLogworkComplianceMatrix({
+    configuredMembers: leaderCfg.members,
+    thresholds: leaderCfg.thresholds,
+    issues,
+    worklogsByIssue,
+    from,
+    to,
+    today,
+    jiraBaseUrl,
+  })
+
+  const response: LeaderLogworkComplianceResponse = {
+    projectKey,
+    from,
+    to,
+    today,
+    days: computed.days,
+    members: computed.members,
+    overEstimateIssues: computed.overEstimateIssues,
+    summary: computed.summary,
+    cache: {
+      cached: false,
+      fetchedAt: new Date(nowMs).toISOString(),
+      ttlSeconds: Math.round(LEADER_COMPLIANCE_CACHE_TTL_MS / 1000),
+    },
+    warnings,
+  }
+
+  if (useSharedCache) {
+    complianceCache.set(cacheKey, {
+      key: cacheKey,
+      expiresAt: nowMs + LEADER_COMPLIANCE_CACHE_TTL_MS,
+      value: response,
+    })
   }
 
   return response
@@ -445,6 +735,7 @@ export async function dispatchTriageTask(
     io.invalidateCaches ??
     (() => {
       invalidateLeaderBoardCache()
+      invalidateLeaderComplianceCache()
       invalidateActivityCache()
     })
 
@@ -547,6 +838,7 @@ export async function executeLeaderQuickAction(
     io.invalidateCaches ??
     (() => {
       invalidateLeaderBoardCache()
+      invalidateLeaderComplianceCache()
       invalidateActivityCache()
     })
 
@@ -618,7 +910,7 @@ type JiraUserSearchRaw = {
 
 export async function searchLeaderUsers(rawQuery: string, rawProjectKey?: string): Promise<LeaderJiraUser[]> {
   const client = getJiraPatClient()
-  const query = rawQuery.trim()
+  const query = rawQuery.trim().replace(/^@+/, '')
   const projectKey = await resolveEffectiveProjectKey(rawProjectKey)
   let rawUsers: JiraUserSearchRaw[] = []
 

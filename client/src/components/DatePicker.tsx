@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react'
+import { SelectDropdown } from './SelectDropdown'
 
 const WEEKDAYS_MON_FIRST = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
 const MONTH_LABELS = Array.from({ length: 12 }, (_, idx) => `Thg ${idx + 1}`)
@@ -158,20 +159,25 @@ function CalendarPopover({
     function onMouseDown(event: MouseEvent) {
       const target = event.target as Node
       if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return
+      if (target instanceof Element && target.closest('[data-select-dropdown-menu="true"]')) return
       onClose()
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose()
     }
+    function onScroll(event: Event) {
+      if (event.target instanceof Element && event.target.closest('[data-select-dropdown-menu="true"]')) return
+      updatePosition()
+    }
     window.addEventListener('mousedown', onMouseDown)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       window.removeEventListener('mousedown', onMouseDown)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [estimatedHeight, onClose, open, selectedDate, triggerRef])
 
@@ -304,31 +310,32 @@ function CalendarPopover({
               <span>Giờ</span>
             </span>
             <div className="flex items-center gap-1">
-              <select
-                aria-label="Giờ"
-                value={hour}
-                onChange={(event) => onChangeTime(Number(event.target.value), minute)}
-                className="h-7 rounded-md border border-[#EBEBEB] bg-[#FAFAFA] px-1.5 text-[12px] font-medium tabular-nums text-[#111111] outline-none focus:border-[#18181B]"
-              >
-                {Array.from({ length: 24 }, (_, h) => (
-                  <option key={h} value={h}>
-                    {pad2(h)}
-                  </option>
-                ))}
-              </select>
+              <SelectDropdown
+                ariaLabel="Giờ"
+                variant="compact"
+                value={String(hour)}
+                onChange={(val) => onChangeTime(Number(val), minute)}
+                className="w-[56px] tabular-nums"
+                menuMinWidth={76}
+                options={Array.from({ length: 24 }, (_, h) => ({
+                  value: String(h),
+                  label: pad2(h),
+                }))}
+              />
               <span className="text-[12px] font-semibold text-[#71717A]">:</span>
-              <select
-                aria-label="Phút"
-                value={minute}
-                onChange={(event) => onChangeTime(hour, Number(event.target.value))}
-                className="h-7 rounded-md border border-[#EBEBEB] bg-[#FAFAFA] px-1.5 text-[12px] font-medium tabular-nums text-[#111111] outline-none focus:border-[#18181B]"
-              >
-                {Array.from({ length: 60 }, (_, m) => (
-                  <option key={m} value={m}>
-                    {pad2(m)}
-                  </option>
-                ))}
-              </select>
+              <SelectDropdown
+                ariaLabel="Phút"
+                variant="compact"
+                value={String(minute)}
+                onChange={(val) => onChangeTime(hour, Number(val))}
+                className="w-[56px] tabular-nums"
+                menuMinWidth={76}
+                align="right"
+                options={Array.from({ length: 60 }, (_, m) => ({
+                  value: String(m),
+                  label: pad2(m),
+                }))}
+              />
             </div>
           </div>
           <div className="flex flex-wrap gap-1">

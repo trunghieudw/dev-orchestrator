@@ -169,7 +169,7 @@ export function ShutdownCheckModal({
         </header>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="scroll-stable min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {error ? (
             <div className="rounded-[12px] border border-[var(--badge-danger-border)] bg-[var(--badge-danger-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--badge-danger-text)]">
               {error}

@@ -554,7 +554,10 @@ export function Sidebar({
                 'Team Hub',
                 Users,
                 leaderTriageCount != null && leaderTriageCount > 0 ? (
-                  <span className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[#18181B] px-1.5 text-[11px] font-semibold tabular-nums text-white">
+                  <span
+                    title={`${leaderTriageCount} việc cần Leader xử lý`}
+                    className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[#18181B] px-1.5 text-[11px] font-semibold tabular-nums text-white"
+                  >
                     {leaderTriageCount}
                   </span>
                 ) : null,

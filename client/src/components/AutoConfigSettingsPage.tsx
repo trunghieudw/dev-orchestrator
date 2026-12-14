@@ -4,6 +4,7 @@ import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
 import type { DailyConfig, LeaderCapabilities } from '../types'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 import { LeaderSettingsSection } from './LeaderSettingsSection'
+import { SlidingTabs } from './SlidingTabs'
 
 type Props = {
   reloadKey: number
@@ -34,17 +35,17 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: s
   {
     id: 'logwork',
     label: 'Logwork tự động',
-    subtitle: 'Thiết lập mục tiêu ngày, lịch chạy tự động, quy tắc estimate và danh sách ngoại lệ.',
+    subtitle: 'Mục tiêu 9h/ngày, lịch chạy tự động, quy tắc estimate và ngày bỏ qua.',
   },
   {
     id: 'sync',
     label: 'Đồng bộ & Thông báo',
-    subtitle: 'Theo dõi thay đổi trên Jira, chu kỳ đồng bộ và thông báo Windows.',
+    subtitle: 'Theo dõi thay đổi trên Jira, chu kỳ đồng bộ ngầm và thông báo Windows.',
   },
   {
     id: 'leader',
     label: 'Leader Mode',
-    subtitle: 'Quản lý Team Hub, dò quyền Jira PAT, thành viên team, BA nguồn và ngưỡng cảnh báo.',
+    subtitle: 'Quản lý Team Hub, thành viên nhóm, nguồn BA và ngưỡng cảnh báo.',
   },
 ]
 
@@ -110,6 +111,7 @@ export function AutoConfigSettingsPage({
   const [tab, setTab] = useState<SettingsTab>(readStoredTab)
 
   function selectTab(next: SettingsTab) {
+    if (next === tab) return
     setTab(next)
     storeTab(next)
   }
@@ -362,52 +364,79 @@ export function AutoConfigSettingsPage({
   }
 
   const activeTab = SETTINGS_TABS.find((item) => item.id === tab) ?? SETTINGS_TABS[0]!
+  const showFullEditorBtn = tab === 'logwork' && Boolean(config)
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[820px] space-y-6 px-8 py-8">
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h1 className="text-[24px] font-medium tracking-tight text-[#111111]">Cấu hình Auto 9h</h1>
-              <p className="mt-1 text-[13px] text-[#71717A]">{activeTab.subtitle}</p>
-            </div>
-            {tab === 'logwork' && config ? (
-              <button type="button" onClick={onOpenEditor} className="btn btn-primary">
+    <div className="scroll-stable h-full overflow-y-auto bg-white dark:bg-zinc-950">
+      <div className="mx-auto max-w-[820px] px-8 py-8">
+        <header>
+          <div className="space-y-1">
+            <div className="flex min-h-[36px] items-center justify-between gap-4">
+              <h1 className="truncate text-[24px] font-medium tracking-tight text-[#09090B] dark:text-zinc-50">
+                Cấu hình Auto 9h
+              </h1>
+              <button
+                type="button"
+                onClick={onOpenEditor}
+                disabled={!showFullEditorBtn}
+                tabIndex={showFullEditorBtn ? 0 : -1}
+                aria-hidden={!showFullEditorBtn}
+                className={`btn btn-primary shrink-0 transition-opacity duration-150 ${
+                  showFullEditorBtn ? 'opacity-100' : 'pointer-events-none opacity-0'
+                }`}
+              >
                 Mở trình chỉnh đầy đủ
               </button>
-            ) : null}
+            </div>
+            <p className="min-h-[20px] truncate text-[13px] text-[#71717A] dark:text-zinc-400" title={activeTab.subtitle}>
+              {activeTab.subtitle}
+            </p>
           </div>
-          <div className="seg" role="group" aria-label="Nhóm cấu hình">
-            {SETTINGS_TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                aria-pressed={tab === item.id}
-                aria-controls={`settings-panel-${item.id}`}
-                onClick={() => selectTab(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
 
-        {/* Giữ cả hai panel luôn mounted để không mất chỉnh sửa khi đổi tab. */}
-        <div id="settings-panel-logwork" hidden={tab !== 'logwork'}>
-          {logworkPanel}
-        </div>
-        {/* Mục đồng bộ Jira tự tải dữ liệu riêng, luôn dùng được kể cả khi cấu hình Daily lỗi. */}
-        <div id="settings-panel-sync" hidden={tab !== 'sync'}>
-          <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
-        </div>
-        {/* Mục Leader Mode dò quyền Jira DC và lưu thành viên cục bộ tại ~/.dev-orchestrator. */}
-        <div id="settings-panel-leader" hidden={tab !== 'leader'}>
-          <LeaderSettingsSection
-            reloadKey={reloadKey}
-            onNotify={onNotify}
-            onCapabilitiesChanged={onLeaderCapabilitiesChanged}
+          <SlidingTabs
+            variant="underline"
+            value={tab}
+            onChange={selectTab}
+            ariaLabel="Nhóm cấu hình"
+            className="mt-4"
+            options={SETTINGS_TABS.map((item) => ({
+              id: item.id,
+              label: item.label,
+              controls: `settings-panel-${item.id}`,
+            }))}
           />
+        </header>
+
+        {/* Khoảng thở 16px chuẩn Grok Build; giữ các panel luôn mounted để không mất dữ liệu đang nhập. */}
+        <div className="mt-4">
+          <div
+            id="settings-panel-logwork"
+            role="tabpanel"
+            hidden={tab !== 'logwork'}
+            className={tab === 'logwork' ? 'settings-panel-active' : undefined}
+          >
+            {logworkPanel}
+          </div>
+          <div
+            id="settings-panel-sync"
+            role="tabpanel"
+            hidden={tab !== 'sync'}
+            className={tab === 'sync' ? 'settings-panel-active' : undefined}
+          >
+            <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
+          </div>
+          <div
+            id="settings-panel-leader"
+            role="tabpanel"
+            hidden={tab !== 'leader'}
+            className={tab === 'leader' ? 'settings-panel-active' : undefined}
+          >
+            <LeaderSettingsSection
+              reloadKey={reloadKey}
+              onNotify={onNotify}
+              onCapabilitiesChanged={onLeaderCapabilitiesChanged}
+            />
+          </div>
         </div>
       </div>
     </div>

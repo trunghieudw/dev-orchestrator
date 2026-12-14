@@ -40,6 +40,7 @@ import {
   syncTaskPostmanCloud,
 } from '../api/client'
 import type { ApiEnvironment, ApiTestCase, AuthMode, HttpMethod, JwtMeta, KeyValueEntry, TaskApiSuite } from '../types'
+import { SelectDropdown } from './SelectDropdown'
 import {
   buildCurlCommand,
   decodeJwtMeta,
@@ -49,6 +50,7 @@ import {
   parseSmartTokenInput,
 } from '../../../server/src/utils/api-test'
 import { ConfirmModal } from './ConfirmModal'
+import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 import { toSafeHttpUrl } from '../utils/safe-url'
 
@@ -700,18 +702,19 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                 <FileJson size={17} strokeWidth={1.5} className="text-[#52525B]" />
                 API Test & Postman
               </h2>
-              <select
+              <SelectDropdown
                 value={activeEnv?.id ?? ''}
-                onChange={(event) => setActiveEnvId(event.target.value)}
-                className="field !w-auto !py-1 text-xs font-medium"
+                onChange={setActiveEnvId}
+                variant="pill"
+                ariaLabel="Chọn môi trường chạy API"
                 title="Chọn môi trường chạy API"
-              >
-                {environments.map((env) => (
-                  <option key={env.id} value={env.id}>
-                    {env.name} {env.baseUrl ? `(${env.baseUrl})` : '(chưa cấu hình URL)'}
-                  </option>
-                ))}
-              </select>
+                menuMinWidth={260}
+                options={environments.map((env) => ({
+                  value: env.id,
+                  label: env.name,
+                  meta: env.baseUrl || 'chưa có URL',
+                }))}
+              />
               <StatusBadge
                 tier="neutral"
                 tone={jwtBadge.tone}
@@ -768,34 +771,29 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
 
           {envDrawerOpen && activeEnv ? (
             <div className="inset space-y-3 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#18181B]">
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+                <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[#18181B]" title={`Cấu hình ${activeEnv.name} (lưu cục bộ — không push Git)`}>
                   Cấu hình {activeEnv.name} (lưu cục bộ — không push Git)
                 </span>
-                <div className="flex items-center gap-2">
-                  <div className="seg">
-                    <button
-                      type="button"
-                      aria-pressed={activeAuthMode === 'refresh_token'}
-                      onClick={() => updateActiveEnv({ authMode: 'refresh_token', autoRefresh: activeEnv.autoRefresh ?? true })}
-                    >
-                      Refresh Token (SSO)
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={activeAuthMode === 'credentials'}
-                      onClick={() => updateActiveEnv({ authMode: 'credentials' })}
-                    >
-                      Đăng nhập (Credentials)
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={activeAuthMode === 'manual'}
-                      onClick={() => updateActiveEnv({ authMode: 'manual' })}
-                    >
-                      Thủ công (Manual)
-                    </button>
-                  </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <SlidingTabs
+                    variant="pill"
+                    value={activeAuthMode}
+                    className="shrink-0"
+                    onChange={(nextAuth) => {
+                      if (nextAuth === 'refresh_token') {
+                        updateActiveEnv({ authMode: 'refresh_token', autoRefresh: activeEnv.autoRefresh ?? true })
+                      } else {
+                        updateActiveEnv({ authMode: nextAuth })
+                      }
+                    }}
+                    ariaLabel="Phương thức xác thực API"
+                    options={[
+                      { id: 'refresh_token', label: 'Refresh Token (SSO)' },
+                      { id: 'credentials', label: 'Đăng nhập (Credentials)' },
+                      { id: 'manual', label: 'Thủ công (Manual)' },
+                    ]}
+                  />
                   <button type="button" onClick={() => setEnvDrawerOpen(false)} className="icon-btn icon-btn-sm">
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -835,21 +833,24 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                         className="field mt-1 font-mono text-xs"
                       />
                     </label>
-                    <label className="label">
+                    <div className="label">
                       Content-Type
-                      <select
+                      <SelectDropdown
                         value={activeEnv.loginContentType}
-                        onChange={(event) =>
+                        onChange={(val) =>
                           updateActiveEnv({
-                            loginContentType: event.target.value as ApiEnvironment['loginContentType'],
+                            loginContentType: val as ApiEnvironment['loginContentType'],
                           })
                         }
-                        className="field mt-1 text-xs"
-                      >
-                        <option value="application/json">application/json</option>
-                        <option value="application/x-www-form-urlencoded">application/x-www-form-urlencoded</option>
-                      </select>
-                    </label>
+                        variant="field"
+                        ariaLabel="Content-Type"
+                        className="mt-1 !text-xs"
+                        options={[
+                          { value: 'application/json', label: 'application/json' },
+                          { value: 'application/x-www-form-urlencoded', label: 'application/x-www-form-urlencoded' },
+                        ]}
+                      />
+                    </div>
                     <label className="label">
                       Access Token Path (ngăn cách bằng dấu phẩy)
                       <input
@@ -936,21 +937,24 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-2">
-                      <label className="label">
+                      <div className="label">
                         Content-Type
-                        <select
+                        <SelectDropdown
                           value={activeEnv.loginContentType}
-                          onChange={(event) =>
+                          onChange={(val) =>
                             updateActiveEnv({
-                              loginContentType: event.target.value as ApiEnvironment['loginContentType'],
+                              loginContentType: val as ApiEnvironment['loginContentType'],
                             })
                           }
-                          className="field mt-1 text-xs"
-                        >
-                          <option value="application/x-www-form-urlencoded">form-urlencoded</option>
-                          <option value="application/json">application/json</option>
-                        </select>
-                      </label>
+                          variant="field"
+                          ariaLabel="Content-Type đăng nhập"
+                          className="mt-1 !text-xs"
+                          options={[
+                            { value: 'application/x-www-form-urlencoded', label: 'form-urlencoded' },
+                            { value: 'application/json', label: 'application/json' },
+                          ]}
+                        />
+                      </div>
                       <label className="label">
                         Token Path
                         <input
@@ -1397,7 +1401,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
             {activeCase ? (
               <div className="space-y-3 min-w-0">
                 <section className="panel space-y-2.5 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
                     <input
                       value={activeCase.name}
                       onChange={(event) => updateLocalCase(activeCase.id, { name: event.target.value })}
@@ -1428,19 +1432,15 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
 
                   {/* Method + URL + Send */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
+                    <SelectDropdown
                       value={activeCase.method}
-                      onChange={(event) =>
-                        updateLocalCase(activeCase.id, { method: event.target.value as HttpMethod })
-                      }
-                      className={`field !w-28 font-mono text-xs font-semibold ${methodControlClass(activeCase.method)}`}
-                    >
-                      {METHODS.map((m) => (
-                        <option key={m} value={m} className="bg-white text-[#18181B]">
-                          {m}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => updateLocalCase(activeCase.id, { method: val as HttpMethod })}
+                      variant="field"
+                      ariaLabel="HTTP Method"
+                      menuMinWidth={120}
+                      className={`!w-28 font-mono !text-xs font-semibold ${methodControlClass(activeCase.method)}`}
+                      options={METHODS.map((m) => ({ value: m, label: m }))}
+                    />
                     <input
                       value={activeCase.url}
                       onChange={(event) => updateLocalCase(activeCase.id, { url: event.target.value })}
@@ -1473,7 +1473,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
 
                   {missingCustomVars.length > 0 && activeEnv ? (
                     <div className="space-y-2 rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <AlertTriangle size={14} strokeWidth={1.5} className="shrink-0" />
                           <span>Thiếu biến:</span>
@@ -1530,27 +1530,28 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                   ) : null}
 
                   {/* Params / Headers / Body Tabs */}
-                  <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
-                    <div className="seg">
-                      <button type="button" aria-pressed={reqTab === 'params'} onClick={() => setReqTab('params')}>
-                        Params ({activeCase.queryParams.length})
-                      </button>
-                      <button type="button" aria-pressed={reqTab === 'headers'} onClick={() => setReqTab('headers')}>
-                        Headers ({activeCase.headers.length})
-                      </button>
-                      <button type="button" aria-pressed={reqTab === 'body'} onClick={() => setReqTab('body')}>
-                        Body (JSON)
-                      </button>
-                    </div>
+                  <div className="flex min-h-[38px] items-center justify-between gap-2 border-b border-[var(--tab-underline-border)]">
+                    <SlidingTabs
+                      variant="underline"
+                      inline
+                      value={reqTab}
+                      onChange={setReqTab}
+                      ariaLabel="Thành phần Request"
+                      options={[
+                        { id: 'params', label: `Params (${activeCase.queryParams.length})` },
+                        { id: 'headers', label: `Headers (${activeCase.headers.length})` },
+                        { id: 'body', label: 'Body (JSON)' },
+                      ]}
+                    />
                     {reqTab === 'body' ? (
-                      <button type="button" onClick={formatJsonBody} className="btn btn-xs btn-ghost">
+                      <button type="button" onClick={formatJsonBody} className="btn btn-xs btn-ghost shrink-0">
                         Format JSON
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => addKvRow(reqTab === 'params' ? 'queryParams' : 'headers')}
-                        className="btn btn-xs"
+                        className="btn btn-xs shrink-0"
                       >
                         <Plus size={12} strokeWidth={1.5} />
                         <span>Thêm dòng</span>
@@ -1558,6 +1559,7 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                     )}
                   </div>
 
+                  <div key={reqTab} className="panel-enter">
                   {reqTab === 'body' ? (
                     <textarea
                       value={activeCase.body}
@@ -1613,11 +1615,12 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       ) : null}
                     </div>
                   )}
+                  </div>
                 </section>
 
                 {/* Response Viewer */}
                 <section className="panel space-y-2.5 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="section-title">Response</h3>
                       {activeCase.lastRun ? (
@@ -1652,36 +1655,39 @@ export function ApiTestPanel({ taskKey, folderKey, summary, preferredEnvKind = n
                       )}
                     </div>
                     {activeCase.lastRun ? (
-                      <div className="flex items-center gap-1.5">
-                        <div className="seg">
-                          <button type="button" aria-pressed={resTab === 'body'} onClick={() => setResTab('body')}>
-                            Body
-                          </button>
-                          <button type="button" aria-pressed={resTab === 'headers'} onClick={() => setResTab('headers')}>
-                            Headers ({Object.keys(activeCase.lastRun.responseHeaders).length})
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onCopy(activeCase.lastRun?.responseBody ?? '', 'Đã copy Response Body')}
-                          className="btn btn-xs"
-                        >
-                          <Copy size={12} strokeWidth={1.5} />
-                          <span>Copy</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onCopy(activeCase.lastRun?.responseBody ?? '', 'Đã copy Response Body')}
+                        className="btn btn-xs"
+                      >
+                        <Copy size={12} strokeWidth={1.5} />
+                        <span>Copy</span>
+                      </button>
                     ) : null}
                   </div>
+
+                  {activeCase.lastRun && !activeCase.lastRun.error ? (
+                    <SlidingTabs
+                      variant="underline"
+                      value={resTab}
+                      onChange={setResTab}
+                      ariaLabel="Thành phần Response"
+                      options={[
+                        { id: 'body', label: 'Body' },
+                        { id: 'headers', label: `Headers (${Object.keys(activeCase.lastRun.responseHeaders).length})` },
+                      ]}
+                    />
+                  ) : null}
 
                   {activeCase.lastRun ? (
                     activeCase.lastRun.error ? (
                       <div className="callout callout-bad text-xs">{activeCase.lastRun.error}</div>
                     ) : resTab === 'body' ? (
-                      <pre className="max-h-80 overflow-auto rounded-xl bg-[#F5F5F5] p-3 font-mono text-[11.5px] leading-5 text-[#18181B]">
+                      <pre key="res-body" className="panel-enter max-h-80 overflow-auto rounded-xl bg-[#F5F5F5] p-3 font-mono text-[11.5px] leading-5 text-[#18181B]">
                         {activeCase.lastRun.responseBody || '(Empty body)'}
                       </pre>
                     ) : (
-                      <div className="max-h-72 overflow-auto rounded-xl bg-[#F5F5F5] p-3 font-mono text-[11.5px] leading-5">
+                      <div key="res-headers" className="panel-enter max-h-72 overflow-auto rounded-xl bg-[#F5F5F5] p-3 font-mono text-[11.5px] leading-5">
                         {Object.entries(activeCase.lastRun.responseHeaders).map(([k, v]) => (
                           <div key={k} className="break-all">
                             <span className="font-semibold text-[#18181B]">{k}:</span>{' '}

@@ -456,7 +456,7 @@ export function OverviewPage({
   const sprintRatio = sprint && sprint.totalTasks > 0 ? Math.min(100, Math.round((sprint.doneTasks / sprint.totalTasks) * 100)) : 0
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="scroll-stable h-full overflow-y-auto">
       <div className="mx-auto max-w-[1040px] space-y-6 px-8 py-8">
         <h1 className="text-[24px] font-medium tracking-tight text-[#111]">
           Xin chào, {shortName(displayName)}. <span className="text-[#71717a]">{dateLabel}</span>

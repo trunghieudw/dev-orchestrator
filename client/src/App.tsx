@@ -47,6 +47,7 @@ import { QuickNoteDrawer } from './components/QuickNoteDrawer'
 import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
+import { SlidingTabs } from './components/SlidingTabs'
 import { StatusBadge } from './components/StatusBadge'
 import { StorageGuardScreen } from './components/StorageGuardScreen'
 import { TaskAuditPanel } from './components/TaskAuditPanel'
@@ -450,7 +451,7 @@ export function App() {
       try {
         const board = await getLeaderBoard()
         setLeaderCapabilities(board.capabilities)
-        setLeaderTriageCount(board.triageQueue.length)
+        setLeaderTriageCount(board.needsLeaderActionCount ?? board.triageQueue.length)
       } catch {
         // Giữ badge triage gần nhất nếu JQL tạm lỗi.
       }
@@ -458,6 +459,28 @@ export function App() {
       // Bỏ qua nếu chưa cấu hình Jira PAT hoặc server đang khởi động.
     }
   }, [])
+
+  const handleLeaderCapabilitiesChanged = useCallback(
+    (caps: LeaderCapabilities) => {
+      setLeaderCapabilities(caps)
+      if (caps.effectiveEnabled) {
+        void getLeaderBoard()
+          .then((board) => setLeaderTriageCount(board.needsLeaderActionCount ?? board.triageQueue.length))
+          .catch(() => undefined)
+      } else {
+        setLeaderTriageCount(null)
+      }
+    },
+    [],
+  )
+
+  const handleLeaderBoardLoaded = useCallback(
+    ({ capabilities, triageCount, actionCount }: { capabilities: LeaderCapabilities; triageCount: number; actionCount: number }) => {
+      setLeaderCapabilities(capabilities)
+      setLeaderTriageCount(actionCount ?? triageCount)
+    },
+    [],
+  )
 
   // Gộp nhiều payload sync liên tiếp thành một lần làm mới ngầm inbox + badge sidebar.
   const runSilentRefreshRef = useRef<() => void>(() => undefined)
@@ -1118,10 +1141,7 @@ export function App() {
               setView('settings')
             }}
             onNotify={notify}
-            onBoardLoaded={({ capabilities, triageCount }) => {
-              setLeaderCapabilities(capabilities)
-              setLeaderTriageCount(triageCount)
-            }}
+            onBoardLoaded={handleLeaderBoardLoaded}
           />
         ) : view === 'settings' ? (
           <AutoConfigSettingsPage
@@ -1129,11 +1149,7 @@ export function App() {
             onOpenEditor={() => setAutoConfigOpen(true)}
             onSaved={onConfigSaved}
             onNotify={notify}
-            onLeaderCapabilitiesChanged={(caps) => {
-              setLeaderCapabilities(caps)
-              if (caps.effectiveEnabled) void refreshLeaderMeta()
-              else setLeaderTriageCount(null)
-            }}
+            onLeaderCapabilitiesChanged={handleLeaderCapabilitiesChanged}
           />
         ) : (
           <div className="workspace">
@@ -1173,31 +1189,38 @@ export function App() {
                       trailing={liveSyncChip}
                     />
                   ) : null}
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
-                    <span className="key" title={selectedKey}>{selectedKey}</span>
-                    {(() => {
-                      const matchedDone = doneItems.find((item) => item.key === selectedKey)
-                      const statusText =
-                        context?.issue.key === selectedKey ? context.issue.status : matchedDone?.statusName ?? ''
-                      const statusCat =
-                        context?.issue.key === selectedKey
-                          ? context.issue.statusCategory
-                          : matchedDone?.statusCategory ?? 'unknown'
-                      return statusText ? (
-                        <StatusBadge tone={jiraStatusTone(statusText, statusCat)} surface="white">
-                          {statusText}
-                        </StatusBadge>
-                      ) : null
-                    })()}
-                    <div className="ml-auto flex flex-wrap items-center gap-2">
-                      <div className="seg">
-                        <button type="button" aria-pressed={true} onClick={() => setPane('audit')}>Soát nhanh</button>
-                        <button type="button" aria-pressed={false} onClick={() => setPane('pack')}>Task Pack & Git</button>
-                        <button type="button" aria-pressed={false} onClick={() => setPane('api')}>API Test & Postman</button>
-                        <button type="button" aria-pressed={false} onClick={() => setPane('log')}>Logwork & Handoff</button>
-                      </div>
+                  <header className="shrink-0 bg-white dark:bg-zinc-950">
+                    <div className="flex min-h-[48px] flex-wrap items-center gap-2 px-4 pt-2.5 pb-1.5">
+                      <span className="key" title={selectedKey}>{selectedKey}</span>
+                      {(() => {
+                        const matchedDone = doneItems.find((item) => item.key === selectedKey)
+                        const statusText =
+                          context?.issue.key === selectedKey ? context.issue.status : matchedDone?.statusName ?? ''
+                        const statusCat =
+                          context?.issue.key === selectedKey
+                            ? context.issue.statusCategory
+                            : matchedDone?.statusCategory ?? 'unknown'
+                        return statusText ? (
+                          <StatusBadge tone={jiraStatusTone(statusText, statusCat)} surface="white">
+                            {statusText}
+                          </StatusBadge>
+                        ) : null
+                      })()}
                     </div>
-                  </div>
+                    <SlidingTabs
+                      variant="underline"
+                      value="audit"
+                      onChange={(next) => setPane(next)}
+                      ariaLabel="Chuyển tab chi tiết task"
+                      className="px-4"
+                      options={[
+                        { id: 'audit', label: 'Soát nhanh', title: 'Phím tắt: Alt+4' },
+                        { id: 'pack', label: 'Task Pack & Git', title: 'Phím tắt: Alt+1' },
+                        { id: 'api', label: 'API Test & Postman', title: 'Phím tắt: Alt+2' },
+                        { id: 'log', label: 'Logwork & Handoff', title: 'Phím tắt: Alt+3' },
+                      ]}
+                    />
+                  </header>
                   <TaskAuditPanel
                     key={`${selectedKey}:${auditReloadNonce}`}
                     taskKey={selectedKey}
@@ -1228,120 +1251,129 @@ export function App() {
                       trailing={liveSyncChip}
                     />
                   ) : null}
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#ebebeb] bg-white px-4 py-2">
-                    <a
-                      href={context.issue.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="key link inline-flex items-center gap-1"
-                      title={`Mở ${context.issue.key} trên Jira`}
-                    >
-                      <span>{context.issue.key}</span>
-                      <ExternalLink size={11} strokeWidth={1.5} />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(context.issue.key, `Đã copy ${context.issue.key}`)}
-                      className="icon-btn icon-btn-sm"
-                      title={`Copy mã ${context.issue.key}`}
-                      aria-label={`Copy mã ${context.issue.key}`}
-                    >
-                      <Copy size={12} strokeWidth={1.5} />
-                    </button>
-                    <StatusBadge
-                      tone={jiraStatusTone(context.issue.status, context.issue.statusCategory)}
-                      surface="white"
-                      title={context.issue.status || undefined}
-                    >
-                      {context.issue.status || '—'}
-                    </StatusBadge>
-                    <button
-                      type="button"
-                      disabled={refreshingContext}
-                      onClick={() => {
-                        setRefreshingContext(true)
-                        void refreshOpenContext()
-                          .then((ok) => {
-                            if (ok) notify(`Đã làm mới ${context.issue.key}`, 'ok')
-                          })
-                          .finally(() => setRefreshingContext(false))
-                      }}
-                      className="icon-btn icon-btn-sm"
-                      title="Làm mới thông tin task từ Jira & Git"
-                      aria-label="Làm mới thông tin task"
-                    >
-                      <RefreshCw size={13} strokeWidth={1.5} className={refreshingContext ? 'animate-spin' : ''} />
-                    </button>
-                    {(() => {
-                      const t = activeHeaderTimer
-                      const running = Boolean(t?.running)
-                      const secs = t
-                        ? running && t.runningSince
-                          ? Math.max(0, t.elapsedSeconds + (timerNow - t.runningSince) / 1000)
-                          : t.elapsedSeconds
-                        : 0
-                      const total = Math.floor(secs)
-                      const hh = Math.floor(total / 3600)
-                      const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0')
-                      const ss = String(total % 60).padStart(2, '0')
-                      const clock = hh > 0 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`
-                      return (
+                  <header className="shrink-0 bg-white dark:bg-zinc-950">
+                    <div className="flex min-h-[48px] flex-wrap items-center gap-2 px-4 pt-2.5 pb-1.5">
+                      <a
+                        href={context.issue.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="key link inline-flex items-center gap-1"
+                        title={`Mở ${context.issue.key} trên Jira`}
+                      >
+                        <span>{context.issue.key}</span>
+                        <ExternalLink size={11} strokeWidth={1.5} />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(context.issue.key, `Đã copy ${context.issue.key}`)}
+                        className="icon-btn icon-btn-sm"
+                        title={`Copy mã ${context.issue.key}`}
+                        aria-label={`Copy mã ${context.issue.key}`}
+                      >
+                        <Copy size={12} strokeWidth={1.5} />
+                      </button>
+                      <StatusBadge
+                        tone={jiraStatusTone(context.issue.status, context.issue.statusCategory)}
+                        surface="white"
+                        title={context.issue.status || undefined}
+                      >
+                        {context.issue.status || '—'}
+                      </StatusBadge>
+                      <button
+                        type="button"
+                        disabled={refreshingContext}
+                        onClick={() => {
+                          setRefreshingContext(true)
+                          void refreshOpenContext()
+                            .then((ok) => {
+                              if (ok) notify(`Đã làm mới ${context.issue.key}`, 'ok')
+                            })
+                            .finally(() => setRefreshingContext(false))
+                        }}
+                        className="icon-btn icon-btn-sm"
+                        title="Làm mới thông tin task từ Jira & Git"
+                        aria-label="Làm mới thông tin task"
+                      >
+                        <RefreshCw size={13} strokeWidth={1.5} className={refreshingContext ? 'animate-spin' : ''} />
+                      </button>
+                      {(() => {
+                        const t = activeHeaderTimer
+                        const running = Boolean(t?.running)
+                        const secs = t
+                          ? running && t.runningSince
+                            ? Math.max(0, t.elapsedSeconds + (timerNow - t.runningSince) / 1000)
+                            : t.elapsedSeconds
+                          : 0
+                        const total = Math.floor(secs)
+                        const hh = Math.floor(total / 3600)
+                        const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0')
+                        const ss = String(total % 60).padStart(2, '0')
+                        const clock = hh > 0 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`
+                        return (
+                          <button
+                            type="button"
+                            disabled={headerTimerBusy}
+                            onClick={() => void toggleHeaderTimer()}
+                            className={`btn btn-xs tabular-nums ${running ? 'btn-soft' : ''}`}
+                            title={running ? 'Tạm dừng timer' : 'Bắt đầu bấm giờ cho task này'}
+                          >
+                            {running ? <Pause size={12} strokeWidth={1.5} /> : <Play size={12} strokeWidth={1.5} />}
+                            <span>{total > 0 || running ? clock : 'Timer'}</span>
+                          </button>
+                        )
+                      })()}
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={headerTimerBusy}
-                          onClick={() => void toggleHeaderTimer()}
-                          className={`btn btn-xs tabular-nums ${running ? 'btn-soft' : ''}`}
-                          title={running ? 'Tạm dừng timer' : 'Bắt đầu bấm giờ cho task này'}
+                          onClick={() => setConflictOpen(true)}
+                          className="btn"
+                          title="Giả lập merge-tree chỉ đọc kiểm tra conflict trước khi push"
                         >
-                          {running ? <Pause size={12} strokeWidth={1.5} /> : <Play size={12} strokeWidth={1.5} />}
-                          <span>{total > 0 || running ? clock : 'Timer'}</span>
+                          <GitCompareArrows size={14} strokeWidth={1.5} />
+                          <span>Kiểm tra Conflict</span>
+                          {(lastConflicts?.summary.conflict ?? 0) > 0 ? (
+                            <span className="h-2 w-2 rounded-full bg-[var(--badge-danger-dot)]" aria-hidden="true" />
+                          ) : (lastConflicts?.summary.dirtyRisk ?? 0) > 0 || (lastConflicts?.summary.pushDiverged ?? 0) > 0 ? (
+                            <span className="h-2 w-2 rounded-full bg-[var(--badge-warning-dot)]" aria-hidden="true" />
+                          ) : null}
                         </button>
-                      )
-                    })()}
-                    <div className="ml-auto flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setConflictOpen(true)}
-                        className="btn"
-                        title="Giả lập merge-tree chỉ đọc kiểm tra conflict trước khi push"
-                      >
-                        <GitCompareArrows size={14} strokeWidth={1.5} />
-                        <span>Kiểm tra Conflict</span>
-                        {(lastConflicts?.summary.conflict ?? 0) > 0 ? (
-                          <span className="h-2 w-2 rounded-full bg-[var(--badge-danger-dot)]" aria-hidden="true" />
-                        ) : (lastConflicts?.summary.dirtyRisk ?? 0) > 0 || (lastConflicts?.summary.pushDiverged ?? 0) > 0 ? (
-                          <span className="h-2 w-2 rounded-full bg-[var(--badge-warning-dot)]" aria-hidden="true" />
-                        ) : null}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setContextSwitchTab('save')
-                          setContextSwitchOpen(true)
-                        }}
-                        className="btn"
-                        title="Tạm cất nhánh, stash & dừng timer để đổi sang việc gấp"
-                      >
-                        <Archive size={14} strokeWidth={1.5} />
-                        <span>Tạm cất WIP</span>
-                      </button>
-                      {primaryAction(context.issue.status, context.issue.statusCategory) === 'log' ? (
-                        <button type="button" onClick={() => setPane('log')} className={pane === 'log' ? 'btn' : 'btn btn-primary'}>Logwork</button>
-                      ) : (
-                        <button type="button" onClick={requestPackExport} disabled={packBusy} className="btn btn-primary">
-                          {packBusy ? 'Đang ghi...' : 'Xuất Task Pack'}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextSwitchTab('save')
+                            setContextSwitchOpen(true)
+                          }}
+                          className="btn"
+                          title="Tạm cất nhánh, stash & dừng timer để đổi sang việc gấp"
+                        >
+                          <Archive size={14} strokeWidth={1.5} />
+                          <span>Tạm cất WIP</span>
                         </button>
-                      )}
-                      <div className="seg">
-                        {inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key) ? (
-                          <button type="button" aria-pressed={false} onClick={() => setPane('audit')} title="Phím tắt: Alt+4">Soát nhanh</button>
-                        ) : null}
-                        <button type="button" aria-pressed={pane === 'pack'} onClick={() => setPane('pack')} title="Phím tắt: Alt+1">Task Pack & Git</button>
-                        <button type="button" aria-pressed={pane === 'api'} onClick={() => setPane('api')} title="Phím tắt: Alt+2">API Test & Postman</button>
-                        <button type="button" aria-pressed={pane === 'log'} onClick={() => setPane('log')} title="Phím tắt: Alt+3">Logwork & Handoff</button>
+                        {primaryAction(context.issue.status, context.issue.statusCategory) === 'log' ? (
+                          <button type="button" onClick={() => setPane('log')} className={pane === 'log' ? 'btn' : 'btn btn-primary'}>Logwork</button>
+                        ) : (
+                          <button type="button" onClick={requestPackExport} disabled={packBusy} className="btn btn-primary">
+                            {packBusy ? 'Đang ghi...' : 'Xuất Task Pack'}
+                          </button>
+                        )}
                       </div>
                     </div>
-                  </div>
+                    <SlidingTabs
+                      variant="underline"
+                      value={pane}
+                      onChange={(next) => setPane(next)}
+                      ariaLabel="Chuyển tab chi tiết task"
+                      className="px-4"
+                      options={[
+                        ...(inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key)
+                          ? [{ id: 'audit' as const, label: 'Soát nhanh', title: 'Phím tắt: Alt+4' }]
+                          : []),
+                        { id: 'pack' as const, label: 'Task Pack & Git', title: 'Phím tắt: Alt+1' },
+                        { id: 'api' as const, label: 'API Test & Postman', title: 'Phím tắt: Alt+2' },
+                        { id: 'log' as const, label: 'Logwork & Handoff', title: 'Phím tắt: Alt+3' },
+                      ]}
+                    />
+                  </header>
                   <TaskNotesBox issueKey={context.issue.key} notesTick={notesTick} onNotesChanged={bumpNotes} onNotify={notify} />
                   {pane === 'pack' ? (
                     <TaskPackBuilder

@@ -17,7 +17,12 @@ export interface PostWorklogRule {
 
 const SUBTASK_PATTERN = /sub-?task|subtask/i
 const DONE_PATTERN = /\b(done|resolved|closed)\b|hoàn\s*thành|đã\s*xong/i
-const REVIEW_PATTERN = /chờ\s*kiểm|kiểm\s*thử|in\s*review|ready\s*for\s*(qa|test)|\bqa\b|\btesting\b/i
+export const REVIEW_STATUS_PATTERN =
+  /chờ\s*kiểm|đang\s*kiểm|kiểm\s*thử|in\s*review|code\s*review|ready\s*for\s*(qa|test)|\bqa\b|\buat\b|\btesting\b/i
+
+export function isReviewStatusName(statusName: string | null | undefined): boolean {
+  return REVIEW_STATUS_PATTERN.test((statusName ?? '').trim())
+}
 
 function pickTransition(
   transitions: TransitionCandidate[],
@@ -33,8 +38,8 @@ function pickTransition(
   }
 
   return (
-    transitions.find((item) => REVIEW_PATTERN.test(item.toName)) ??
-    transitions.find((item) => REVIEW_PATTERN.test(item.name)) ??
+    transitions.find((item) => REVIEW_STATUS_PATTERN.test(item.toName)) ??
+    transitions.find((item) => REVIEW_STATUS_PATTERN.test(item.name)) ??
     null
   )
 }
@@ -100,7 +105,7 @@ export function isAlreadyAtHandoffStatus(input: {
   const statusName = (input.statusName ?? '').trim()
   const category = (input.statusCategory ?? '').trim().toLowerCase()
   if (category === 'done' || DONE_PATTERN.test(statusName)) return true
-  if (input.kind === 'review' && REVIEW_PATTERN.test(statusName)) return true
+  if (input.kind === 'review' && REVIEW_STATUS_PATTERN.test(statusName)) return true
   return false
 }
 

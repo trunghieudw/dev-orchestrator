@@ -362,7 +362,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
 
         <section className="rounded-[16px] border border-[#EBEBEB] bg-[#F5F5F5] p-6">
           {step === 1 ? (
-            <div className="space-y-4">
+            <div key="step-1" className="panel-enter space-y-4">
               <div>
                 <h2 className="text-[18px] font-medium tracking-tight text-[#111111]">Bước 1: Kết nối Jira Data Center</h2>
                 <p className="mt-1 text-[13px] text-[#71717A]">
@@ -472,7 +472,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
           ) : null}
 
           {step === 2 ? (
-            <div className="space-y-4">
+            <div key="step-2" className="panel-enter space-y-4">
               <div>
                 <h2 className="text-[18px] font-medium tracking-tight text-[#111111]">Bước 2: Kết nối Confluence Data Center</h2>
                 <p className="mt-1 text-[13px] text-[#71717A]">
@@ -585,7 +585,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
           ) : null}
 
           {step === 3 ? (
-            <div className="space-y-4">
+            <div key="step-3" className="panel-enter space-y-4">
               <div>
                 <h2 className="text-[18px] font-medium tracking-tight text-[#111111]">Bước 3: Đường dẫn Workspace &amp; Git Repos</h2>
                 <p className="mt-1 text-[13px] text-[#71717A]">

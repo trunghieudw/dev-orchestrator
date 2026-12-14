@@ -7,16 +7,20 @@ import {
   executeLeaderQuickAction,
   getLeaderBoard,
   getLeaderCapabilities,
+  getLeaderLogworkCompliance,
   invalidateLeaderCaches,
   listJiraPriorities,
   searchLeaderUsers,
 } from '../services/leader-board.service'
+import type { LeaderBoardFilter } from '../utils/leader-board'
 import { getTransitions } from '../services/jira.service'
 import { readLeaderConfig, resolveEffectiveProjectKey, updateLeaderConfig } from '../services/leader-config.service'
 
 export const leaderRouter = Router()
 
 const refreshFlag = (raw: unknown): boolean => raw === '1' || raw === 'true'
+
+const boardFilterSchema = z.enum(['all', 'action', 'stale', 'overdue']).default('all')
 
 const dispatchBodySchema = z.object({
   assigneeUsername: z.string().trim().min(1, 'Cần chọn thành viên nhận việc').max(120),
@@ -100,7 +104,21 @@ leaderRouter.get('/board', async (req, res, next) => {
   try {
     const projectKey = typeof req.query.projectKey === 'string' ? req.query.projectKey : undefined
     const refresh = refreshFlag(req.query.refresh)
-    res.json(await getLeaderBoard({ projectKey, refresh }))
+    const rawFilter = typeof req.query.filter === 'string' ? req.query.filter.trim().toLowerCase() : 'all'
+    const filter: LeaderBoardFilter = boardFilterSchema.parse(rawFilter || 'all')
+    res.json(await getLeaderBoard({ projectKey, refresh, filter }))
+  } catch (error) {
+    reject(error, next)
+  }
+})
+
+leaderRouter.get('/logwork-compliance', async (req, res, next) => {
+  try {
+    const projectKey = typeof req.query.projectKey === 'string' ? req.query.projectKey : undefined
+    const from = typeof req.query.from === 'string' ? req.query.from : undefined
+    const to = typeof req.query.to === 'string' ? req.query.to : undefined
+    const refresh = refreshFlag(req.query.refresh)
+    res.json(await getLeaderLogworkCompliance({ projectKey, from, to, refresh }))
   } catch (error) {
     reject(error, next)
   }
