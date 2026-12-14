@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Calendar, Clock, GitBranch, Keyboard, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
+import { ArrowDownToLine, Calendar, Clock, GitBranch, History, Keyboard, ListChecks, RefreshCw, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
 import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
-import { QUICK_CAPTURE_HOTKEY_OPTIONS, type UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
+import { QUICK_CAPTURE_HOTKEY_OPTIONS, type DesktopUpdateChannel, type UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
+import { formatRelativeUpdateTime, resolveAboutUpdateCheckOutcome } from '../utils/desktop-update'
 import type { DailyConfig, LeaderCapabilities } from '../types'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 import { LeaderSettingsSection } from './LeaderSettingsSection'
@@ -12,6 +13,7 @@ type Props = {
   reloadKey: number
   desktop?: UseDesktopBridgeResult
   onOpenEditor: () => void
+  onOpenUpdateModal?: () => void
   onSaved: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onLeaderCapabilitiesChanged?: (capabilities: LeaderCapabilities) => void
@@ -105,6 +107,7 @@ export function AutoConfigSettingsPage({
   reloadKey,
   desktop,
   onOpenEditor,
+  onOpenUpdateModal,
   onSaved,
   onNotify,
   onLeaderCapabilitiesChanged,
@@ -112,6 +115,7 @@ export function AutoConfigSettingsPage({
   const [config, setConfig] = useState<DailyConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [tab, setTab] = useState<SettingsTab>(readStoredTab)
 
   function selectTab(next: SettingsTab) {
@@ -429,59 +433,148 @@ export function AutoConfigSettingsPage({
           >
             <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
             {desktop?.isDesktop && desktop.settings ? (
-              <section className="rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
-                <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EAEAEA] text-[#111111] dark:bg-zinc-800 dark:text-zinc-100">
-                      <Keyboard size={18} strokeWidth={1.5} />
+              <>
+                <section className="rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
+                  <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EAEAEA] text-[#111111] dark:bg-zinc-800 dark:text-zinc-100">
+                        <Keyboard size={18} strokeWidth={1.5} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[13.5px] font-medium text-[#111111] dark:text-zinc-100">
+                          Phím tắt Quick Note toàn cục (Desktop)
+                        </p>
+                        <p className="text-[12px] text-[#71717A] dark:text-zinc-400">
+                          Mở cửa sổ Quick Note đè lên IDE mà không kéo cửa sổ chính; nhấn Esc để trả focus lại.
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-medium text-[#111111] dark:text-zinc-100">
-                        Phím tắt Quick Note toàn cục (Desktop)
-                      </p>
-                      <p className="text-[12px] text-[#71717A] dark:text-zinc-400">
-                        Mở cửa sổ Quick Note đè lên IDE mà không kéo cửa sổ chính; nhấn Esc để trả focus lại.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-label="Bật phím tắt Quick Capture toàn cục"
-                      aria-checked={desktop.settings.quickCaptureEnabled !== false}
-                      onClick={() => {
-                        const nextVal = !(desktop.settings?.quickCaptureEnabled !== false)
-                        void desktop.updateSettings({ quickCaptureEnabled: nextVal }).then(() => {
-                          onNotify(nextVal ? 'Đã bật phím tắt Quick Capture toàn cục' : 'Đã tắt phím tắt Quick Capture toàn cục', 'ok')
-                        })
-                      }}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                        desktop.settings.quickCaptureEnabled !== false ? 'bg-[#111111] dark:bg-white' : 'bg-[#D4D4D8] dark:bg-zinc-700'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform dark:bg-zinc-950 ${
-                          desktop.settings.quickCaptureEnabled !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                        }`}
-                      />
-                    </button>
-                    <div className="w-[185px]">
-                      <SelectDropdown
-                        value={desktop.settings.quickCaptureHotkey || 'CommandOrControl+Alt+N'}
-                        disabled={desktop.settings.quickCaptureEnabled === false}
-                        ariaLabel="Chọn phím tắt Quick Capture toàn cục"
-                        options={QUICK_CAPTURE_HOTKEY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-                        onChange={(nextHotkey) => {
-                          void desktop.updateSettings({ quickCaptureHotkey: nextHotkey }).then(() => {
-                            onNotify(`Đã đổi phím tắt Quick Capture sang ${nextHotkey.replace('CommandOrControl', 'Ctrl')}`, 'ok')
+                    <div className="flex shrink-0 items-center gap-2.5">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="Bật phím tắt Quick Capture toàn cục"
+                        aria-checked={desktop.settings.quickCaptureEnabled !== false}
+                        onClick={() => {
+                          const nextVal = !(desktop.settings?.quickCaptureEnabled !== false)
+                          void desktop.updateSettings({ quickCaptureEnabled: nextVal }).then(() => {
+                            onNotify(nextVal ? 'Đã bật phím tắt Quick Capture toàn cục' : 'Đã tắt phím tắt Quick Capture toàn cục', 'ok')
                           })
                         }}
-                      />
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          desktop.settings.quickCaptureEnabled !== false ? 'bg-[#111111] dark:bg-white' : 'bg-[#D4D4D8] dark:bg-zinc-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform dark:bg-zinc-950 ${
+                            desktop.settings.quickCaptureEnabled !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                          }`}
+                        />
+                      </button>
+                      <div className="w-[185px]">
+                        <SelectDropdown
+                          value={desktop.settings.quickCaptureHotkey || 'CommandOrControl+Alt+N'}
+                          disabled={desktop.settings.quickCaptureEnabled === false}
+                          ariaLabel="Chọn phím tắt Quick Capture toàn cục"
+                          options={QUICK_CAPTURE_HOTKEY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                          onChange={(nextHotkey) => {
+                            void desktop.updateSettings({ quickCaptureHotkey: nextHotkey }).then(() => {
+                              onNotify(`Đã đổi phím tắt Quick Capture sang ${nextHotkey.replace('CommandOrControl', 'Ctrl')}`, 'ok')
+                            })
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              </section>
+                </section>
+
+                <section className="rounded-[14px] border border-[#E4E4E7] bg-[#FAFAFA] p-4 dark:border-[#27272A] dark:bg-[#18181B]">
+                  <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EAEAEA] text-[#111111] dark:bg-[#27272A] dark:text-[#FAFAFA]">
+                        <ArrowDownToLine size={18} strokeWidth={1.5} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-[13.5px] font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                            Cập nhật ứng dụng &amp; Kênh phát hành
+                          </p>
+                          {desktop.updateState?.currentVersion ? (
+                            <span className="rounded-full border border-[#E4E4E7] bg-white px-2 py-0.5 font-mono text-[11px] tabular-nums text-[#3F3F46] dark:border-[#27272A] dark:bg-[#09090B] dark:text-zinc-300">
+                              v{desktop.updateState.currentVersion}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 text-[12px] tabular-nums text-[#71717A] dark:text-zinc-400">
+                          Kiểm tra gần nhất:{' '}
+                          {formatRelativeUpdateTime(desktop.updateState?.lastCheckedAt ?? desktop.updateState?.checkedAt)}
+                          {' · '}
+                          {desktop.settings.updateChannel === 'beta'
+                            ? 'Beta nhận bản thử nghiệm sớm'
+                            : 'Stable khuyến nghị ổn định hằng ngày'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <SlidingTabs
+                        variant="pill"
+                        value={desktop.settings.updateChannel}
+                        ariaLabel="Chọn kênh cập nhật trong cài đặt"
+                        onChange={(nextChannel) => {
+                          const val = nextChannel as DesktopUpdateChannel
+                          void desktop.updateSettings({ updateChannel: val }).then(() => {
+                            onNotify(`Đã chuyển sang kênh ${val === 'beta' ? 'Beta' : 'Stable'}`, 'ok')
+                          })
+                        }}
+                        options={[
+                          { id: 'stable', label: 'Stable' },
+                          { id: 'beta', label: 'Beta' },
+                        ]}
+                      />
+                      {onOpenUpdateModal ? (
+                        <button type="button" onClick={onOpenUpdateModal} className="btn btn-xs">
+                          <History size={13} strokeWidth={1.5} />
+                          <span>Xem lịch sử phiên bản</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={checkingUpdate || desktop.updateState?.status === 'checking'}
+                        onClick={() => {
+                          setCheckingUpdate(true)
+                          void desktop
+                            .checkForUpdates()
+                            .then((next) => {
+                              const outcome = resolveAboutUpdateCheckOutcome(next)
+                              if (outcome === 'notify-latest') {
+                                onNotify('Bạn đang dùng phiên bản mới nhất', 'ok')
+                              } else if (outcome === 'open-modal') {
+                                onOpenUpdateModal?.()
+                              } else if (outcome === 'notify-error-and-open') {
+                                onNotify(next?.error || 'Không kiểm tra được cập nhật', 'err')
+                              }
+                            })
+                            .catch((err) => onNotify(errorText(err), 'err'))
+                            .finally(() => setCheckingUpdate(false))
+                        }}
+                        className="btn btn-primary btn-xs"
+                      >
+                        <RefreshCw
+                          size={12.5}
+                          strokeWidth={1.5}
+                          className={
+                            checkingUpdate || desktop.updateState?.status === 'checking'
+                              ? 'animate-spin motion-reduce:animate-none'
+                              : ''
+                          }
+                        />
+                        <span>{checkingUpdate || desktop.updateState?.status === 'checking' ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </>
             ) : null}
           </div>
           <div
