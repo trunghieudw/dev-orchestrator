@@ -14,7 +14,7 @@ This guide explains the role of every documentation file in **Dev Orchestrator**
 | [AGENTS.md](../AGENTS.md) | AI coding agents & Cursor | Hard engineering invariants, security boundaries, test isolation, CI gates |
 | [docs/architecture.md](./architecture.md) | Engineers & maintainers | Runtime topology, storage layout, services, build stamp & API surface |
 | [docs/development.md](./development.md) | Contributors | Prerequisites, dev/prod workflows, Clean Machine Test, signing tools |
-| [docs/STATUS.md](./STATUS.md) | Everyone | Verified implementation status (`v1.0.0`) and planned Electron roadmap |
+| [docs/STATUS.md](./STATUS.md) | Everyone | Verified implementation status (`v1.2.5-beta.1`) and pending smoke tests / roadmap |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Contributors | Branching, Conventional Commits, PR verification checklist |
 | [SECURITY.md](../SECURITY.md) | Users & security reviewers | Local-first threat model and private vulnerability reporting |
 | [CHANGELOG.md](../CHANGELOG.md) | Everyone | Release history following Keep a Changelog & SemVer |

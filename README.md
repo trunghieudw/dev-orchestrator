@@ -23,12 +23,13 @@
   <a href="https://github.com/trunghieudw/dev-orchestrator/releases/latest">
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg" alt="Platform: Windows x64" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-446%20passing-166534.svg" alt="Tests: 446 passing" />
+  <img src="https://img.shields.io/badge/Tests-447%20passing-166534.svg" alt="Tests: 447 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
 
 <p>
+  <a href="https://trunghieudw.github.io/dev-orchestrator/">Website</a> •
   <a href="#core-workflow">Features</a> •
   <a href="#6-jira-live-sync--native-notifications">Live Sync</a> •
   <a href="#install--quick-start">Install</a> •
@@ -81,11 +82,12 @@ Built around the natural rhythm of a developer's workday:
 
 ### 5. Daily Logwork 9h + Floating Note + Shutdown Check
 - **Daily Logwork 9h:** Balances your target workday across work blocks from fixed tasks, task timers, Git commits, `In Progress` issues, and queued notes, with batch submit + 1-click undo.
-- **Floating Note Assistant (`Alt+N`):** Always-accessible warm-paper scratchpad with context detection for your active branch/task, Smart Paste, inline checklists, timers, and reminders.
+- **Dev Notes & Quick Note (`Ctrl+Alt+N` / `Alt+N`):** Execution notebook syncing `.md` notes to `data/notes/` with Secret Guard, Vietnamese FTS search, global frameless Quick Note capture window on Windows, inline checklists, timers, and reminders.
+- **Team Hub (Leader Board) & App Update UX:** Consolidated Jira DC workload matrix, BA triage queue, team 9h logwork compliance, standup/EOD digest, plus unified `Stable | Beta` auto-updates directly inside `AboutModal`, `UpdateChangelogModal`, `Overview`, and `Sidebar`.
 - **Emergency Context Switch & Shutdown Check:** Save/restore multi-repo WIP snapshots (branch + stash + active timers) for urgent interruptions, and run an end-of-day checklist before shutting down.
 
 <p align="center">
-  <img src="./assets/screenshots/04-logwork-floating-note.png" alt="Daily Logwork 9h and Floating Note Assistant" width="100%" />
+  <img src="./assets/screenshots/04-logwork-floating-note.png" alt="Daily Logwork 9h and Quick Note Assistant" width="100%" />
 </p>
 
 ### 6. Jira Live Sync & Native Notifications
@@ -149,7 +151,7 @@ On first launch, **Welcome Onboarding** walks you through connecting Jira Data C
 | [docs/documentation-map.md](./docs/documentation-map.md) | Everyone | Documentation map & source-of-truth hierarchy |
 | [docs/architecture.md](./docs/architecture.md) | Developers & Maintainers | Single-Server Mode, `%USERPROFILE%\.dev-orchestrator\`, services & build stamp |
 | [docs/development.md](./docs/development.md) | Contributors | Prerequisites, dev/prod modes, Clean Machine Testing, signing scripts |
-| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `1.2.0-beta.1` feature matrix & pending smoke tests |
+| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `1.2.5-beta.1` feature matrix & pending smoke tests |
 | [DESIGN.md](./DESIGN.md) | UI Designers & Frontend Devs | Grok Monochrome Tonal Minimalism design contract |
 | [AGENTS.md](./AGENTS.md) | AI Coding Agents & Cursor | Engineering invariants, Zero-Leak rules, and required CI gates |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Contributors | Branching, Conventional Commits, and PR checklist |
