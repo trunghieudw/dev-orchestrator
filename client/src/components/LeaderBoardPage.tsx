@@ -2,15 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
+  Eye,
   FolderKanban,
   Inbox,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   UserPlus,
   Users,
   X,
@@ -19,12 +24,14 @@ import {
   errorText,
   executeLeaderQuickAction,
   getLeaderBoard,
+  getLeaderStandupDigest,
   getLeaderTaskTransitions,
 } from '../api/client'
 import type {
   JiraTransition,
   LeaderBoardResponse,
   LeaderCapabilities,
+  LeaderStandupDigestMode,
   LeaderTaskCard,
   LeaderTodayLogworkProgress,
   LeaderTriageItem,
@@ -36,17 +43,20 @@ import {
   canReassignLeaderTask,
   canTransitionLeaderTask,
   capacityLevelMeta,
+  filterHandedOffQaIssues,
   filterLeaderMembers,
+  filterStatusBoardTasks,
   filterTriageItems,
   formatLeaderDuration,
+  formatSprintDateShort,
   formatWaitingAge,
-  matchesLeaderCardFilter,
   statusBucketTone,
   summarizeLeaderActionResult,
   type LeaderQuickFilter,
   type LeaderViewMode,
 } from '../utils/leader-board'
 import { LeaderDispatchDrawer } from './LeaderDispatchDrawer'
+import { LeaderStandupDigestModal } from './LeaderStandupDigestModal'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
@@ -93,6 +103,14 @@ export function LeaderBoardPage({
   const [quickFilter, setQuickFilter] = useState<LeaderQuickFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [memberFilter, setMemberFilter] = useState('')
+  const [onlyOpenSprint, setOnlyOpenSprint] = useState(true)
+  const sprintToggleInitializedRef = useRef(false)
+  const [qaSectionOverride, setQaSectionOverride] = useState<boolean | null>(null)
+
+  const [digestMode, setDigestMode] = useState<LeaderStandupDigestMode>('standup')
+  const [copyingDigest, setCopyingDigest] = useState(false)
+  const [copiedDigest, setCopiedDigest] = useState(false)
+  const [digestModalOpen, setDigestModalOpen] = useState(false)
 
   const [triageCollapsed, setTriageCollapsed] = useState<boolean>(readTriageCollapsed)
   const [selectedTriage, setSelectedTriage] = useState<LeaderTriageItem | null>(null)
@@ -117,6 +135,14 @@ export function LeaderBoardPage({
     try {
       const res = await getLeaderBoard({ refresh: forceRefresh })
       setBoard(res)
+      if (!sprintToggleInitializedRef.current) {
+        const hasOpenSprintTasks =
+          res.sprintHealth.sprint != null ||
+          res.tasks.some((t) => t.inOpenSprint || t.inActiveSprint) ||
+          res.handedOffToQaIssues.length > 0
+        setOnlyOpenSprint(hasOpenSprintTasks)
+        sprintToggleInitializedRef.current = true
+      }
       onBoardLoadedRef.current?.({
         capabilities: res.capabilities,
         triageCount: res.triageQueue.length,
@@ -212,6 +238,30 @@ export function LeaderBoardPage({
     }
   }
 
+  async function handleQuickCopyDigest() {
+    if (!board || copyingDigest) return
+    setCopyingDigest(true)
+    try {
+      const digest = await getLeaderStandupDigest({
+        projectKey: board.projectKey,
+        mode: digestMode,
+      })
+      await navigator.clipboard.writeText(digest.markdown)
+      setCopiedDigest(true)
+      onNotify(
+        digestMode === 'eod'
+          ? 'Đã copy báo cáo EOD cuối ngày vào clipboard'
+          : 'Đã copy báo cáo Standup sáng vào clipboard',
+        'ok',
+      )
+      window.setTimeout(() => setCopiedDigest(false), 1800)
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setCopyingDigest(false)
+    }
+  }
+
   const filteredTriage = useMemo(() => {
     if (!board) return []
     return filterTriageItems(board.triageQueue, searchQuery, '')
@@ -219,15 +269,31 @@ export function LeaderBoardPage({
 
   const filteredMembers = useMemo(() => {
     if (!board) return []
-    return filterLeaderMembers(board.members, quickFilter, searchQuery, memberFilter, '')
-  }, [board, memberFilter, quickFilter, searchQuery])
+    return filterLeaderMembers(board.members, quickFilter, searchQuery, memberFilter, '', onlyOpenSprint)
+  }, [board, memberFilter, onlyOpenSprint, quickFilter, searchQuery])
+
+  const filteredHandedOffQa = useMemo(() => {
+    if (!board) return []
+    return filterHandedOffQaIssues(
+      board.handedOffToQaIssues ?? [],
+      quickFilter,
+      searchQuery,
+      memberFilter,
+      onlyOpenSprint,
+    )
+  }, [board, memberFilter, onlyOpenSprint, quickFilter, searchQuery])
 
   const filteredStatusCards = useMemo(() => {
     if (!board) return []
-    return board.tasks.filter((card) =>
-      matchesLeaderCardFilter(card, quickFilter, searchQuery, memberFilter, ''),
+    return filterStatusBoardTasks(
+      board.tasks,
+      board.handedOffToQaIssues ?? [],
+      quickFilter,
+      searchQuery,
+      memberFilter,
+      onlyOpenSprint,
     )
-  }, [board, memberFilter, quickFilter, searchQuery])
+  }, [board, memberFilter, onlyOpenSprint, quickFilter, searchQuery])
 
   const cardsByStatusBucket = useMemo(() => {
     const grouped: Record<LeaderTaskCard['statusBucket'], LeaderTaskCard[]> = {
@@ -292,6 +358,11 @@ export function LeaderBoardPage({
               <span className="max-w-[120px] truncate text-[11.5px] text-[#71717A] dark:text-zinc-400">
                 {card.assigneeDisplayName || 'Chưa giao'}
               </span>
+            ) : null}
+            {card.isScopeCreep ? (
+              <StatusBadge tier="neutral" tone="warning" dot={false} title="Phát sinh sau khi bắt đầu Sprint">
+                Phát sinh
+              </StatusBadge>
             ) : null}
             {card.isOverdue ? (
               <StatusBadge tone="danger" surface="white" title={actionTooltip}>
@@ -589,7 +660,48 @@ export function LeaderBoardPage({
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                <div className="flex items-center gap-1.5">
+                  <SlidingTabs
+                    variant="pill"
+                    value={digestMode}
+                    onChange={setDigestMode}
+                    ariaLabel="Chế độ báo cáo Standup hoặc EOD"
+                    className="shrink-0"
+                    options={[
+                      { id: 'standup', label: 'Standup' },
+                      { id: 'eod', label: 'EOD' },
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    disabled={copyingDigest}
+                    onClick={() => void handleQuickCopyDigest()}
+                    title="Copy nhanh báo cáo Markdown vào clipboard"
+                    className="btn btn-black !h-8 !px-3"
+                  >
+                    {copiedDigest ? (
+                      <Check size={14} strokeWidth={1.75} />
+                    ) : (
+                      <ClipboardCopy size={14} strokeWidth={1.5} />
+                    )}
+                    {copiedDigest
+                      ? 'Đã copy'
+                      : digestMode === 'eod'
+                        ? 'Copy EOD'
+                        : 'Copy Standup'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDigestModalOpen(true)}
+                    title="Xem trước & chỉnh nhanh nội dung Markdown trước khi copy"
+                    className="btn btn-white !h-8 !px-2.5"
+                  >
+                    <Eye size={14} strokeWidth={1.5} />
+                    Xem trước
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   disabled={refreshing}
@@ -630,15 +742,71 @@ export function LeaderBoardPage({
           <div className="mt-4 space-y-4">
             {viewMode !== 'logwork' ? (
               <section className="space-y-3 rounded-[14px] bg-[#F5F5F5] px-4 py-3 dark:bg-zinc-900">
-                {/* Thanh tiến độ phân đoạn mảnh */}
-                <div
-                  className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#E4E4E7] dark:bg-zinc-800"
-                  aria-label="Phân bổ tiến độ Sprint"
-                >
-                  {donePct > 0 ? <div style={{ width: `${donePct}%`, backgroundColor: '#22C55E' }} title={`Done: ${sprintHealth.counts.done}`} /> : null}
-                  {waitingPct > 0 ? <div style={{ width: `${waitingPct}%`, backgroundColor: '#7C3AED' }} title={`Chờ kiểm: ${sprintHealth.counts.waitingQa}`} /> : null}
-                  {inProgressPct > 0 ? <div style={{ width: `${inProgressPct}%`, backgroundColor: '#1D8BF1' }} title={`In Progress: ${sprintHealth.counts.inProgress}`} /> : null}
-                  {todoPct > 0 ? <div style={{ width: `${todoPct}%`, backgroundColor: '#A1A1AA' }} title={`To Do: ${sprintHealth.counts.todo}`} /> : null}
+                {/* Thanh Sprint Health Bar + Scope Creep chip (DO-018) */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] tabular-nums text-[#52525B] dark:text-zinc-400">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-[#111111] dark:text-zinc-200">
+                        Tiến độ {sprintHealth.sprintName || sprintHealth.sprint?.name || 'Sprint'}
+                      </span>
+                      <span>
+                        {sprintHealth.counts.done}/{sprintHealth.totalTasks} hoàn thành ({board.rhythmHighlights.activeSprintCompletionPercent}%)
+                      </span>
+                      {formatSprintDateShort(sprintHealth.sprintStartDate) &&
+                      formatSprintDateShort(sprintHealth.sprintEndDate) ? (
+                        <span className="text-[#71717A] dark:text-zinc-500">
+                          {formatSprintDateShort(sprintHealth.sprintStartDate)} → {formatSprintDateShort(sprintHealth.sprintEndDate)}
+                        </span>
+                      ) : null}
+                    </div>
+                    {sprintHealth.scopeCreepCount > 0 ? (
+                      <button
+                        type="button"
+                        aria-pressed={quickFilter === 'scope_creep'}
+                        onClick={() =>
+                          setQuickFilter((cur) => (cur === 'scope_creep' ? 'all' : 'scope_creep'))
+                        }
+                        title={`Có ${sprintHealth.scopeCreepCount}/${sprintHealth.totalTasks} task phát sinh sau khi bắt đầu Sprint (${sprintHealth.scopeCreepPercent}%) — bấm để lọc`}
+                        className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium tabular-nums transition-colors ${
+                          quickFilter === 'scope_creep'
+                            ? 'border-[#D97706] bg-[#D97706] text-white'
+                            : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7] dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-300'
+                        }`}
+                      >
+                        <span>+{sprintHealth.scopeCreepCount} Phát sinh</span>
+                        <span className="opacity-80">({sprintHealth.scopeCreepPercent}%)</span>
+                      </button>
+                    ) : null}
+                  </div>
+                  <div
+                    className="flex h-2 w-full overflow-hidden rounded-full bg-[#E4E4E7] dark:bg-zinc-800"
+                    aria-label="Phân bổ tiến độ Sprint"
+                  >
+                    {donePct > 0 ? (
+                      <div
+                        style={{ width: `${donePct}%`, backgroundColor: '#22C55E' }}
+                        title={`Done: ${sprintHealth.counts.done} (${Math.round(donePct)}%)`}
+                      />
+                    ) : null}
+                    {waitingPct > 0 ? (
+                      <div
+                        style={{ width: `${waitingPct}%`, backgroundColor: '#7C3AED' }}
+                        title={`Chờ kiểm: ${sprintHealth.counts.waitingQa} (${Math.round(waitingPct)}%)`}
+                      />
+                    ) : null}
+                    {inProgressPct > 0 ? (
+                      <div
+                        style={{ width: `${inProgressPct}%`, backgroundColor: '#1D8BF1' }}
+                        title={`In Progress: ${sprintHealth.counts.inProgress} (${Math.round(inProgressPct)}%)`}
+                      />
+                    ) : null}
+                    {todoPct > 0 ? (
+                      <div
+                        style={{ width: `${todoPct}%`, backgroundColor: '#A1A1AA' }}
+                        title={`To Do: ${sprintHealth.counts.todo} (${Math.round(todoPct)}%)`}
+                      />
+                    ) : null}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -665,7 +833,37 @@ export function LeaderBoardPage({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative w-[200px]">
+                    <button
+                      type="button"
+                      aria-pressed={onlyOpenSprint}
+                      onClick={() => setOnlyOpenSprint((cur) => !cur)}
+                      title={
+                        onlyOpenSprint
+                          ? 'Đang chỉ hiện task thuộc Sprint đang mở (bấm để xem cả task tồn kho ngoài Sprint)'
+                          : 'Đang hiện toàn bộ task kể cả ngoài Sprint'
+                      }
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium tabular-nums transition-colors ${
+                        onlyOpenSprint
+                          ? 'border-[#18181B] bg-[#18181B] text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                          : 'border-[#E2E2E2] bg-white text-[#52525B] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300'
+                      }`}
+                    >
+                      <Layers size={12} strokeWidth={1.5} />
+                      <span>Chỉ Sprint hiện tại</span>
+                      {board.outsideSprintCount > 0 ? (
+                        <span
+                          className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                            onlyOpenSprint
+                              ? 'bg-white/20 text-white dark:bg-black/15 dark:text-zinc-900'
+                              : 'bg-[#F4F4F5] text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300'
+                          }`}
+                        >
+                          Ngoài Sprint: {board.outsideSprintCount}
+                        </span>
+                      ) : null}
+                    </button>
+
+                    <div className="relative w-[190px]">
                       <Search
                         size={13}
                         strokeWidth={1.5}
@@ -818,7 +1016,104 @@ export function LeaderBoardPage({
               ) : null}
 
               {/* VÙNG CHÍNH: TEAM EXECUTION BOARD */}
-              <main className="min-w-0">
+              <main className="min-w-0 space-y-3">
+                {viewMode === 'members' && filteredHandedOffQa.length > 0 ? (
+                  (() => {
+                    const qaBlockedInSection = filteredHandedOffQa.filter((item) => item.isStaleReview).length
+                    const isQaExpanded = qaSectionOverride ?? qaBlockedInSection > 0
+                    return (
+                      <section className="rounded-[14px] bg-[#F5F5F5] p-3.5 space-y-2.5 dark:bg-zinc-900">
+                        <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setQaSectionOverride(!isQaExpanded)}
+                            className="flex min-w-0 items-center gap-2 text-left"
+                          >
+                            {isQaExpanded ? (
+                              <ChevronDown size={15} strokeWidth={1.6} className="shrink-0 text-[#71717A]" />
+                            ) : (
+                              <ChevronRight size={15} strokeWidth={1.6} className="shrink-0 text-[#71717A]" />
+                            )}
+                            <ShieldCheck size={15} strokeWidth={1.5} className="shrink-0 text-[#7C3AED]" />
+                            <h3 className="truncate text-[13.5px] font-semibold text-[#111111] dark:text-zinc-100">
+                              Đã bàn giao / Chờ QA ({filteredHandedOffQa.length})
+                            </h3>
+                            {qaBlockedInSection > 0 ? (
+                              <StatusBadge tone="review" surface="card">
+                                {qaBlockedInSection} kẹt QA
+                              </StatusBadge>
+                            ) : null}
+                          </button>
+                          <span className="shrink-0 text-[11.5px] text-[#71717A] dark:text-zinc-400">
+                            Không tính vào Capacity Dev · vẫn tính vào Sprint Health
+                          </span>
+                        </div>
+
+                        {isQaExpanded ? (
+                          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                            {filteredHandedOffQa.map((qa) => (
+                              <article
+                                key={qa.key}
+                                className="rounded-[12px] border border-[#EBEBEB] bg-white p-3 space-y-2 transition-colors hover:border-[#D4D4D8] dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-700"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenTask(qa.key)}
+                                      className="key hover:text-[#1D8BF1] hover:underline"
+                                    >
+                                      {qa.key}
+                                    </button>
+                                    <StatusBadge tone={statusBucketTone(qa.statusBucket)} surface="white">
+                                      {qa.statusName}
+                                    </StatusBadge>
+                                  </div>
+                                  <span className="shrink-0 text-[11px] tabular-nums text-[#71717A] dark:text-zinc-400">
+                                    {qa.waitingDays}d chờ
+                                  </span>
+                                </div>
+                                <p
+                                  onClick={() => onOpenTask(qa.key)}
+                                  className="line-clamp-2 cursor-pointer text-[13px] font-medium leading-[1.35] text-[#111111] hover:text-[#1D8BF1] dark:text-zinc-100"
+                                  title={qa.summary}
+                                >
+                                  {qa.summary}
+                                </p>
+                                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-[11.5px] text-[#52525B] dark:text-zinc-400">
+                                      QA: <strong className="font-medium text-[#111111] dark:text-zinc-200">{qa.currentHolderDisplayName || qa.currentHolderUsername || 'QA'}</strong>
+                                    </span>
+                                    {qa.isStaleReview ? (
+                                      <StatusBadge tone="review" surface="white">
+                                        Kẹt QA {qa.staleDays}d
+                                      </StatusBadge>
+                                    ) : null}
+                                    {qa.isScopeCreep ? (
+                                      <StatusBadge tier="neutral" tone="warning" dot={false}>
+                                        Phát sinh
+                                      </StatusBadge>
+                                    ) : null}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    title="Mở Task Workspace"
+                                    onClick={() => onOpenTask(qa.key)}
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#E4E4E7] bg-white text-[#52525B] transition-colors hover:bg-[#F5F5F5] hover:text-[#111111] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                                  >
+                                    <FolderKanban size={12} strokeWidth={1.5} />
+                                  </button>
+                                </div>
+                              </article>
+                            ))}
+                          </div>
+                        ) : null}
+                      </section>
+                    )
+                  })()
+                ) : null}
+
                 {viewMode === 'members' ? (
                   filteredMembers.length === 0 ? (
                     <div className="rounded-[14px] bg-[#F5F5F5] p-8 text-center dark:bg-zinc-900">
@@ -1000,6 +1295,15 @@ export function LeaderBoardPage({
           })
           void loadBoard(true)
         }}
+      />
+
+      <LeaderStandupDigestModal
+        open={digestModalOpen}
+        projectKey={board.projectKey}
+        mode={digestMode}
+        onModeChange={setDigestMode}
+        onClose={() => setDigestModalOpen(false)}
+        onNotify={onNotify}
       />
     </div>
   )

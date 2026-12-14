@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { defaultLeaderModeConfig, reloadConfig, resetConfigCacheForTests, type LeaderModeConfig } from '../config'
+import { ApiError } from '../utils/http'
 import {
   buildBaTriageJql,
   buildMemberCapacities,
@@ -14,6 +15,7 @@ import {
   classifyLeaderStatus,
   computeCapacityLoad,
   mapRawLeaderIssue,
+  partitionLeaderBoardIssues,
   type RawLeaderIssue,
 } from '../utils/leader-board'
 import {
@@ -621,8 +623,258 @@ describe('leader-board helpers & anti-N+1 service', { concurrency: false }, () =
 
     assert.equal(executedJql.length, 1)
     assert.ok(executedJql[0]!.includes('assignee in ("minh.dev", "thao.dev") AND (sprint in openSprints() OR statusCategory != Done)'))
+    assert.ok(executedJql[0]!.includes('assignee WAS IN ("minh.dev", "thao.dev")'))
     assert.deepEqual(board.tasks.map((t) => t.key), ['ERP-901'])
     assert.deepEqual(board.members.map((m) => m.username), ['minh.dev', 'thao.dev'])
     assert.equal(board.warnings.length, 0)
+  })
+
+  it('Phase 3 Refinement 1: falls back smoothly when Jira DC rejects WAS IN with HTTP 400 and preserves board data', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'on',
+      projectKey: 'ERP',
+      members: [{ username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 }],
+      baUsers: [],
+    }
+
+    const queries: string[] = []
+    const activeSprintStr =
+      'com.atlassian.greenhopper.service.sprint.Sprint@1[id=88,name=Sprint 88,state=ACTIVE,startDate=2026-12-08T08:00:00.000+07:00,endDate=2026-12-19T18:00:00.000+07:00]'
+
+    const board = await getLeaderBoard(
+      { refresh: true },
+      {
+        now: () => Date.parse('2026-12-14T10:00:00.000+0700'),
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({ ASSIGN_ISSUES: { havePermission: true } }),
+        searchIssues: async (jql) => {
+          queries.push(jql)
+          if (jql.includes('WAS IN')) {
+            throw new ApiError(400, 'Operator WAS IN not supported')
+          }
+          return [rawIssue('ERP-911', { assignee: 'minh.dev', statusName: 'In Progress', sprintRaw: activeSprintStr })]
+        },
+        appendNotifications: async () => [],
+      },
+    )
+
+    assert.equal(queries.length, 2)
+    assert.equal(queries[0]!.includes('WAS IN'), true)
+    assert.equal(queries[1]!.includes('WAS IN'), false)
+    assert.equal(board.tasks.length, 1)
+    assert.equal(board.tasks[0]!.key, 'ERP-911')
+    assert.ok(board.warnings.some((w) => w.includes('WAS IN') && w.includes('fallback')))
+  })
+
+  it('Phase 3 Refinement 1: does NOT swallow non-400 errors on team JQL search', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'on',
+      projectKey: 'ERP',
+      members: [{ username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 }],
+      baUsers: [],
+    }
+
+    await assert.rejects(
+      () =>
+        getLeaderBoard(
+          { refresh: true },
+          {
+            now: () => Date.parse('2026-12-14T10:00:00.000+0700'),
+            getLeaderConfig: () => cfg,
+            resolveProjectKey: async () => 'ERP',
+            hasJiraPat: () => true,
+            getJiraBaseUrl: () => 'https://jira.example.com',
+            getSprintFieldId: async () => 'customfield_10101',
+            fetchPermissions: async () => ({ ASSIGN_ISSUES: { havePermission: true } }),
+            searchIssues: async () => {
+              throw new ApiError(401, 'PAT expired')
+            },
+            appendNotifications: async () => [],
+          },
+        ),
+      (err: unknown) => err instanceof ApiError && err.status === 401,
+    )
+  })
+
+  it('Phase 3: tracks handedOffToQaIssues separately from Dev Capacity Radar while counting SprintHealth, bottlenecks, outsideSprintCount & Scope Creep (DO-018)', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'on',
+      projectKey: 'ERP',
+      members: [
+        { username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 },
+        { username: 'thao.dev', displayName: 'Thao Dev', role: 'FE', dailyTargetHours: 9 },
+      ],
+      baUsers: [],
+    }
+
+    const activeSprintStr =
+      'com.atlassian.greenhopper.service.sprint.Sprint@1[id=88,name=Sprint 88,state=ACTIVE,startDate=2026-12-08T08:00:00.000+07:00,endDate=2026-12-19T18:00:00.000+07:00]'
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+
+    const board = await getLeaderBoard(
+      { refresh: true },
+      {
+        now: () => nowMs,
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({ ASSIGN_ISSUES: { havePermission: true } }),
+        searchIssues: async () => [
+          // 1. In Sprint, pre-sprint created (not scope creep)
+          rawIssue('ERP-950', {
+            assignee: 'minh.dev',
+            statusName: 'In Progress',
+            created: '2026-12-08T07:30:00.000+0700', // 30m before sprint start!
+            dueDate: '2026-12-18',
+            sprintRaw: activeSprintStr,
+          }),
+          // 2. In Sprint, created after sprint start in UTC Z -> Scope Creep!
+          rawIssue('ERP-951', {
+            assignee: 'thao.dev',
+            statusName: 'In Progress',
+            created: '2026-12-08T01:30:00.000Z', // 08:30 +0700 -> 30m after 08:00 +0700 sprint start!
+            dueDate: '2026-12-18',
+            sprintRaw: activeSprintStr,
+          }),
+          // 3. Outside Sprint open To Do backlog item -> outsideSprintCount!
+          rawIssue('ERP-952', {
+            assignee: 'thao.dev',
+            statusName: 'To Do',
+            statusCategory: 'new',
+            created: '2026-12-01T08:00:00.000+0700',
+            dueDate: '2026-12-25',
+          }),
+          // 4. Handed off to external QA in open Sprint & stale review (3d) -> handedOffToQaIssues ONLY!
+          rawIssue('ERP-953', {
+            assignee: 'hoa.qa',
+            assigneeDisplayName: 'Hoa QA',
+            statusName: 'Chờ kiểm',
+            statusCategory: 'indeterminate',
+            updated: '2026-12-11T09:00:00.000+0700',
+            created: '2026-12-10T09:00:00.000+0700', // Also scope creep!
+            dueDate: '2026-12-18',
+            remainingSec: 0,
+            sprintRaw: activeSprintStr,
+          }),
+          // 5. Handed off to external QA & Done!
+          rawIssue('ERP-954', {
+            assignee: 'nam.qa',
+            assigneeDisplayName: 'Nam QA',
+            statusName: 'Done',
+            statusCategory: 'done',
+            updated: '2026-12-13T09:00:00.000+0700',
+            created: '2026-12-05T09:00:00.000+0700',
+            remainingSec: 0,
+            sprintRaw: activeSprintStr,
+          }),
+        ],
+        appendNotifications: async () => [],
+      },
+    )
+
+    // External QA tasks must NOT enter Dev tasks or Dev Capacity Radar
+    assert.deepEqual(
+      board.tasks.map((t) => t.key),
+      ['ERP-950', 'ERP-951', 'ERP-952'],
+    )
+    assert.deepEqual(
+      board.handedOffToQaIssues.map((q) => q.key),
+      ['ERP-953', 'ERP-954'],
+    )
+    assert.equal(board.handedOffToQaIssues[0]!.currentHolderUsername, 'hoa.qa')
+    assert.equal(board.handedOffToQaIssues[0]!.currentHolderDisplayName, 'Hoa QA')
+    assert.equal(board.handedOffToQaIssues[0]!.waitingDays, 3)
+
+    // Dev members don't count QA-held waitingQa tasks
+    const minh = board.members.find((m) => m.username === 'minh.dev')!
+    const thao = board.members.find((m) => m.username === 'thao.dev')!
+    assert.equal(minh.waitingQaCount, 0)
+    assert.equal(thao.waitingQaCount, 0)
+    assert.equal(thao.tasks.find((t) => t.key === 'ERP-952')!.inOpenSprint, false)
+    assert.equal(minh.tasks.find((t) => t.key === 'ERP-950')!.sprintName, 'Sprint 88')
+
+    // Outside sprint backlog count (only ERP-952)
+    assert.equal(board.outsideSprintCount, 1)
+
+    // SprintHealth counts only open Sprint tasks (ERP-950, 951, 953, 954 = 4 tasks), including QA-held tasks!
+    assert.equal(board.sprintHealth.sprintName, 'Sprint 88')
+    assert.equal(board.sprintHealth.totalTasks, 4)
+    assert.deepEqual(board.sprintHealth.counts, { done: 1, waitingQa: 1, inProgress: 2, todo: 0 })
+    // ERP-951 (08:30 +0700) + ERP-953 (Dec 10) = 2 / 4 = 50% Scope Creep (ERP-950 at 07:30 +0700 is NOT creep!)
+    assert.equal(board.sprintHealth.scopeCreepCount, 2)
+    assert.equal(board.sprintHealth.scopeCreepPercent, 50)
+
+    // Bottlenecks & needsLeaderAction STILL include external QA stale review (ERP-953)
+    assert.equal(board.bottlenecks.staleReviewCount, 1)
+    assert.equal(board.rhythmHighlights.qaBlockedCount, 1)
+    assert.equal(board.needsLeaderActionCount, 1)
+  })
+
+  it('partitionLeaderBoardIssues handles empty members, non-open external issues, and buildTeamWorkloadJql includeWasIn=false', () => {
+    const sprintMeta = 'com.atlassian.greenhopper.service.sprint.Sprint@1[id=88,name=Sprint 88,state=ACTIVE,startDate=2026-12-08T08:00:00.000+0700,endDate=2026-12-19T18:00:00.000+0700]'
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+    const cfg = {
+      ...defaultLeaderModeConfig(),
+      mode: 'on' as const,
+      projectKey: 'ERP',
+      members: [{ username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 }],
+    }
+
+    const toCard = (raw: RawLeaderIssue) =>
+      mapRawLeaderIssue({
+        raw,
+        jiraBaseUrl: 'https://jira.example.com',
+        sprintFieldId: 'customfield_10101',
+        activeSprintStartMs: Date.parse('2026-12-08T08:00:00.000+0700'),
+        thresholds: cfg.thresholds,
+        nowMs,
+        todayIso: '2026-12-14',
+      })!
+
+    const mapped = [
+      toCard(rawIssue('ERP-1', { assignee: 'minh.dev', sprintRaw: sprintMeta })),
+      toCard(rawIssue('ERP-2', { assignee: 'hoa.qa', statusName: 'Chờ kiểm', sprintRaw: sprintMeta })),
+      toCard(rawIssue('ERP-3', { assignee: 'outsider.dev', statusName: 'In Progress' })),
+      toCard(rawIssue('ERP-4', { assignee: null, statusName: 'To Do', sprintRaw: sprintMeta })),
+    ]
+
+    const partitioned = partitionLeaderBoardIssues({
+      mappedIssues: mapped,
+      configuredMembers: cfg.members,
+      nowMs,
+    })
+    assert.deepEqual(partitioned.tasks.map((t) => t.key), ['ERP-1'])
+    assert.deepEqual(partitioned.handedOffToQaIssues.map((q) => q.key), ['ERP-2'])
+    assert.equal(partitioned.outsideSprintCount, 0)
+
+    const emptyCfgPartition = partitionLeaderBoardIssues({
+      mappedIssues: mapped,
+      configuredMembers: [],
+      nowMs,
+    })
+    assert.deepEqual(emptyCfgPartition.tasks.map((t) => t.key), ['ERP-1', 'ERP-2', 'ERP-3', 'ERP-4'])
+    assert.equal(emptyCfgPartition.handedOffToQaIssues.length, 0)
+    assert.equal(emptyCfgPartition.outsideSprintCount, 1)
+
+    const fallbackJql = buildTeamWorkloadJql('ERP', ['minh.dev'], { includeWasIn: false })
+    assert.equal(fallbackJql.includes('WAS IN'), false)
+    assert.ok(fallbackJql.includes('assignee in ("minh.dev")'))
+  })
+
+  it('buildSprintHealth safely computes 0% scope creep when there are no open sprint tasks or missing startDate', () => {
+    const emptyHealth = buildSprintHealth(null, [])
+    assert.equal(emptyHealth.totalTasks, 0)
+    assert.equal(emptyHealth.scopeCreepCount, 0)
+    assert.equal(emptyHealth.scopeCreepPercent, 0)
+    assert.equal(emptyHealth.sprintName, null)
   })
 })

@@ -584,6 +584,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         ...full,
         activeFilter: filter,
         tasks: applyLeaderBoardFilter(full.tasks, filter),
+        handedOffToQaIssues: applyLeaderBoardFilter(full.handedOffToQaIssues, filter),
         members:
           filter === 'all'
             ? full.members
@@ -595,6 +596,13 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       const from = typeof req.query.from === 'string' ? req.query.from : undefined
       const to = typeof req.query.to === 'string' ? req.query.to : undefined
       res.json(fx.leader.getLogworkCompliance(from, to))
+      return
+    }
+    if (method === 'GET' && p === '/leader/standup-digest') {
+      const date = typeof req.query.date === 'string' ? req.query.date : undefined
+      const rawMode = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : 'standup'
+      const mode = rawMode === 'eod' ? 'eod' : 'standup'
+      res.json(fx.leader.getStandupDigest(date, mode))
       return
     }
     if (method === 'GET' && p === '/leader/priorities') {

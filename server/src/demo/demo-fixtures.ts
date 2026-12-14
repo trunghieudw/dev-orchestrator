@@ -14,6 +14,7 @@ import {
   type RawJiraWorklogEntry,
 } from '../utils/leader-logwork-compliance'
 import { evaluateLeaderCapabilities } from '../utils/leader-permissions'
+import { buildLeaderStandupDigest, type LeaderStandupDigestMode } from '../utils/leader-standup-digest'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -1303,6 +1304,8 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
         })
         return {
           ...card,
+          inOpenSprint: card.inActiveSprint,
+          ...(card.inActiveSprint ? { sprintName: 'ACME Sprint 24' } : {}),
           isStaleInProgress,
           isStaleReview,
           isDueSoon,
@@ -1574,7 +1577,138 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           missingDueDate: false,
           jiraUrl: 'https://jira.acme.local/browse/ACME-1050',
         },
+        // 2 backlog inventory tasks outside active Sprint (inOpenSprint = false)
+        {
+          key: 'ACME-1052',
+          summary: '[FE] Bộ lọc nâng cao lịch sử điều chuyển liên kho (Backlog)',
+          issueType: 'Task',
+          statusName: 'To Do',
+          statusCategory: 'new',
+          statusBucket: 'todo' as const,
+          priority: 'Low',
+          assigneeUsername: 'hung.pham',
+          assigneeDisplayName: 'Hung Pham',
+          reporterUsername: 'vy.ba',
+          reporterDisplayName: 'Vy Pham (BA)',
+          dueDate: isoOffset(12),
+          originalEstimateSeconds: 6 * 3600,
+          remainingEstimateSeconds: 6 * 3600,
+          timeSpentSeconds: 0,
+          created: tsOffset(-14),
+          updated: tsOffset(-4),
+          inActiveSprint: false,
+          isScopeCreep: false,
+          isStale: false,
+          staleDays: 0,
+          staleReason: null,
+          isOverdue: false,
+          overdueDays: 0,
+          missingEstimate: false,
+          missingDueDate: false,
+          jiraUrl: 'https://jira.acme.local/browse/ACME-1052',
+        },
+        {
+          key: 'ACME-1053',
+          summary: '[BE] Chuẩn hóa audit log xóa phiếu kiểm kê cũ (Backlog)',
+          issueType: 'Task',
+          statusName: 'To Do',
+          statusCategory: 'new',
+          statusBucket: 'todo' as const,
+          priority: 'Low',
+          assigneeUsername: 'linh.vo',
+          assigneeDisplayName: 'Linh Vo',
+          reporterUsername: 'tuan.ba',
+          reporterDisplayName: 'Tuan Le (BA)',
+          dueDate: isoOffset(14),
+          originalEstimateSeconds: 4 * 3600,
+          remainingEstimateSeconds: 4 * 3600,
+          timeSpentSeconds: 0,
+          created: tsOffset(-12),
+          updated: tsOffset(-3),
+          inActiveSprint: false,
+          isScopeCreep: false,
+          isStale: false,
+          staleDays: 0,
+          staleReason: null,
+          isOverdue: false,
+          overdueDays: 0,
+          missingEstimate: false,
+          missingDueDate: false,
+          jiraUrl: 'https://jira.acme.local/browse/ACME-1053',
+        },
       ].map((task) => enrichDemoTask(task, false))
+
+      const handedOffToQaIssues = [
+        {
+          key: 'ACME-1054',
+          summary: '[BE] Export báo cáo tồn kho theo kỳ kế toán — chờ QA nghiệm thu',
+          issueType: 'Story',
+          statusName: 'Chờ kiểm',
+          statusCategory: 'indeterminate',
+          statusBucket: 'waiting_qa' as const,
+          priority: 'High',
+          assigneeUsername: 'hoa.qa',
+          assigneeDisplayName: 'Hoa Nguyen (QA)',
+          reporterUsername: 'vy.ba',
+          reporterDisplayName: 'Vy Pham (BA)',
+          dueDate: isoOffset(1),
+          originalEstimateSeconds: 8 * 3600,
+          remainingEstimateSeconds: 0,
+          timeSpentSeconds: 8 * 3600,
+          created: tsOffset(-7),
+          updated: tsOffset(-3),
+          inActiveSprint: true,
+          isScopeCreep: false,
+          isStale: true,
+          staleDays: 3,
+          staleReason: 'Chờ kiểm quá 3 ngày',
+          isOverdue: false,
+          overdueDays: 0,
+          missingEstimate: false,
+          missingDueDate: false,
+          jiraUrl: 'https://jira.acme.local/browse/ACME-1054',
+          currentHolderUsername: 'hoa.qa',
+          currentHolderDisplayName: 'Hoa Nguyen (QA)',
+          waitingDays: 3,
+        },
+        {
+          key: 'ACME-1055',
+          summary: '[FE] Modal in tem mã vạch cuộn phụ liệu theo lô',
+          issueType: 'Task',
+          statusName: 'Đang kiểm thử',
+          statusCategory: 'indeterminate',
+          statusBucket: 'waiting_qa' as const,
+          priority: 'Medium',
+          assigneeUsername: 'nam.qa',
+          assigneeDisplayName: 'Nam Tran (QA)',
+          reporterUsername: 'tuan.ba',
+          reporterDisplayName: 'Tuan Le (BA)',
+          dueDate: isoOffset(2),
+          originalEstimateSeconds: 6 * 3600,
+          remainingEstimateSeconds: 0,
+          timeSpentSeconds: 6 * 3600,
+          created: tsOffset(-5),
+          updated: tsOffset(-1),
+          inActiveSprint: true,
+          isScopeCreep: false,
+          isStale: false,
+          staleDays: 0,
+          staleReason: null,
+          isOverdue: false,
+          overdueDays: 0,
+          missingEstimate: false,
+          missingDueDate: false,
+          jiraUrl: 'https://jira.acme.local/browse/ACME-1055',
+          currentHolderUsername: 'nam.qa',
+          currentHolderDisplayName: 'Nam Tran (QA)',
+          waitingDays: 1,
+        },
+      ].map((item) => ({
+        ...enrichDemoTask(item, false),
+        currentHolderUsername: item.currentHolderUsername,
+        currentHolderDisplayName: item.currentHolderDisplayName,
+        waitingDays: item.waitingDays,
+      }))
 
       const triageQueue = [
         {
@@ -1687,9 +1821,11 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
         goal: 'Hoàn thiện batch receipt, ổn định lock tồn kho & giảm tồn chờ QA.',
       }
 
-      const sprintHealth = buildSprintHealth(sprint, demoTasks)
-      const bottlenecks = buildBottleneckSummary(demoTasks)
-      const needsLeaderActionCount = countNeedsLeaderAction(triageQueue, demoTasks)
+      const allTrackedDemoTasks = [...demoTasks, ...handedOffToQaIssues]
+      const outsideSprintCount = demoTasks.filter((t) => !t.inOpenSprint && t.statusBucket !== 'done').length
+      const sprintHealth = buildSprintHealth(sprint, demoTasks, handedOffToQaIssues)
+      const bottlenecks = buildBottleneckSummary(allTrackedDemoTasks)
+      const needsLeaderActionCount = countNeedsLeaderAction(triageQueue, allTrackedDemoTasks)
 
       const buildDemoLogworkCompliance = (rawFrom?: string, rawTo?: string) => {
         const range = resolveComplianceDateRange({ from: rawFrom, to: rawTo, nowMs: now.getTime() })
@@ -1797,7 +1933,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
 
       const defaultCompliance = buildDemoLogworkCompliance()
       const rhythmHighlights = buildRhythmHighlights({
-        tasks: demoTasks,
+        tasks: allTrackedDemoTasks,
         sprintHealth,
         bottlenecks,
         todayLogworkProgress: {
@@ -1809,28 +1945,46 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
         },
       })
 
+      const demoBoard = {
+        projectKey: 'ACME',
+        capabilities,
+        sprintHealth,
+        bottlenecks,
+        rhythmHighlights,
+        needsLeaderActionCount,
+        outsideSprintCount,
+        activeFilter: 'all' as const,
+        members,
+        triageQueue,
+        tasks: demoTasks,
+        handedOffToQaIssues,
+        cache: {
+          cached: false,
+          fetchedAt: now.toISOString(),
+          ttlSeconds: 90,
+        },
+        warnings: [],
+      }
+
+      const getDemoStandupDigest = (rawDate?: string, rawMode?: LeaderStandupDigestMode) => {
+        const targetDate = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : today
+        const mode: LeaderStandupDigestMode = rawMode === 'eod' ? 'eod' : 'standup'
+        const comp = buildDemoLogworkCompliance(yesterday, targetDate)
+        return buildLeaderStandupDigest({
+          board: demoBoard,
+          compliance: comp,
+          date: targetDate,
+          mode,
+          nowMs: now.getTime(),
+        })
+      }
+
       return {
         config: leaderConfig,
         capabilities,
-        board: {
-          projectKey: 'ACME',
-          capabilities,
-          sprintHealth,
-          bottlenecks,
-          rhythmHighlights,
-          needsLeaderActionCount,
-          activeFilter: 'all' as const,
-          members,
-          triageQueue,
-          tasks: demoTasks,
-          cache: {
-            cached: false,
-            fetchedAt: now.toISOString(),
-            ttlSeconds: 90,
-          },
-          warnings: [],
-        },
+        board: demoBoard,
         getLogworkCompliance: buildDemoLogworkCompliance,
+        getStandupDigest: getDemoStandupDigest,
         priorities: [
           { id: '1', name: 'Highest' },
           { id: '2', name: 'High' },

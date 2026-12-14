@@ -8,6 +8,7 @@ import {
   getLeaderBoard,
   getLeaderCapabilities,
   getLeaderLogworkCompliance,
+  getLeaderStandupDigest,
   invalidateLeaderCaches,
   listJiraPriorities,
   searchLeaderUsers,
@@ -21,6 +22,7 @@ export const leaderRouter = Router()
 const refreshFlag = (raw: unknown): boolean => raw === '1' || raw === 'true'
 
 const boardFilterSchema = z.enum(['all', 'action', 'stale', 'overdue']).default('all')
+const digestModeSchema = z.enum(['standup', 'eod']).default('standup')
 
 const dispatchBodySchema = z.object({
   assigneeUsername: z.string().trim().min(1, 'Cần chọn thành viên nhận việc').max(120),
@@ -119,6 +121,19 @@ leaderRouter.get('/logwork-compliance', async (req, res, next) => {
     const to = typeof req.query.to === 'string' ? req.query.to : undefined
     const refresh = refreshFlag(req.query.refresh)
     res.json(await getLeaderLogworkCompliance({ projectKey, from, to, refresh }))
+  } catch (error) {
+    reject(error, next)
+  }
+})
+
+leaderRouter.get('/standup-digest', async (req, res, next) => {
+  try {
+    const projectKey = typeof req.query.projectKey === 'string' ? req.query.projectKey : undefined
+    const date = typeof req.query.date === 'string' ? req.query.date : undefined
+    const rawMode = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : 'standup'
+    const mode = digestModeSchema.parse(rawMode || 'standup')
+    const refresh = refreshFlag(req.query.refresh)
+    res.json(await getLeaderStandupDigest({ projectKey, date, mode, refresh }))
   } catch (error) {
     reject(error, next)
   }

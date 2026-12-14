@@ -1,7 +1,12 @@
 import { getConfig, normalizeIssueKey, type LeaderModeConfig } from '../config'
 import { withActiveSubmission } from '../utils/active-submissions'
 import { ApiError, axiosFailure, createPatClient } from '../utils/http'
-import { DEFAULT_LOCAL_OFFSET_MINUTES, dateInTimezoneOffset, parseJiraStarted } from '../utils/jira-time'
+import {
+  DEFAULT_LOCAL_OFFSET_MINUTES,
+  dateInTimezoneOffset,
+  parseTimestampInTimezoneOffset,
+} from '../utils/jira-time'
+import { isIsoDate } from '../utils/jira-sprint'
 import {
   applyLeaderBoardFilter,
   buildBaTriageJql,
@@ -15,8 +20,10 @@ import {
   countNeedsLeaderAction,
   extractSprintSnapshot,
   mapRawLeaderIssue,
+  partitionLeaderBoardIssues,
   type LeaderBoardFilter,
   type LeaderBottleneckSummary,
+  type LeaderHandedOffQaIssue,
   type LeaderJiraUser,
   type LeaderMemberCapacity,
   type LeaderRhythmHighlights,
@@ -26,6 +33,12 @@ import {
   type LeaderTriageItem,
   type RawLeaderIssue,
 } from '../utils/leader-board'
+import {
+  buildLeaderStandupDigest,
+  type LeaderStandupDigestMode,
+  type LeaderStandupDigestResponse,
+} from '../utils/leader-standup-digest'
+import { getPreviousWorkDay } from '../utils/workday'
 import {
   WORKLOG_FETCH_CONCURRENCY,
   buildLogworkComplianceMatrix,
@@ -44,6 +57,7 @@ import {
   type RawJiraPermissionItem,
 } from '../utils/leader-permissions'
 import { invalidateActivityCache } from './activity.service'
+import { readDailyConfig } from './daily-config.service'
 import { eventHub } from './event-hub'
 import { appendJiraNotifications, dismissTriageNotificationsForIssue } from './jira-notifications.service'
 import { recordLocalMutation } from './jira-sync.service'
@@ -94,10 +108,12 @@ export type LeaderBoardResponse = {
   bottlenecks: LeaderBottleneckSummary
   rhythmHighlights: LeaderRhythmHighlights
   needsLeaderActionCount: number
+  outsideSprintCount: number
   activeFilter: LeaderBoardFilter
   members: LeaderMemberCapacity[]
   triageQueue: LeaderTriageItem[]
   tasks: LeaderTaskCard[]
+  handedOffToQaIssues: LeaderHandedOffQaIssue[]
   cache: {
     cached: boolean
     fetchedAt: string
@@ -149,6 +165,20 @@ export type LeaderBoardIo = LeaderCapabilitiesIo & {
   searchIssues?: (jql: string, fields: string) => Promise<RawLeaderIssue[]>
   appendNotifications?: typeof appendJiraNotifications
 }
+
+export type LeaderStandupDigestIo = LeaderBoardIo &
+  LeaderComplianceIo & {
+    getWorkCalendar?: () =>
+      | { workDays: readonly number[]; skipDates: readonly string[] }
+      | Promise<{ workDays: readonly number[]; skipDates: readonly string[] }>
+    getBoard?: (opts: { projectKey?: string; refresh?: boolean }) => Promise<LeaderBoardResponse>
+    getCompliance?: (opts: {
+      projectKey?: string
+      from: string
+      to: string
+      refresh?: boolean
+    }) => Promise<LeaderLogworkComplianceResponse>
+  }
 
 export type LeaderMutationIo = {
   assignIssue?: (issueKey: string, username: string) => Promise<void>
@@ -395,6 +425,7 @@ function projectFilteredBoard(
   overrides?: { capabilities?: LeaderCapabilities; cached?: boolean; todayLogworkProgress?: LeaderTodayLogworkProgress },
 ): LeaderBoardResponse {
   const filteredTasks = applyLeaderBoardFilter(full.tasks, filter)
+  const filteredHandedOffQa = applyLeaderBoardFilter(full.handedOffToQaIssues, filter) as LeaderHandedOffQaIssue[]
   const filteredMembers =
     filter === 'all'
       ? full.members
@@ -411,9 +442,19 @@ function projectFilteredBoard(
       : full.rhythmHighlights,
     activeFilter: filter,
     tasks: filteredTasks,
+    handedOffToQaIssues: filteredHandedOffQa,
     members: filteredMembers,
     cache: overrides?.cached !== undefined ? { ...full.cache, cached: overrides.cached } : full.cache,
   }
+}
+
+function isJiraBadRequestError(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status === 400
+  if (error && typeof error === 'object') {
+    const rec = error as { status?: unknown; response?: { status?: unknown } }
+    if (rec.status === 400 || rec.response?.status === 400) return true
+  }
+  return false
 }
 
 export async function getLeaderBoard(
@@ -451,10 +492,9 @@ export async function getLeaderBoard(
   const runSearch = io.searchIssues ?? defaultSearchLeaderIssues
   const jiraBaseUrl = (io.getJiraBaseUrl ?? (() => getConfig().jiraBaseUrl))()
 
-  const teamJql = buildTeamWorkloadJql(
-    projectKey,
-    leaderCfg.members.map((m) => m.username),
-  )
+  const memberUsernames = leaderCfg.members.map((m) => m.username)
+  const teamJql = buildTeamWorkloadJql(projectKey, memberUsernames, { includeWasIn: true })
+  const fallbackTeamJql = buildTeamWorkloadJql(projectKey, memberUsernames, { includeWasIn: false })
   const triageJql = buildBaTriageJql(
     projectKey,
     leaderCfg.baUsers.map((b) => b.username),
@@ -465,9 +505,23 @@ export async function getLeaderBoard(
     warnings.push('Chưa cấu hình danh sách thành viên (members) hoặc BA (baUsers) trong Leader Mode.')
   }
 
+  const runTeamSearchWithFallback = async (): Promise<RawLeaderIssue[]> => {
+    try {
+      return await runSearch(teamJql, fields)
+    } catch (error) {
+      if (teamJql !== fallbackTeamJql && isJiraBadRequestError(error)) {
+        warnings.push(
+          'Jira không hỗ trợ JQL "assignee WAS IN" — đã fallback về truy vấn chuẩn (không giữ dấu task bàn giao QA ngoài team).',
+        )
+        return await runSearch(fallbackTeamJql, fields)
+      }
+      throw error
+    }
+  }
+
   // Strictly at most 2 batched JQL queries (zero N+1 per-member calls).
   const [teamRaw, triageRaw] = await Promise.all([
-    runSearch(teamJql, fields),
+    runTeamSearchWithFallback(),
     triageJql
       ? runSearch(triageJql, fields).catch((err) => {
           warnings.push(`Không đọc được hàng đợi BA Triage: ${err instanceof Error ? err.message : String(err)}`)
@@ -477,15 +531,9 @@ export async function getLeaderBoard(
   ])
 
   const activeSprint = extractSprintSnapshot(teamRaw, sprintFieldId)
-  const activeSprintStartMs = activeSprint?.startDate ? parseJiraStarted(activeSprint.startDate)?.getTime() ?? null : null
+  const activeSprintStartMs = parseTimestampInTimezoneOffset(activeSprint?.startDate ?? null)
 
-  const configuredMemberSet = new Set(
-    leaderCfg.members.map((m) => m.username.trim().toLowerCase()).filter(Boolean),
-  )
-  const restrictToConfigured = configuredMemberSet.size > 0
-
-  const seenTeam = new Set<string>()
-  const tasks: LeaderTaskCard[] = []
+  const mappedIssues: LeaderTaskCard[] = []
   for (const raw of teamRaw) {
     const mapped = mapRawLeaderIssue({
       raw,
@@ -496,14 +544,14 @@ export async function getLeaderBoard(
       nowMs,
       todayIso,
     })
-    if (!mapped || seenTeam.has(mapped.key)) continue
-    if (restrictToConfigured) {
-      const assigneeLower = (mapped.assigneeUsername ?? '').trim().toLowerCase()
-      if (!assigneeLower || !configuredMemberSet.has(assigneeLower)) continue
-    }
-    seenTeam.add(mapped.key)
-    tasks.push(mapped)
+    if (mapped) mappedIssues.push(mapped)
   }
+
+  const { tasks, handedOffToQaIssues, outsideSprintCount } = partitionLeaderBoardIssues({
+    mappedIssues,
+    configuredMembers: leaderCfg.members,
+    nowMs,
+  })
 
   const triageQueue = buildTriageQueue({
     rawIssues: triageRaw,
@@ -518,13 +566,14 @@ export async function getLeaderBoard(
     configuredMembers: leaderCfg.members,
     tasks,
     thresholds: leaderCfg.thresholds,
-    includeUnconfigured: !restrictToConfigured,
+    includeUnconfigured: leaderCfg.members.length === 0,
   })
 
-  const sprintHealth = buildSprintHealth(activeSprint, tasks)
-  const bottlenecks = buildBottleneckSummary(tasks)
+  const allTracked = [...tasks, ...handedOffToQaIssues]
+  const sprintHealth = buildSprintHealth(activeSprint, tasks, handedOffToQaIssues)
+  const bottlenecks = buildBottleneckSummary(allTracked)
   const rhythmHighlights = buildRhythmHighlights({
-    tasks,
+    tasks: allTracked,
     sprintHealth,
     bottlenecks,
     todayLogworkProgress: todayLogworkProgress ?? {
@@ -535,7 +584,7 @@ export async function getLeaderBoard(
       available: false,
     },
   })
-  const needsLeaderActionCount = countNeedsLeaderAction(triageQueue, tasks)
+  const needsLeaderActionCount = countNeedsLeaderAction(triageQueue, allTracked)
 
   if (triageQueue.length > 0) {
     try {
@@ -555,10 +604,12 @@ export async function getLeaderBoard(
     bottlenecks,
     rhythmHighlights,
     needsLeaderActionCount,
+    outsideSprintCount,
     activeFilter: 'all',
     members,
     triageQueue,
     tasks,
+    handedOffToQaIssues,
     cache: {
       cached: false,
       fetchedAt: new Date(nowMs).toISOString(),
@@ -704,6 +755,60 @@ export async function getLeaderLogworkCompliance(
   }
 
   return response
+}
+
+export async function getLeaderStandupDigest(
+  options?: {
+    projectKey?: string
+    date?: string
+    mode?: LeaderStandupDigestMode
+    refresh?: boolean
+  },
+  io: LeaderStandupDigestIo = {},
+): Promise<LeaderStandupDigestResponse> {
+  const nowMs = (io.now ?? Date.now)()
+  const targetDate = options?.date?.trim() || dateInTimezoneOffset(nowMs, DEFAULT_LOCAL_OFFSET_MINUTES) || '1970-01-01'
+  if (!isIsoDate(targetDate)) {
+    throw new ApiError(400, 'Tham số date phải có định dạng YYYY-MM-DD')
+  }
+  const mode: LeaderStandupDigestMode = options?.mode === 'eod' ? 'eod' : 'standup'
+
+  const calendar = await (
+    io.getWorkCalendar ??
+    (async () => {
+      try {
+        const cfg = await readDailyConfig()
+        return { workDays: cfg.workDays, skipDates: cfg.skipDates }
+      } catch {
+        return { workDays: [1, 2, 3, 4, 5], skipDates: [] }
+      }
+    })
+  )()
+  const previousWorkDate = getPreviousWorkDay(targetDate, calendar.workDays, calendar.skipDates)
+
+  const board = await (io.getBoard ?? ((opts) => getLeaderBoard(opts, io)))({
+    projectKey: options?.projectKey,
+    refresh: options?.refresh,
+  })
+
+  const compliance = await (
+    io.getCompliance ?? ((opts) => getLeaderLogworkCompliance(opts, io))
+  )({
+    projectKey: board.projectKey,
+    from: previousWorkDate,
+    to: targetDate,
+    refresh: options?.refresh,
+  })
+
+  return buildLeaderStandupDigest({
+    board,
+    compliance,
+    date: targetDate,
+    mode,
+    workDays: calendar.workDays,
+    skipDates: calendar.skipDates,
+    nowMs,
+  })
 }
 
 export type DispatchTriageInput = {
