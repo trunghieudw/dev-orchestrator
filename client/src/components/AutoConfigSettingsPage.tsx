@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Calendar, Clock, GitBranch, ListChecks, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react'
 import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
-import type { DailyConfig } from '../types'
+import type { DailyConfig, LeaderCapabilities } from '../types'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
+import { LeaderSettingsSection } from './LeaderSettingsSection'
 
 type Props = {
   reloadKey: number
   onOpenEditor: () => void
   onSaved: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
+  onLeaderCapabilitiesChanged?: (capabilities: LeaderCapabilities) => void
 }
 
 type SettingRowItem = {
@@ -24,7 +26,7 @@ type SettingRowItem = {
 
 const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 
-type SettingsTab = 'logwork' | 'sync'
+type SettingsTab = 'logwork' | 'sync' | 'leader'
 
 const SETTINGS_TAB_KEY = 'orchestrator-settings-tab'
 
@@ -39,12 +41,19 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: s
     label: 'Đồng bộ & Thông báo',
     subtitle: 'Theo dõi thay đổi trên Jira, chu kỳ đồng bộ và thông báo Windows.',
   },
+  {
+    id: 'leader',
+    label: 'Leader Mode',
+    subtitle: 'Quản lý Team Hub, dò quyền Jira PAT, thành viên team, BA nguồn và ngưỡng cảnh báo.',
+  },
 ]
 
 // Nhớ tab cuối theo từng người xem; storage có thể bị chặn nên luôn try/catch.
 function readStoredTab(): SettingsTab {
   try {
-    return localStorage.getItem(SETTINGS_TAB_KEY) === 'sync' ? 'sync' : 'logwork'
+    const raw = localStorage.getItem(SETTINGS_TAB_KEY)
+    if (raw === 'sync' || raw === 'leader') return raw
+    return 'logwork'
   } catch {
     return 'logwork'
   }
@@ -88,7 +97,13 @@ function SettingRowList({ rows }: { rows: SettingRowItem[] }) {
   )
 }
 
-export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNotify }: Props) {
+export function AutoConfigSettingsPage({
+  reloadKey,
+  onOpenEditor,
+  onSaved,
+  onNotify,
+  onLeaderCapabilitiesChanged,
+}: Props) {
   const [config, setConfig] = useState<DailyConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -385,6 +400,14 @@ export function AutoConfigSettingsPage({ reloadKey, onOpenEditor, onSaved, onNot
         {/* Mục đồng bộ Jira tự tải dữ liệu riêng, luôn dùng được kể cả khi cấu hình Daily lỗi. */}
         <div id="settings-panel-sync" hidden={tab !== 'sync'}>
           <JiraSyncSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
+        </div>
+        {/* Mục Leader Mode dò quyền Jira DC và lưu thành viên cục bộ tại ~/.dev-orchestrator. */}
+        <div id="settings-panel-leader" hidden={tab !== 'leader'}>
+          <LeaderSettingsSection
+            reloadKey={reloadKey}
+            onNotify={onNotify}
+            onCapabilitiesChanged={onLeaderCapabilitiesChanged}
+          />
         </div>
       </div>
     </div>

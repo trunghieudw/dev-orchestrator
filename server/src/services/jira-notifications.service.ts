@@ -8,9 +8,11 @@ import { JIRA_SYNC_EVENT_TYPES, type JiraSyncEventType } from './jira-sync-confi
 
 export const JIRA_NOTIFICATIONS_FILE = 'jira-notifications.json'
 export const MAX_STORED_NOTIFICATIONS = 100
+export const MAX_SEEN_DEDUPE_KEYS = 500
 
 const notificationItemSchema = z.object({
-  id: z.string().min(1).max(80),
+  id: z.string().min(1).max(160),
+  dedupeKey: z.string().min(1).max(180).optional(),
   type: z.enum(JIRA_SYNC_EVENT_TYPES),
   issueKey: z.string().min(1).max(64),
   issueSummary: z.string().max(300),
@@ -25,6 +27,7 @@ const notificationItemSchema = z.object({
 const notificationsStoreSchema = z.object({
   schemaVersion: z.number().int().positive().optional().default(CURRENT_SCHEMA_VERSION),
   items: z.array(notificationItemSchema).default([]),
+  seenDedupeKeys: z.array(z.string().min(1).max(180)).default([]),
 })
 
 export type JiraNotificationItem = z.infer<typeof notificationItemSchema>
@@ -39,6 +42,7 @@ export type JiraNotificationInput = {
   issueKey: string
   issueSummary: string
   message: string
+  dedupeKey?: string
   fromStatus?: string
   toStatus?: string
   commentCount?: number
@@ -60,7 +64,7 @@ function toResponse(items: JiraNotificationItem[]): JiraNotificationsListRespons
 }
 
 function emptyStore(): NotificationsStore {
-  return { schemaVersion: CURRENT_SCHEMA_VERSION, items: [] }
+  return { schemaVersion: CURRENT_SCHEMA_VERSION, items: [], seenDedupeKeys: [] }
 }
 
 function clip(value: string, max: number): string {
@@ -83,14 +87,19 @@ async function readStoreInternal(): Promise<NotificationsStore> {
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     items: parsed.data.items.slice(0, MAX_STORED_NOTIFICATIONS),
+    seenDedupeKeys: parsed.data.seenDedupeKeys.slice(-MAX_SEEN_DEDUPE_KEYS),
   }
 }
 
-async function writeStoreInternal(items: JiraNotificationItem[]): Promise<JiraNotificationItem[]> {
+async function writeStoreInternal(
+  items: JiraNotificationItem[],
+  seenDedupeKeys: string[] = [],
+): Promise<JiraNotificationItem[]> {
   const trimmed = items.slice(0, MAX_STORED_NOTIFICATIONS)
   const payload: NotificationsStore = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     items: trimmed,
+    seenDedupeKeys: seenDedupeKeys.slice(-MAX_SEEN_DEDUPE_KEYS),
   }
   await writeJsonAtomic(storePath(), payload)
   return trimmed
@@ -105,6 +114,7 @@ export async function listJiraNotifications(): Promise<JiraNotificationsListResp
 /**
  * Ghi các sự kiện thay đổi từ Jira vào hộp thư Chuông trong app.
  * Luôn lưu khi `event.notify === true` — hoàn toàn độc lập với công tắc Thông báo Windows hay Im lặng (DND).
+ * Hỗ trợ `dedupeKey` (vd. `leader:triage:<issueKey>:<created>`) để chống tạo thông báo trùng lặp.
  */
 export async function appendJiraNotifications(
   events: JiraNotificationInput[],
@@ -116,9 +126,23 @@ export async function appendJiraNotifications(
 
   return withFileLock('jira-notifications', async () => {
     const store = await readStoreInternal()
-    const created: JiraNotificationItem[] = eligible.map((event) => {
+    const seen = new Set<string>(store.seenDedupeKeys)
+    for (const existing of store.items) {
+      if (existing.dedupeKey) seen.add(existing.dedupeKey)
+    }
+
+    const created: JiraNotificationItem[] = []
+    const nextSeen = [...store.seenDedupeKeys]
+    for (const event of eligible) {
+      const dedupeKey = event.dedupeKey ? clip(event.dedupeKey, 180) : undefined
+      if (dedupeKey && seen.has(dedupeKey)) continue
+      if (dedupeKey) {
+        seen.add(dedupeKey)
+        nextSeen.push(dedupeKey)
+      }
       const item: JiraNotificationItem = {
         id: crypto.randomUUID(),
+        ...(dedupeKey ? { dedupeKey } : {}),
         type: event.type,
         issueKey: clip(event.issueKey.toUpperCase(), 64),
         issueSummary: clip(event.issueSummary, 300),
@@ -131,10 +155,12 @@ export async function appendJiraNotifications(
       if (typeof event.commentCount === 'number' && Number.isInteger(event.commentCount) && event.commentCount >= 0) {
         item.commentCount = event.commentCount
       }
-      return item
-    })
+      created.push(item)
+    }
+
+    if (created.length === 0) return []
     // Sự kiện mới nằm trên cùng; giữ đúng thứ tự phát hiện trong cùng chu kỳ.
-    await writeStoreInternal([...created, ...store.items])
+    await writeStoreInternal([...created, ...store.items], nextSeen)
     return created
   })
 }
@@ -152,7 +178,7 @@ export async function markJiraNotificationRead(id: string): Promise<JiraNotifica
       }
       return item
     })
-    if (changed) await writeStoreInternal(next)
+    if (changed) await writeStoreInternal(next, store.seenDedupeKeys)
     return toResponse(next)
   })
 }
@@ -163,14 +189,30 @@ export async function markAllJiraNotificationsRead(): Promise<JiraNotificationsL
     const hasUnread = store.items.some((item) => !item.read)
     if (!hasUnread) return toResponse(store.items)
     const next = store.items.map((item) => (item.read ? item : { ...item, read: true }))
-    await writeStoreInternal(next)
+    await writeStoreInternal(next, store.seenDedupeKeys)
     return toResponse(next)
   })
 }
 
 export async function clearJiraNotifications(): Promise<JiraNotificationsListResponse> {
   return withFileLock('jira-notifications', async () => {
-    await writeStoreInternal([])
+    const store = await readStoreInternal()
+    await writeStoreInternal([], store.seenDedupeKeys)
     return toResponse([])
+  })
+}
+
+/** Xóa các thông báo `leader:triage:<issueKey>:*` khỏi danh sách chờ khi task đã được điều phối. */
+export async function dismissTriageNotificationsForIssue(issueKey: string): Promise<JiraNotificationsListResponse> {
+  const cleanKey = issueKey.trim().toUpperCase()
+  if (!cleanKey) return listJiraNotifications()
+  const prefix = `leader:triage:${cleanKey}:`
+  return withFileLock('jira-notifications', async () => {
+    const store = await readStoreInternal()
+    const next = store.items.filter((item) => !(item.dedupeKey && item.dedupeKey.startsWith(prefix)))
+    if (next.length !== store.items.length) {
+      await writeStoreInternal(next, store.seenDedupeKeys)
+    }
+    return toResponse(next)
   })
 }

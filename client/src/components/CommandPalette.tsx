@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, NotebookPen, Search, Settings } from 'lucide-react'
+import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, NotebookPen, Search, Settings, Users } from 'lucide-react'
 import { listNotes } from '../api/client'
 import type { AppView } from './Sidebar'
 import type { DevNote, TaskSummary } from '../types'
@@ -7,6 +7,7 @@ import type { DevNote, TaskSummary } from '../types'
 type Props = {
   open: boolean
   issues: TaskSummary[]
+  leaderEnabled?: boolean
   onClose: () => void
   onNavigate: (view: AppView) => void
   onOpenTask: (key: string) => void
@@ -29,12 +30,13 @@ const PAGES: Array<{ id: AppView; label: string; icon: typeof House }> = [
   { id: 'daily-report', label: 'Daily Report', icon: ClipboardList },
   { id: 'daily', label: 'Daily Logwork (9h)', icon: Clock },
   { id: 'report', label: 'Kiểm tra & Sprint', icon: ChartNoAxesColumn },
+  { id: 'leader', label: 'Team Hub (Leader Board)', icon: Users },
   { id: 'settings', label: 'Cấu hình Auto 9h', icon: Settings },
 ]
 
 const KEY_RE = /^[A-Za-z][A-Za-z0-9]+-\d+$/
 
-export function CommandPalette({ open, issues, onClose, onNavigate, onOpenTask, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
+export function CommandPalette({ open, issues, leaderEnabled = false, onClose, onNavigate, onOpenTask, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
   const [query, setQuery] = useState('')
   const [notes, setNotes] = useState<DevNote[]>([])
   const [activeIndex, setActiveIndex] = useState(0)
@@ -73,6 +75,7 @@ export function CommandPalette({ open, issues, onClose, onNavigate, onOpenTask, 
       })
     }
     for (const page of PAGES) {
+      if (page.id === 'leader' && !leaderEnabled) continue
       if (!needle || page.label.toLowerCase().includes(needle)) {
         list.push({
           id: `page-${page.id}`,

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "jiraBaseUrl": "https://jira.example.com",
   "confluenceBaseUrl": "https://confluence.example.com",
   "aiTasksRoot": "C:/Workspace/.ai/tasks",
@@ -25,5 +25,19 @@
         "[FS]"
       ]
     }
-  ]
+  ],
+  "leaderMode": {
+    "mode": "auto",
+    "projectKey": "",
+    "members": [],
+    "baUsers": [],
+    "triageJqlOverride": "",
+    "thresholds": {
+      "staleInProgressDays": 3,
+      "staleReviewDays": 2,
+      "overloadTaskCount": 4,
+      "overloadRemainingHours": 24,
+      "dailyLogworkTargetHours": 9
+    }
+  }
 }

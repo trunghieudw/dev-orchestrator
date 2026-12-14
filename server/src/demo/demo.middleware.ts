@@ -551,6 +551,82 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
 
+    if (method === 'GET' && p === '/leader/config') {
+      res.json({ config: fx.leader.config, resolvedProjectKey: fx.leader.config.projectKey })
+      return
+    }
+    if (method === 'PUT' && p === '/leader/config') {
+      const patch = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {}
+      const nextConfig = { ...fx.leader.config, ...patch }
+      const rawMode: string = typeof nextConfig.mode === 'string' ? nextConfig.mode : fx.leader.config.mode
+      const nextMode = rawMode === 'off' ? 'off' : rawMode === 'on' ? 'on' : 'auto'
+      res.json({
+        config: nextConfig,
+        capabilities: {
+          ...fx.leader.capabilities,
+          mode: nextMode,
+          effectiveEnabled: nextMode === 'off' ? false : true,
+        },
+      })
+      return
+    }
+    if (method === 'GET' && p === '/leader/capabilities') {
+      res.json(fx.leader.capabilities)
+      return
+    }
+    if (method === 'GET' && p === '/leader/board') {
+      res.json(fx.leader.board)
+      return
+    }
+    if (method === 'GET' && p === '/leader/priorities') {
+      res.json({ priorities: fx.leader.priorities })
+      return
+    }
+    if (method === 'GET' && p === '/leader/users/search') {
+      const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().toLowerCase()
+      const users = q
+        ? fx.leader.directoryUsers.filter((u) => `${u.username} ${u.displayName} ${u.emailAddress || ''}`.toLowerCase().includes(q))
+        : fx.leader.directoryUsers
+      res.json({ users })
+      return
+    }
+    const leaderTransitionsMatch = p.match(/^\/leader\/tasks\/([^/]+)\/transitions$/)
+    if (method === 'GET' && leaderTransitionsMatch) {
+      res.json({ transitions: fx.leader.transitions })
+      return
+    }
+    const leaderDispatchMatch = p.match(/^\/leader\/triage\/([^/]+)\/dispatch$/)
+    if (method === 'POST' && leaderDispatchMatch) {
+      const key = (safeDecode(leaderDispatchMatch[1]!) ?? '').toUpperCase()
+      const body = (req.body ?? {}) as { assigneeUsername?: string }
+      res.json({
+        ok: true,
+        partial: false,
+        issueKey: key,
+        steps: {
+          assign: { ok: true, detail: body.assigneeUsername || 'minh.nguyen' },
+        },
+        warnings: [],
+      })
+      return
+    }
+    const leaderQuickMatch = p.match(/^\/leader\/tasks\/([^/]+)\/quick-action$/)
+    if (method === 'POST' && leaderQuickMatch) {
+      const key = (safeDecode(leaderQuickMatch[1]!) ?? '').toUpperCase()
+      const body = (req.body ?? {}) as { action?: string; assigneeUsername?: string }
+      res.json({
+        ok: true,
+        partial: false,
+        issueKey: key,
+        steps:
+          body.action === 'transition'
+            ? { transition: { ok: true } }
+            : { assign: { ok: true, detail: body.assigneeUsername || 'minh.nguyen' } },
+        warnings: [],
+      })
+      return
+    }
+
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
       res.status(403).json({
         error: 'Chế độ Demo chỉ đọc — không thực hiện ghi dữ liệu thật.',

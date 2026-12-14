@@ -26,6 +26,14 @@ import type {
   JiraSyncTriggerResult,
   KeyValueEntry,
   JwtMeta,
+  LeaderActionResult,
+  LeaderBoardResponse,
+  LeaderCapabilities,
+  LeaderDispatchBody,
+  LeaderJiraUser,
+  LeaderModeConfig,
+  LeaderPriorityOption,
+  LeaderQuickActionBody,
   LogWorkBody,
   LogWorkResult,
   MorningReportResponse,
@@ -649,6 +657,75 @@ export function markAllJiraNotificationsRead(): Promise<JiraNotificationsListRes
 
 export function clearJiraNotifications(): Promise<JiraNotificationsListResponse> {
   return request('/api/sync/jira/notifications', { method: 'DELETE' })
+}
+
+export function getLeaderConfig(): Promise<{ config: LeaderModeConfig; resolvedProjectKey: string }> {
+  return request('/api/leader/config')
+}
+
+export function updateLeaderConfig(
+  patch: Partial<LeaderModeConfig>,
+): Promise<{ config: LeaderModeConfig; capabilities: LeaderCapabilities }> {
+  return request('/api/leader/config', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  })
+}
+
+export function getLeaderCapabilities(params?: {
+  projectKey?: string
+  refresh?: boolean
+}): Promise<LeaderCapabilities> {
+  const qs = new URLSearchParams()
+  if (params?.projectKey) qs.set('projectKey', params.projectKey)
+  if (params?.refresh) qs.set('refresh', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request(`/api/leader/capabilities${suffix}`)
+}
+
+export function getLeaderBoard(params?: {
+  projectKey?: string
+  refresh?: boolean
+}): Promise<LeaderBoardResponse> {
+  const qs = new URLSearchParams()
+  if (params?.projectKey) qs.set('projectKey', params.projectKey)
+  if (params?.refresh) qs.set('refresh', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request(`/api/leader/board${suffix}`)
+}
+
+export function searchLeaderUsers(q: string, projectKey?: string): Promise<{ users: LeaderJiraUser[] }> {
+  const qs = new URLSearchParams({ q })
+  if (projectKey) qs.set('projectKey', projectKey)
+  return request(`/api/leader/users/search?${qs.toString()}`)
+}
+
+export function getLeaderPriorities(): Promise<{ priorities: LeaderPriorityOption[] }> {
+  return request('/api/leader/priorities')
+}
+
+export function getLeaderTaskTransitions(issueKey: string): Promise<{ transitions: import('../types').JiraTransition[] }> {
+  return request(`/api/leader/tasks/${encodeURIComponent(issueKey)}/transitions`)
+}
+
+export function dispatchLeaderTriageTask(
+  issueKey: string,
+  body: LeaderDispatchBody,
+): Promise<LeaderActionResult> {
+  return request(`/api/leader/triage/${encodeURIComponent(issueKey)}/dispatch`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function executeLeaderQuickAction(
+  issueKey: string,
+  body: LeaderQuickActionBody,
+): Promise<LeaderActionResult> {
+  return request(`/api/leader/tasks/${encodeURIComponent(issueKey)}/quick-action`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 export function errorText(error: unknown): string {

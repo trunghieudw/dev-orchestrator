@@ -4,12 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import {
-  CURRENT_SCHEMA_VERSION,
+  WORKSPACE_SCHEMA_VERSION,
   ensureUserHomeInitialized,
   loadConfig,
   resolveAppHomeDir,
   workspaceSchema,
 } from './config.js'
+import { SchemaVersionTooNewError } from './utils/storage-guard.js'
 
 describe('workspace repo baseBranch', () => {
   const base = {
@@ -59,19 +60,55 @@ describe('config user-home relocation & schemaVersion', () => {
     assert.equal(resolveAppHomeDir(), path.join(os.homedir(), '.dev-orchestrator'))
   })
 
-  it('bootstraps fresh user home with schemaVersion=1 and clean defaults without requiring repo workspace.config.json', async () => {
+  it('bootstraps fresh user home with schemaVersion=2 and leaderMode defaults without requiring repo workspace.config.json', async () => {
     const fakeProject = path.join(tmpRoot, 'repo')
     const fakeHome = path.join(tmpRoot, 'home')
     await fs.mkdir(fakeProject, { recursive: true })
 
     const cfg = loadConfig({ rootDir: fakeProject, homeDir: fakeHome, overrideEnv: true, migrateLegacy: false })
-    assert.equal(cfg.schemaVersion, CURRENT_SCHEMA_VERSION)
+    assert.equal(cfg.schemaVersion, WORKSPACE_SCHEMA_VERSION)
     assert.equal(cfg.homeDir, path.resolve(fakeHome))
     assert.equal(cfg.dataDir, path.join(path.resolve(fakeHome), 'data'))
     assert.equal(cfg.jiraBaseUrl, 'https://jira.example.com')
+    assert.equal(cfg.leaderMode.mode, 'auto')
+    assert.equal(cfg.leaderMode.thresholds.overloadTaskCount, 4)
 
     const persisted = JSON.parse(await fs.readFile(path.join(fakeHome, 'workspace.config.json'), 'utf8'))
-    assert.equal(persisted.schemaVersion, 1)
+    assert.equal(persisted.schemaVersion, WORKSPACE_SCHEMA_VERSION)
+  })
+
+  it('auto-migrates v1 workspace.config.json safely to v2 with default leaderMode and blocks schema > supported', async () => {
+    const fakeHome = path.join(tmpRoot, 'v1-home')
+    await fs.mkdir(fakeHome, { recursive: true })
+    await fs.writeFile(
+      path.join(fakeHome, 'workspace.config.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        jiraBaseUrl: 'https://jira.custom.test/',
+        confluenceBaseUrl: 'https://conf.custom.test/',
+        aiTasksRoot: '/tmp/tasks',
+        defaultBaseBranch: 'origin/staging',
+        repos: [{ id: 'be', name: 'api-be', path: '/tmp/be', matchKeywords: ['[BE]'] }],
+      }),
+      'utf8',
+    )
+
+    const migrated = loadConfig({ homeDir: fakeHome, overrideEnv: true, migrateLegacy: false })
+    assert.equal(migrated.schemaVersion, WORKSPACE_SCHEMA_VERSION)
+    assert.equal(migrated.jiraBaseUrl, 'https://jira.custom.test')
+    assert.equal(migrated.leaderMode.mode, 'auto')
+    assert.equal(migrated.leaderMode.thresholds.dailyLogworkTargetHours, 9)
+
+    const persisted = JSON.parse(await fs.readFile(path.join(fakeHome, 'workspace.config.json'), 'utf8'))
+    assert.equal(persisted.schemaVersion, WORKSPACE_SCHEMA_VERSION)
+    assert.equal(persisted.leaderMode.mode, 'auto')
+
+    await fs.writeFile(
+      path.join(fakeHome, 'workspace.config.json'),
+      JSON.stringify({ schemaVersion: 99, jiraBaseUrl: 'https://jira.custom.test', confluenceBaseUrl: 'https://conf.custom.test', aiTasksRoot: '/tmp', defaultBaseBranch: 'origin/staging', repos: [{ id: 'be', name: 'api-be', path: '/tmp/be', matchKeywords: ['[BE]'] }] }),
+      'utf8',
+    )
+    assert.throws(() => loadConfig({ homeDir: fakeHome, overrideEnv: true, migrateLegacy: false }), SchemaVersionTooNewError)
   })
 
   it('migrates legacy repo files into empty homeDir without overwriting existing home files', async () => {

@@ -1,0 +1,429 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import { defaultLeaderModeConfig, reloadConfig, resetConfigCacheForTests, type LeaderModeConfig } from '../config'
+import {
+  buildBaTriageJql,
+  buildMemberCapacities,
+  buildSprintHealth,
+  buildTeamWorkloadJql,
+  buildTriageNotificationEvents,
+  buildTriageQueue,
+  classifyLeaderStatus,
+  computeCapacityLoad,
+  mapRawLeaderIssue,
+  type RawLeaderIssue,
+} from '../utils/leader-board'
+import {
+  appendJiraNotifications,
+  dismissTriageNotificationsForIssue,
+  listJiraNotifications,
+} from './jira-notifications.service'
+import { getLeaderBoard } from './leader-board.service'
+
+function rawIssue(
+  key: string,
+  overrides: {
+    summary?: string
+    statusName?: string
+    statusCategory?: string
+    issueType?: string
+    priority?: string
+    assignee?: string | null
+    assigneeDisplayName?: string | null
+    reporter?: string | null
+    reporterDisplayName?: string | null
+    dueDate?: string | null
+    originalSec?: number
+    remainingSec?: number
+    spentSec?: number
+    created?: string
+    updated?: string
+    sprintRaw?: string
+  } = {},
+): RawLeaderIssue {
+  return {
+    key,
+    fields: {
+      summary: overrides.summary ?? `Task ${key}`,
+      status: {
+        name: overrides.statusName ?? 'In Progress',
+        statusCategory: { key: overrides.statusCategory ?? 'indeterminate' },
+      },
+      issuetype: { name: overrides.issueType ?? 'Task' },
+      priority: overrides.priority ? { name: overrides.priority } : null,
+      assignee:
+        overrides.assignee === null
+          ? null
+          : { name: overrides.assignee ?? 'minh.dev', displayName: overrides.assigneeDisplayName ?? 'Minh Dev' },
+      reporter:
+        overrides.reporter === null
+          ? null
+          : { name: overrides.reporter ?? 'vy.ba', displayName: overrides.reporterDisplayName ?? 'Vy BA' },
+      duedate: overrides.dueDate ?? null,
+      timeoriginalestimate: overrides.originalSec ?? 8 * 3600,
+      timeestimate: overrides.remainingSec ?? 4 * 3600,
+      timespent: overrides.spentSec ?? 4 * 3600,
+      created: overrides.created ?? '2026-12-08T08:00:00.000+0700',
+      updated: overrides.updated ?? '2026-12-13T08:00:00.000+0700',
+      ...(overrides.sprintRaw ? { customfield_10101: [overrides.sprintRaw] } : {}),
+    },
+  }
+}
+
+describe('leader-board helpers & anti-N+1 service', { concurrency: false }, () => {
+  let tmpHome = ''
+  const prevHome = process.env.DEV_ORCHESTRATOR_HOME
+
+  beforeEach(async () => {
+    tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'dev-orch-leader-board-'))
+    process.env.DEV_ORCHESTRATOR_HOME = tmpHome
+    resetConfigCacheForTests()
+    reloadConfig({ homeDir: tmpHome, migrateLegacy: false })
+  })
+
+  afterEach(async () => {
+    if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+    else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+    resetConfigCacheForTests()
+    await fs.rm(tmpHome, { recursive: true, force: true })
+  })
+
+  it('builds JQL 1 with deduplicated member usernames and safe empty-member fallback', () => {
+    const jql1 = buildTeamWorkloadJql('erp', ['alex.dev', 'minh.dev', 'ALEX.DEV'])
+    assert.ok(jql1.startsWith('project = "ERP"'))
+    assert.ok(jql1.includes('sprint in openSprints()'))
+    assert.ok(jql1.includes('assignee in ("alex.dev", "minh.dev")'))
+
+    const emptyMembersJql1 = buildTeamWorkloadJql('ERP', [])
+    assert.equal(emptyMembersJql1.includes('assignee in ()'), false)
+    assert.ok(emptyMembersJql1.includes('sprint in openSprints()'))
+  })
+
+  it('builds JQL 2 for BA triage queue, supports override, and returns null if baUsers empty', () => {
+    const jql2 = buildBaTriageJql('ERP', ['vy.ba', 'tuan.ba'])
+    assert.ok(jql2)
+    assert.ok(jql2.includes('reporter in ("vy.ba", "tuan.ba")'))
+    assert.ok(jql2.includes('(assignee is EMPTY OR assignee = currentUser())'))
+
+    assert.equal(buildBaTriageJql('ERP', []), null)
+    assert.equal(buildBaTriageJql('ERP', [], 'project = ERP AND labels = triage'), 'project = ERP AND labels = triage')
+  })
+
+  it('classifies Jira DC statuses into To Do / In Progress / Chờ kiểm / Done', () => {
+    assert.equal(classifyLeaderStatus('To Do', 'new'), 'todo')
+    assert.equal(classifyLeaderStatus('In Progress', 'indeterminate'), 'in_progress')
+    assert.equal(classifyLeaderStatus('Re-open', 'indeterminate'), 'in_progress')
+    assert.equal(classifyLeaderStatus('Chờ kiểm', 'indeterminate'), 'waiting_qa')
+    assert.equal(classifyLeaderStatus('Đang kiểm thử', 'indeterminate'), 'waiting_qa')
+    assert.equal(classifyLeaderStatus('Ready for QA', 'indeterminate'), 'waiting_qa')
+    assert.equal(classifyLeaderStatus('Done', 'done'), 'done')
+    assert.equal(classifyLeaderStatus('Hoàn thành', 'indeterminate'), 'done')
+  })
+
+  it('flags stale in-progress, overdue, and scope-creep tasks against thresholds and sprint start', () => {
+    const cfg = defaultLeaderModeConfig()
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+    const sprintStartMs = Date.parse('2026-12-07T08:00:00.000+0700')
+    const sprintStr = 'com.atlassian.greenhopper.service.sprint.Sprint@1[id=10,state=ACTIVE,name=Sprint 10,startDate=2026-12-07T08:00:00.000+07:00,endDate=2026-12-18T18:00:00.000+07:00]'
+
+    const staleInProg = mapRawLeaderIssue({
+      raw: rawIssue('ERP-1', {
+        statusName: 'In Progress',
+        statusCategory: 'indeterminate',
+        updated: '2026-12-10T09:00:00.000+0700',
+        created: '2026-12-09T09:00:00.000+0700',
+        dueDate: '2026-12-12',
+        sprintRaw: sprintStr,
+      }),
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: 'customfield_10101',
+      activeSprintStartMs: sprintStartMs,
+      thresholds: cfg.thresholds,
+      nowMs,
+      todayIso: '2026-12-14',
+    })!
+
+    assert.equal(staleInProg.isStale, true)
+    assert.equal(staleInProg.staleDays, 4)
+    assert.equal(staleInProg.isOverdue, true)
+    assert.equal(staleInProg.overdueDays, 2)
+    assert.equal(staleInProg.isScopeCreep, true)
+  })
+
+  it('flags stale Chờ kiểm using staleReviewDays and flags missing estimate/dueDate on triage cards', () => {
+    const cfg = defaultLeaderModeConfig()
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+
+    const staleQa = mapRawLeaderIssue({
+      raw: rawIssue('ERP-2', {
+        statusName: 'Chờ kiểm',
+        statusCategory: 'indeterminate',
+        updated: '2026-12-11T09:00:00.000+0700',
+      }),
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: null,
+      activeSprintStartMs: null,
+      thresholds: cfg.thresholds,
+      nowMs,
+      todayIso: '2026-12-14',
+    })!
+    assert.equal(staleQa.isStale, true)
+    assert.match(staleQa.staleReason ?? '', /Chờ kiểm quá 3 ngày/)
+
+    const triageMissing = mapRawLeaderIssue({
+      raw: rawIssue('ERP-3', { originalSec: 0, remainingSec: 0, dueDate: null, assignee: null }),
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: null,
+      activeSprintStartMs: null,
+      thresholds: cfg.thresholds,
+      nowMs,
+      todayIso: '2026-12-14',
+    })!
+    assert.equal(triageMissing.missingEstimate, true)
+    assert.equal(triageMissing.missingDueDate, true)
+  })
+
+  it('evaluates Capacity Radar load levels across task count, remaining hours, and overdue count', () => {
+    const cfg = defaultLeaderModeConfig()
+    assert.equal(
+      computeCapacityLoad({ inProgressCount: 1, remainingSeconds: 8 * 3600, overdueCount: 0, staleCount: 0, thresholds: cfg.thresholds }).level,
+      'normal',
+    )
+    assert.equal(
+      computeCapacityLoad({ inProgressCount: 3, remainingSeconds: 10 * 3600, overdueCount: 0, staleCount: 0, thresholds: cfg.thresholds }).level,
+      'warning',
+    )
+    assert.equal(
+      computeCapacityLoad({ inProgressCount: 4, remainingSeconds: 12 * 3600, overdueCount: 0, staleCount: 0, thresholds: cfg.thresholds }).level,
+      'overloaded',
+    )
+    assert.equal(
+      computeCapacityLoad({ inProgressCount: 1, remainingSeconds: 26 * 3600, overdueCount: 0, staleCount: 0, thresholds: cfg.thresholds }).level,
+      'overloaded',
+    )
+    assert.equal(
+      computeCapacityLoad({ inProgressCount: 1, remainingSeconds: 4 * 3600, overdueCount: 2, staleCount: 0, thresholds: cfg.thresholds }).level,
+      'overloaded',
+    )
+  })
+
+  it('groups sprint tasks by configured members and unconfigured assignees without dropping tasks', () => {
+    const cfg = defaultLeaderModeConfig()
+    const nowMs = Date.parse('2026-12-14T10:00:00.000+0700')
+    const mapped = [
+      mapRawLeaderIssue({
+        raw: rawIssue('ERP-10', { assignee: 'minh.dev', remainingSec: 12 * 3600, statusName: 'In Progress' }),
+        jiraBaseUrl: 'https://jira.example.com',
+        sprintFieldId: null,
+        activeSprintStartMs: null,
+        thresholds: cfg.thresholds,
+        nowMs,
+        todayIso: '2026-12-14',
+      })!,
+      mapRawLeaderIssue({
+        raw: rawIssue('ERP-11', { assignee: 'minh.dev', remainingSec: 14 * 3600, statusName: 'In Progress' }),
+        jiraBaseUrl: 'https://jira.example.com',
+        sprintFieldId: null,
+        activeSprintStartMs: null,
+        thresholds: cfg.thresholds,
+        nowMs,
+        todayIso: '2026-12-14',
+      })!,
+      mapRawLeaderIssue({
+        raw: rawIssue('ERP-12', { assignee: 'thao.dev', statusName: 'Done', statusCategory: 'done', remainingSec: 0 }),
+        jiraBaseUrl: 'https://jira.example.com',
+        sprintFieldId: null,
+        activeSprintStartMs: null,
+        thresholds: cfg.thresholds,
+        nowMs,
+        todayIso: '2026-12-14',
+      })!,
+      mapRawLeaderIssue({
+        raw: rawIssue('ERP-13', { assignee: 'guest.dev', assigneeDisplayName: 'Guest Dev', statusName: 'To Do', statusCategory: 'new' }),
+        jiraBaseUrl: 'https://jira.example.com',
+        sprintFieldId: null,
+        activeSprintStartMs: null,
+        thresholds: cfg.thresholds,
+        nowMs,
+        todayIso: '2026-12-14',
+      })!,
+    ]
+
+    const lanes = buildMemberCapacities({
+      configuredMembers: [
+        { username: 'minh.dev', displayName: 'Minh Dev', role: 'BE', dailyTargetHours: 9 },
+        { username: 'thao.dev', displayName: 'Thao Dev', role: 'FE', dailyTargetHours: 9 },
+      ],
+      tasks: mapped,
+      thresholds: cfg.thresholds,
+    })
+
+    assert.equal(lanes.length, 3)
+    assert.equal(lanes[0]!.inProgressCount, 2)
+    assert.equal(lanes[0]!.remainingSeconds, 26 * 3600)
+    assert.equal(lanes[0]!.loadLevel, 'overloaded')
+    assert.equal(lanes[1]!.doneCount, 1)
+    assert.equal(lanes[1]!.loadLevel, 'normal')
+    assert.equal(lanes[2]!.isConfigured, false)
+    assert.equal(lanes[2]!.todoCount, 1)
+
+    const health = buildSprintHealth(null, mapped)
+    assert.deepEqual(health.counts, { done: 1, waitingQa: 0, inProgress: 2, todo: 1 })
+    assert.equal(health.totalRemainingSeconds, 30 * 3600)
+  })
+
+  it('R-03 guard: fetches Leader Board with at most 2 batched JQL queries for 12 members (zero N+1)', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'auto',
+      projectKey: 'ERP',
+      members: Array.from({ length: 12 }, (_, idx) => ({
+        username: `dev${idx + 1}`,
+        displayName: `Developer ${idx + 1}`,
+        role: 'DEV',
+        dailyTargetHours: 9,
+      })),
+      baUsers: [
+        { username: 'vy.ba', displayName: 'Vy BA' },
+        { username: 'tuan.ba', displayName: 'Tuan BA' },
+      ],
+    }
+
+    const searchQueries: string[] = []
+    const board = await getLeaderBoard(
+      { refresh: true },
+      {
+        now: () => Date.parse('2026-12-14T10:00:00.000+0700'),
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({
+          MANAGE_SPRINTS_PERMISSION: { havePermission: true },
+          ASSIGN_ISSUES: { havePermission: true },
+        }),
+        searchIssues: async (jql) => {
+          searchQueries.push(jql)
+          if (jql.includes('reporter in')) {
+            return [rawIssue('ERP-900', { assignee: null, reporter: 'vy.ba', created: '2026-12-14T06:00:00.000+0700', originalSec: 0, remainingSec: 0 })]
+          }
+          return [
+            rawIssue('ERP-101', { assignee: 'dev1', statusName: 'In Progress' }),
+            rawIssue('ERP-102', { assignee: 'dev5', statusName: 'Chờ kiểm' }),
+            rawIssue('ERP-103', { assignee: 'dev12', statusName: 'Done', statusCategory: 'done', remainingSec: 0 }),
+          ]
+        },
+        appendNotifications: async () => [],
+      },
+    )
+
+    assert.equal(searchQueries.length, 2)
+    assert.equal(board.members.length, 12)
+    assert.equal(board.triageQueue.length, 1)
+    assert.equal(board.triageQueue[0]!.dedupeKey, 'leader:triage:ERP-900:2026-12-14T06:00:00.000+0700')
+  })
+
+  it('handles empty members & baUsers without generating invalid in () JQL clauses and returns empty triageQueue', async () => {
+    const cfg: LeaderModeConfig = {
+      ...defaultLeaderModeConfig(),
+      mode: 'auto',
+      projectKey: 'ERP',
+      members: [],
+      baUsers: [],
+      triageJqlOverride: '',
+    }
+
+    assert.equal(buildBaTriageJql('ERP', ['  ', ''], ''), null)
+    const jqlEmpty = buildTeamWorkloadJql('ERP', ['  ', ''])
+    assert.equal(jqlEmpty.includes('assignee in'), false)
+    assert.equal(jqlEmpty.includes('in ()'), false)
+
+    const executedJql: string[] = []
+    const board = await getLeaderBoard(
+      { refresh: true },
+      {
+        now: () => Date.parse('2026-12-14T10:00:00.000+0700'),
+        getLeaderConfig: () => cfg,
+        resolveProjectKey: async () => 'ERP',
+        hasJiraPat: () => true,
+        getJiraBaseUrl: () => 'https://jira.example.com',
+        getSprintFieldId: async () => 'customfield_10101',
+        fetchPermissions: async () => ({
+          MANAGE_SPRINTS_PERMISSION: { havePermission: true },
+          ASSIGN_ISSUES: { havePermission: false },
+        }),
+        searchIssues: async (jql) => {
+          executedJql.push(jql)
+          return [rawIssue('ERP-701', { assignee: 'dev1', statusName: 'In Progress' })]
+        },
+        appendNotifications: async () => [],
+      },
+    )
+
+    assert.equal(executedJql.length, 1)
+    assert.equal(executedJql[0]!.includes('assignee in'), false)
+    assert.equal(executedJql[0]!.includes('reporter in'), false)
+    assert.equal(executedJql[0]!.includes('in ()'), false)
+    assert.deepEqual(board.triageQueue, [])
+    assert.equal(board.capabilities.permissions.assignIssues, false)
+    assert.equal(board.capabilities.actions.canDispatch, false)
+    assert.equal(board.capabilities.actions.canReassign, false)
+    assert.ok(board.warnings.some((w) => w.includes('baUsers')))
+  })
+
+  it('deduplicates triage notifications with leader:triage:<key>:<created> and prevents re-creation after read', async () => {
+    const cfg = defaultLeaderModeConfig()
+    const triageItems = buildTriageQueue({
+      rawIssues: [
+        rawIssue('ERP-500', { assignee: null, reporter: 'vy.ba', created: '2026-12-14T05:00:00.000+0700' }),
+        rawIssue('ERP-501', { assignee: null, reporter: 'tuan.ba', created: '2026-12-14T06:30:00.000+0700' }),
+      ],
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: null,
+      thresholds: cfg.thresholds,
+      baUsers: [{ username: 'vy.ba', displayName: 'Vy Pham' }],
+      nowMs: Date.parse('2026-12-14T08:00:00.000+0700'),
+    })
+    assert.equal(triageItems[0]!.reporterDisplayName, 'Vy Pham')
+    assert.equal(triageItems[0]!.waitingHours, 3)
+
+    const events = buildTriageNotificationEvents(triageItems)
+    const first = await appendJiraNotifications(events, '2026-12-14T08:00:00.000Z')
+    assert.equal(first.length, 2)
+
+    const second = await appendJiraNotifications(events, '2026-12-14T08:01:00.000Z')
+    assert.equal(second.length, 0)
+
+    const afterPoll = await listJiraNotifications()
+    assert.equal(afterPoll.items.length, 2)
+  })
+
+  it('dismisses triage notification when task is dispatched and keeps seenKey against immediate re-notify', async () => {
+    const cfg = defaultLeaderModeConfig()
+    const triageItems = buildTriageQueue({
+      rawIssues: [
+        rawIssue('ERP-600', { assignee: null, reporter: 'vy.ba', created: '2026-12-14T05:00:00.000+0700' }),
+        rawIssue('ERP-601', { assignee: null, reporter: 'tuan.ba', created: '2026-12-14T06:30:00.000+0700' }),
+      ],
+      jiraBaseUrl: 'https://jira.example.com',
+      sprintFieldId: null,
+      thresholds: cfg.thresholds,
+      baUsers: [{ username: 'vy.ba', displayName: 'Vy Pham' }],
+      nowMs: Date.parse('2026-12-14T08:00:00.000+0700'),
+    })
+    const events = buildTriageNotificationEvents(triageItems)
+    await appendJiraNotifications(events, '2026-12-14T08:00:00.000Z')
+
+    const afterDismiss = await dismissTriageNotificationsForIssue('ERP-600')
+    assert.equal(afterDismiss.items.length, 1)
+    assert.equal(afterDismiss.items[0]!.issueKey, 'ERP-601')
+
+    // Even if Jira search index lags for a second, same dedupeKey is NOT re-added.
+    const retryAdd = await appendJiraNotifications(events, '2026-12-14T08:00:05.000Z')
+    assert.equal(retryAdd.length, 0)
+  })
+})

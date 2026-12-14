@@ -7,6 +7,58 @@ import { BASE_REF_ERROR, isValidBaseRef } from './utils/git-ref'
 import { assertSchemaNotNewer } from './utils/storage-guard'
 
 export const CURRENT_SCHEMA_VERSION = 1
+export const WORKSPACE_SCHEMA_VERSION = 2
+
+export const LEADER_MODES = ['auto', 'on', 'off'] as const
+export type LeaderModeSetting = (typeof LEADER_MODES)[number]
+
+const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]{0,39}$/
+
+export const leaderMemberSchema = z.object({
+  username: z.string().trim().min(1, 'Thiếu username thành viên').max(120),
+  displayName: z.string().trim().min(1, 'Thiếu tên hiển thị thành viên').max(160),
+  role: z.string().trim().max(80).optional().default(''),
+  dailyTargetHours: z.number().positive().max(24).optional().default(9),
+})
+
+export const leaderBaUserSchema = z.object({
+  username: z.string().trim().min(1, 'Thiếu username BA').max(120),
+  displayName: z.string().trim().min(1, 'Thiếu tên hiển thị BA').max(160),
+})
+
+export const leaderThresholdsSchema = z.object({
+  staleInProgressDays: z.number().int().min(1).max(60).default(3),
+  staleReviewDays: z.number().int().min(1).max(60).default(2),
+  overloadTaskCount: z.number().int().min(1).max(50).default(4),
+  overloadRemainingHours: z.number().positive().max(200).default(24),
+  dailyLogworkTargetHours: z.number().positive().max(24).default(9),
+})
+
+export const leaderModeConfigSchema = z.object({
+  mode: z.enum(LEADER_MODES).default('auto'),
+  projectKey: z
+    .string()
+    .trim()
+    .max(40)
+    .transform((value) => value.toUpperCase())
+    .refine((value) => value === '' || PROJECT_KEY_RE.test(value), {
+      message: 'Mã project Jira không hợp lệ (ví dụ: ERP)',
+    })
+    .default(''),
+  members: z.array(leaderMemberSchema).max(50).default([]),
+  baUsers: z.array(leaderBaUserSchema).max(30).default([]),
+  triageJqlOverride: z.string().trim().max(1000).default(''),
+  thresholds: leaderThresholdsSchema.default({}),
+})
+
+export type LeaderMemberConfig = z.infer<typeof leaderMemberSchema>
+export type LeaderBaUserConfig = z.infer<typeof leaderBaUserSchema>
+export type LeaderThresholdsConfig = z.infer<typeof leaderThresholdsSchema>
+export type LeaderModeConfig = z.infer<typeof leaderModeConfigSchema>
+
+export function defaultLeaderModeConfig(): LeaderModeConfig {
+  return leaderModeConfigSchema.parse({})
+}
 
 /** Nhánh gốc riêng của repo; chuỗi rỗng được coi như không đặt (dùng `defaultBaseBranch`). */
 export const repoBaseBranchSchema = z
@@ -25,12 +77,13 @@ const repoSchema = z.object({
 })
 
 export const workspaceSchema = z.object({
-  schemaVersion: z.number().int().positive().optional().default(CURRENT_SCHEMA_VERSION),
+  schemaVersion: z.number().int().positive().optional().default(WORKSPACE_SCHEMA_VERSION),
   jiraBaseUrl: z.string().url(),
   confluenceBaseUrl: z.string().url(),
   aiTasksRoot: z.string().min(1),
   defaultBaseBranch: z.string().min(1),
   repos: z.array(repoSchema).min(1),
+  leaderMode: leaderModeConfigSchema.optional().default(defaultLeaderModeConfig),
 })
 
 export type RepoConfig = z.infer<typeof repoSchema>
@@ -102,7 +155,7 @@ function copyDirIfMissing(srcDir: string, dstDir: string): void {
 
 export function defaultWorkspaceConfig(homeDir: string): WorkspaceConfig {
   return {
-    schemaVersion: CURRENT_SCHEMA_VERSION,
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
     jiraBaseUrl: 'https://jira.example.com',
     confluenceBaseUrl: 'https://confluence.example.com',
     aiTasksRoot: path.join(homeDir, 'tasks').replace(/\\/g, '/'),
@@ -121,6 +174,38 @@ export function defaultWorkspaceConfig(homeDir: string): WorkspaceConfig {
         matchKeywords: ['[FE]', '[DEV][FE]', '[FS]'],
       },
     ],
+    leaderMode: defaultLeaderModeConfig(),
+  }
+}
+
+export function migrateWorkspaceConfig(raw: unknown): { config: WorkspaceConfig; migrated: boolean } {
+  assertSchemaNotNewer(raw, 'workspace.config.json')
+  const rawRecord = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const prevVersion = typeof rawRecord.schemaVersion === 'number' ? rawRecord.schemaVersion : 1
+  const hadLeaderMode = rawRecord.leaderMode !== undefined && rawRecord.leaderMode !== null
+  const parsed = workspaceSchema.parse(raw)
+  const migrated = prevVersion < WORKSPACE_SCHEMA_VERSION || !hadLeaderMode
+  return {
+    config: {
+      ...parsed,
+      schemaVersion: WORKSPACE_SCHEMA_VERSION,
+      leaderMode: parsed.leaderMode ?? defaultLeaderModeConfig(),
+    },
+    migrated,
+  }
+}
+
+function writeWorkspaceSyncAtomic(filePath: string, payload: WorkspaceConfig): void {
+  const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`
+  try {
+    fs.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+    fs.renameSync(tempPath, filePath)
+  } catch {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath)
+    } catch {
+      // Ignore cleanup failure
+    }
   }
 }
 
@@ -197,14 +282,17 @@ export function loadConfig(options?: {
   const allowRaw = (process.env.ALLOW_SELF_SIGNED_SSL ?? 'true').trim().toLowerCase()
   const allowSelfSignedSsl = allowRaw === 'true' || allowRaw === '1' || allowRaw === 'yes'
 
-  const raw = fs.readFileSync(path.join(homeDir, 'workspace.config.json'), 'utf8').replace(/^\uFEFF/, '')
+  const workspacePath = path.join(homeDir, 'workspace.config.json')
+  const raw = fs.readFileSync(workspacePath, 'utf8').replace(/^\uFEFF/, '')
   const parsedWorkspace = JSON.parse(raw) as unknown
-  assertSchemaNotNewer(parsedWorkspace, 'workspace.config.json')
-  const workspace = workspaceSchema.parse(parsedWorkspace)
+  const { config: workspace, migrated } = migrateWorkspaceConfig(parsedWorkspace)
+  if (migrated) {
+    writeWorkspaceSyncAtomic(workspacePath, workspace)
+  }
 
   return {
     ...workspace,
-    schemaVersion: workspace.schemaVersion ?? CURRENT_SCHEMA_VERSION,
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
     jiraBaseUrl: stripTrailingSlash(workspace.jiraBaseUrl),
     confluenceBaseUrl: stripTrailingSlash(workspace.confluenceBaseUrl),
     port,
