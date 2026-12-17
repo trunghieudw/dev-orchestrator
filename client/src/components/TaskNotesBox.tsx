@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, GitBranch, ShieldAlert, Trash2 } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronRight, GitBranch, Link2, ShieldAlert, Trash2 } from 'lucide-react'
 import { DevNotesIcon } from './DevNotesIcon'
 import { errorText } from '../api/client'
 import { useNotesContext } from '../contexts/NotesContext'
-import { NOTE_CATEGORY_LABEL } from '../notes'
+import { NOTE_CATEGORY_LABEL, NOTE_SCOPE_LABEL } from '../notes'
 import { noteCategoryMeta } from '../semantic'
 import type { DevNote } from '../types'
+import { findIssueBacklinks } from '../utils/smart-intake'
 import { StatusBadge } from './StatusBadge'
 
 type Props = {
@@ -25,9 +26,11 @@ export function TaskNotesBox({ issueKey, onNotify, onOpenInNotebook }: Props) {
     return activeNotes.filter((item) => item.linkedIssueKey === clean)
   }, [activeNotes, issueKey])
 
+  const backlinks = useMemo(() => findIssueBacklinks(activeNotes, issueKey), [activeNotes, issueKey])
+
   useEffect(() => {
-    setExpanded(notes.some((item) => item.status !== 'done'))
-  }, [issueKey, notes.length])
+    setExpanded(notes.some((item) => item.status !== 'done') || backlinks.length > 0)
+  }, [issueKey, notes.length, backlinks.length])
 
   async function add() {
     const text = draft.trim()
@@ -77,9 +80,14 @@ export function TaskNotesBox({ issueKey, onNotify, onOpenInNotebook }: Props) {
           )}
           <DevNotesIcon size={15} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
           <span className="truncate">Ghi chú cho {issueKey}</span>
-          {notes.length > 0 ? (
+          {notes.length > 0 || backlinks.length > 0 ? (
             <span className="rounded-full bg-[#EAEAEA] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
-              {openCount > 0 ? `${openCount} chưa xong` : `${notes.length} đã xong`}
+              {[
+                notes.length > 0 ? (openCount > 0 ? `${openCount} chưa xong` : `${notes.length} đã xong`) : null,
+                backlinks.length > 0 ? `${backlinks.length} backlink` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
           ) : (
             <span className="text-[11.5px] font-normal text-[#71717a]">Trống</span>
@@ -167,6 +175,32 @@ export function TaskNotesBox({ issueKey, onNotify, onOpenInNotebook }: Props) {
               )
             })}
           </ul>
+          {backlinks.length > 0 ? (
+            <div className="mt-2.5 border-t border-[#E4E4E7] pt-2 dark:border-zinc-800">
+              <p className="flex items-center gap-1.5 text-[11px] font-medium text-[#71717A] dark:text-zinc-400">
+                <Link2 size={12} strokeWidth={1.5} />
+                <span>Được nhắc tới (Backlinks · [[{issueKey.trim().toUpperCase()}]])</span>
+              </p>
+              <ul className="mt-1.5 max-h-24 space-y-1 overflow-y-auto">
+                {backlinks.map((item) => (
+                  <li key={item.id} className="flex items-center gap-2 py-0.5">
+                    <span className="shrink-0 rounded-full bg-[#EAEAEA] px-1.5 py-0.5 text-[10px] font-medium text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
+                      {NOTE_SCOPE_LABEL[item.scope] ?? item.scope}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenInNotebook?.(item.id)}
+                      className="flex min-w-0 flex-1 items-center gap-1 truncate text-left text-[12px] text-[#111111] hover:text-[#1D8BF1] hover:underline dark:text-zinc-200 dark:hover:text-sky-400"
+                      title={`Mở "${item.title}" trong Dev Notes`}
+                    >
+                      <span className="truncate">{item.title}</span>
+                      <ArrowUpRight size={11} strokeWidth={1.5} className="shrink-0 opacity-70" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </section>

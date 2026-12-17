@@ -50,6 +50,7 @@ import { formatHoursMinutes, formatNoteClock, liveNoteSeconds, localDay } from '
 import { dailyBarSegments } from '../semantic'
 import type { ActivityReport, DevNote, HealthRepo, MorningReportResponse, SchedulerStatus, SprintReport, VersionFloorEvaluation, WipSnapshot } from '../types'
 import { ActivityHeatmapCard } from './ActivityHeatmapCard'
+import { ExecutionAssistantWidget } from './ExecutionAssistantWidget'
 import { dailyReportCopiedStorageKey } from './DailyReportPage'
 import { todayIso } from './DailyLogworkPage'
 import { shutdownDoneStorageKey } from './ShutdownCheckModal'
@@ -58,6 +59,7 @@ import { StatusBadge } from './StatusBadge'
 
 type Props = {
   displayName: string | null
+  activeIssueKey?: string | null
   notesTick: number
   reloadKey: number
   reportCopyTick?: number
@@ -78,6 +80,9 @@ type Props = {
   onNavigate: (view: AppView) => void
   onOpenDailyDate: (date: string) => void
   onOpenNotes: () => void
+  onOpenNoteInNotebook?: (noteId: string) => void
+  onOpenTask?: (key: string) => void
+  onInjectToWorklog?: (payload: { issueKey: string; text: string; target: 'worklog' | 'qa' }) => void
   onOpenAutoConfig: () => void
   onOpenRepos: () => void
   onOpenContextSwitch?: (tab: 'save' | 'restore') => void
@@ -94,6 +99,28 @@ type OverviewBanner = {
 }
 
 const CHECKLIST_HIDDEN_KEY = 'overview-checklist-hidden'
+const ASSISTANT_VISIBLE_KEY = 'orchestrator-exec-assistant-visible'
+const ASSISTANT_SLOT_KEY = 'orchestrator-exec-assistant-slot'
+type AssistantSlot = 'top' | 'middle' | 'bottom'
+const ASSISTANT_SLOTS: readonly AssistantSlot[] = ['top', 'middle', 'bottom']
+
+function loadAssistantVisible(): boolean {
+  try {
+    return localStorage.getItem(ASSISTANT_VISIBLE_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+function loadAssistantSlot(): AssistantSlot {
+  try {
+    const raw = localStorage.getItem(ASSISTANT_SLOT_KEY)
+    if (raw === 'top' || raw === 'middle' || raw === 'bottom') return raw
+  } catch {
+    // Ignore storage error
+  }
+  return 'top'
+}
 
 function shortName(name: string | null): string {
   const text = (name ?? '').trim()
@@ -117,6 +144,7 @@ function notePrimaryBadge(note: DevNote, closed: boolean): { tone: 'danger' | 'w
 
 export function OverviewPage({
   displayName,
+  activeIssueKey = null,
   notesTick,
   reloadKey,
   reportCopyTick = 0,
@@ -137,6 +165,9 @@ export function OverviewPage({
   onNavigate,
   onOpenDailyDate,
   onOpenNotes,
+  onOpenNoteInNotebook,
+  onOpenTask,
+  onInjectToWorklog,
   onOpenAutoConfig,
   onOpenRepos,
   onOpenContextSwitch,
@@ -152,6 +183,10 @@ export function OverviewPage({
   const [morningReport, setMorningReport] = useState<MorningReportResponse | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [checklistHidden, setChecklistHidden] = useState(() => sessionStorage.getItem(CHECKLIST_HIDDEN_KEY) === '1')
+  const [assistantVisible, setAssistantVisible] = useState<boolean>(loadAssistantVisible)
+  const [assistantSlot, setAssistantSlot] = useState<AssistantSlot>(loadAssistantSlot)
+  const [assistantDragging, setAssistantDragging] = useState(false)
+  const [dropHoverSlot, setDropHoverSlot] = useState<AssistantSlot | null>(null)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const today = todayIso()
@@ -436,6 +471,102 @@ export function OverviewPage({
     }
   }
 
+  function toggleAssistantVisible(next: boolean) {
+    setAssistantVisible(next)
+    try {
+      localStorage.setItem(ASSISTANT_VISIBLE_KEY, next ? '1' : '0')
+    } catch {
+      // Ignore localStorage quota
+    }
+  }
+
+  function updateAssistantSlot(next: AssistantSlot) {
+    setAssistantSlot(next)
+    setDropHoverSlot(null)
+    try {
+      localStorage.setItem(ASSISTANT_SLOT_KEY, next)
+    } catch {
+      // Ignore localStorage quota
+    }
+  }
+
+  function moveAssistantSlot(direction: 'up' | 'down') {
+    const idx = ASSISTANT_SLOTS.indexOf(assistantSlot)
+    const nextIdx = direction === 'up' ? Math.max(0, idx - 1) : Math.min(ASSISTANT_SLOTS.length - 1, idx + 1)
+    const nextSlot = ASSISTANT_SLOTS[nextIdx]
+    if (nextSlot && nextSlot !== assistantSlot) {
+      updateAssistantSlot(nextSlot)
+    }
+  }
+
+  function renderAssistantDropZone(slot: AssistantSlot) {
+    const isHere = assistantSlot === slot
+    const showDropTarget = assistantDragging && !isHere
+    const slotLabel =
+      slot === 'top' ? 'đầu Dashboard' : slot === 'middle' ? 'giữa Dashboard' : 'trên Biểu đồ hoạt động'
+    if (isHere) {
+      return (
+        <ExecutionAssistantWidget
+          activeIssueKey={activeIssueKey}
+          healthRepos={activeRepos}
+          missingLogworkSeconds={missingSeconds}
+          today={today}
+          hasAlert={(scheduler?.dueNotes?.length ?? 0) > 0}
+          visible={assistantVisible}
+          dragging={assistantDragging}
+          canMoveUp={ASSISTANT_SLOTS.indexOf(assistantSlot) > 0}
+          canMoveDown={ASSISTANT_SLOTS.indexOf(assistantSlot) < ASSISTANT_SLOTS.length - 1}
+          onToggleVisible={toggleAssistantVisible}
+          onDragStart={() => setAssistantDragging(true)}
+          onDragEnd={() => {
+            setAssistantDragging(false)
+            setDropHoverSlot(null)
+          }}
+          onMoveSlot={moveAssistantSlot}
+          onOpenNotes={onOpenNotes}
+          onOpenNoteInNotebook={(noteId) => {
+            if (onOpenNoteInNotebook) onOpenNoteInNotebook(noteId)
+            else onNavigate('notes')
+          }}
+          onOpenTask={(key) => {
+            if (onOpenTask) onOpenTask(key)
+            else onNavigate('workspace')
+          }}
+          onOpenDaily={() => onNavigate('daily')}
+          onInjectToWorklog={(payload) => {
+            if (onInjectToWorklog) onInjectToWorklog(payload)
+            else onNavigate('workspace')
+          }}
+          onNotify={onNotify}
+        />
+      )
+    }
+    if (!showDropTarget) return null
+    return (
+      <div
+        onDragOver={(event) => {
+          event.preventDefault()
+          if (dropHoverSlot !== slot) setDropHoverSlot(slot)
+        }}
+        onDragLeave={() => {
+          if (dropHoverSlot === slot) setDropHoverSlot(null)
+        }}
+        onDrop={(event) => {
+          event.preventDefault()
+          setAssistantDragging(false)
+          updateAssistantSlot(slot)
+        }}
+        className={`rounded-[14px] border border-dashed px-4 py-3 text-center text-[12px] transition-colors ${
+          dropHoverSlot === slot
+            ? 'border-[#1D8BF1] bg-[#EFF6FF] text-[#1D4ED8] dark:bg-sky-950/40 dark:text-sky-300'
+            : 'border-[#D4D4D8] bg-[#FAFAFA] text-[#71717A] dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-zinc-400'
+        }`}
+      >
+        Thả Execution Assistant vào vị trí {slotLabel}
+      </div>
+    )
+  }
+
   const sprintRatio = sprint && sprint.totalTasks > 0 ? Math.min(100, Math.round((sprint.doneTasks / sprint.totalTasks) * 100)) : 0
 
   return (
@@ -639,6 +770,8 @@ export function OverviewPage({
           </div>
         ) : null}
 
+        {renderAssistantDropZone('top')}
+
         <div className="grid gap-4 md:grid-cols-2">
           <section className="rounded-[14px] bg-[#f5f5f5] p-5">
             <h2 className="flex items-center gap-2 text-[14px] font-medium text-[#111]">
@@ -775,6 +908,8 @@ export function OverviewPage({
             </button>
           ))}
         </div>
+
+        {renderAssistantDropZone('middle')}
 
         {checklistHidden ? (
           <section className="flex items-center justify-between gap-3 rounded-[14px] bg-[#f5f5f5] px-4 py-2.5">
@@ -998,6 +1133,8 @@ export function OverviewPage({
             ))}
           </div>
         ) : null}
+
+        {renderAssistantDropZone('bottom')}
 
         <ActivityHeatmapCard report={activity} loading={activityLoading} onOpenDate={onOpenDailyDate} />
       </div>

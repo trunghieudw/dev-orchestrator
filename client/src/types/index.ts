@@ -654,6 +654,23 @@ export type AppendNoteToTaskPackResult = {
   secretsRedacted: boolean
 }
 
+export type NoteAttachmentUploadResult = {
+  ok: true
+  filename: string
+  url: string
+  markdown: string
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+  sizeBytes: number
+}
+
+export type DeferRemindersResult = {
+  ok: true
+  deferredCount: number
+  nextWorkDay: string
+  nextRemindAt: string
+  noteIds: string[]
+}
+
 export type StandupSummary = {
   date: string
   summary: string
@@ -872,6 +889,19 @@ export type ShutdownRunningTimer = {
   label: string
 }
 
+export type ShutdownPendingReminder = {
+  id: string
+  title: string
+  remindAt: string
+  linkedIssueKey: string | null
+}
+
+export type ShutdownStopTimersResult = {
+  ok: true
+  stoppedCount: number
+  stoppedTimers: ShutdownRunningTimer[]
+}
+
 export type ShutdownRepoStatus = HealthRepo & {
   lastConflict?: RepoConflictCheckResult | null
 }
@@ -892,6 +922,7 @@ export type ShutdownStatus = {
     error: string | null
   }
   runningTimers: ShutdownRunningTimer[]
+  pendingReminders?: ShutdownPendingReminder[]
   existingCheckpoint: {
     id: string
     title: string

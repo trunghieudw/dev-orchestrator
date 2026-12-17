@@ -1,9 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, CircleCheck, CircleDashed, Pause, Pin, Play, Plus, ShieldAlert, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
+import { AlertTriangle, Check, CircleCheck, CircleDashed, Code2, Image as ImageIcon, ListChecks, Loader2, Pause, Pin, Play, Plus, ShieldAlert, Sparkles, X } from 'lucide-react'
 import { errorText } from '../api/client'
 import { NotesProvider, useNotesContext } from '../contexts/NotesContext'
 import { useDesktopBridge } from '../hooks/useDesktopBridge'
-import { detectSecrets, formatNoteClock, liveNoteSeconds, parseSmartNoteCapture, showInTodayDrawer } from '../notes'
+import { detectSecrets, formatNoteClock, liveNoteSeconds, parseSmartNoteCapture, redactText, showInTodayDrawer } from '../notes'
+import { findClipboardImageFile, uploadClipboardImage } from '../utils/clipboard-image'
+import {
+  analyzePastedText,
+  extractNoteAttachmentImages,
+  formatChecklistMarkdown,
+  formatStacktraceDebugTemplate,
+  type SmartIntakeAnalysis,
+} from '../utils/smart-intake'
 import { DevNotesIcon } from './DevNotesIcon'
 import { StatusBadge } from './StatusBadge'
 
@@ -20,32 +28,76 @@ function QuickCaptureInner() {
   const [draft, setDraft] = useState('')
   const [maskSecrets, setMaskSecrets] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [pasteIntake, setPasteIntake] = useState<{ analysis: SmartIntakeAnalysis; pastedText: string } | null>(null)
   const [statusMsg, setStatusMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const smartPreview = draft.trim() ? parseSmartNoteCapture(draft) : null
   const secretWarnings = useMemo(() => (draft.trim() ? detectSecrets(draft) : []), [draft])
+  const draftAttachments = useMemo(() => extractNoteAttachmentImages(draft), [draft])
   const todayList = useMemo(() => openNotes.filter((n) => showInTodayDrawer(n, today)).slice(0, 6), [openNotes, today])
   const anyRunning = todayList.some((n) => n.runningSince != null)
 
   useEffect(() => {
     inputRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()
+        if (pasteIntake) {
+          setPasteIntake(null)
+          inputRef.current?.focus()
+          return
+        }
+        if (draft.trimStart().startsWith('/')) {
+          setDraft('')
+          inputRef.current?.focus()
+          return
+        }
         void desktop.hideQuickCapture()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [desktop])
+  }, [desktop, draft, pasteIntake])
 
   useEffect(() => {
     if (!anyRunning) return
     const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
   }, [anyRunning])
+
+  async function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const imageFile = findClipboardImageFile(event.clipboardData)
+    if (imageFile) {
+      event.preventDefault()
+      if (uploadingImage) return
+      setUploadingImage(true)
+      setStatusMsg(null)
+      try {
+        const saved = await uploadClipboardImage(imageFile, { alt: imageFile.name || 'screenshot' })
+        setDraft((prev) => `${prev.trimEnd()}${prev.trim() ? '\n' : ''}${saved.markdown}\n`)
+        await desktop.notifyNotesChanged()
+        setStatusMsg({ text: `Đã dán ảnh (${saved.filename})`, tone: 'ok' })
+      } catch (err) {
+        setStatusMsg({ text: errorText(err), tone: 'err' })
+      } finally {
+        setUploadingImage(false)
+      }
+      return
+    }
+
+    const pastedText = event.clipboardData?.getData('text/plain') ?? ''
+    if (!pastedText.trim()) return
+    const analysis = analyzePastedText(pastedText)
+    if (analysis.hasSecrets || analysis.isStacktrace || analysis.shouldSuggestChecklist) {
+      setPasteIntake({ analysis, pastedText })
+    }
+  }
 
   async function submit() {
     const raw = draft
@@ -55,6 +107,7 @@ function QuickCaptureInner() {
     try {
       await addNote({ rawInput: raw, maskSecrets })
       setDraft('')
+      setPasteIntake(null)
       setMaskSecrets(false)
       await desktop.notifyNotesChanged()
       setStatusMsg({ text: 'Đã lưu vào Dev Notes', tone: 'ok' })
@@ -111,24 +164,102 @@ function QuickCaptureInner() {
             autoFocus
             rows={draft.includes('\n') ? Math.min(4, draft.split('\n').length) : 2}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              if (!e.target.value.trim()) setPasteIntake(null)
+            }}
+            onPaste={(e) => void handlePaste(e)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 void submit()
               }
             }}
-            placeholder="Ghi nhanh (! gấp · #KEY-123 · #tag · @14:30) hoặc dán code nhiều dòng… (Enter lưu, Esc ẩn)"
+            placeholder="Ghi nhanh (! gấp · #KEY-123 · #tag · @14:30) hoặc Ctrl+V dán ảnh / code… (Enter lưu, Esc ẩn)"
             className="field min-h-[48px] flex-1 resize-none border-[#E5DFD3] bg-white py-1.5 text-[12.5px] leading-5 dark:border-zinc-700 dark:bg-zinc-900"
           />
           <button
             type="submit"
-            disabled={!draft.trim() || saving}
+            disabled={!draft.trim() || saving || uploadingImage}
             className="btn btn-primary h-9 shrink-0 rounded-full px-3"
           >
-            <Plus size={14} strokeWidth={1.75} />
+            {uploadingImage ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} strokeWidth={1.75} />}
           </button>
         </form>
+
+        {draftAttachments.length > 0 ? (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {draftAttachments.map((img) => (
+              <div
+                key={img.url}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#E5DFD3] bg-white px-1.5 py-0.5 text-[10.5px] dark:border-zinc-700 dark:bg-zinc-900"
+              >
+                <img src={img.url} alt={img.alt} className="h-5 w-7 rounded object-cover" />
+                <ImageIcon size={10} className="text-[#71717A]" />
+                <span className="max-w-[110px] truncate">{img.alt}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {pasteIntake ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[#E5DFD3] bg-[#FAF6EC] px-2 py-1 text-[10.5px] dark:border-zinc-800 dark:bg-zinc-900">
+            <Sparkles size={11} className="shrink-0 text-[#1D8BF1]" />
+            {pasteIntake.analysis.hasSecrets ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft((prev) => redactText(prev))
+                  setMaskSecrets(true)
+                  setPasteIntake(null)
+                  setStatusMsg({ text: 'Đã che token nhạy cảm', tone: 'ok' })
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 font-semibold text-[#92400E]"
+              >
+                <ShieldAlert size={10} />
+                <span>Che token</span>
+              </button>
+            ) : null}
+            {pasteIntake.analysis.shouldSuggestChecklist ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(formatChecklistMarkdown(pasteIntake.analysis.checklistLines))
+                  setPasteIntake(null)
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[#E5DFD3] bg-white px-2 py-0.5 font-medium text-[#111111] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+              >
+                <ListChecks size={10} />
+                <span>- [ ] ({pasteIntake.analysis.checklistLines.length})</span>
+              </button>
+            ) : null}
+            {pasteIntake.analysis.isStacktrace ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const formatted = formatStacktraceDebugTemplate(
+                    pasteIntake.pastedText,
+                    pasteIntake.analysis.stacktraceKind,
+                  )
+                  setDraft(`Root Cause: ${pasteIntake.pastedText.split(/\r?\n/)[0]?.trim().slice(0, 60) || 'Stacktrace'}\n${formatted}`)
+                  setPasteIntake(null)
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-medium text-[#1D4ED8]"
+              >
+                <Code2 size={10} />
+                <span>Mẫu Debug</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setPasteIntake(null)}
+              aria-label="Đóng Smart Intake"
+              className="ml-auto text-[#71717A] hover:text-[#111111]"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        ) : null}
 
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
           {smartPreview?.category === 'urgent' ? <StatusBadge tone="danger" surface="white">Gấp</StatusBadge> : null}

@@ -9,6 +9,9 @@ import {
   Copy,
   FilePlus2,
   GitBranch,
+  Image as ImageIcon,
+  ListChecks,
+  Loader2,
   Pause,
   Pin,
   Play,
@@ -21,8 +24,9 @@ import {
   Tag,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
 import { appendNoteToTaskPack, errorText, getStandup } from '../api/client'
 import { useNotesContext } from '../contexts/NotesContext'
 import {
@@ -34,8 +38,21 @@ import {
   formatNoteClock,
   liveNoteSeconds,
   normalizeNoteSearchText,
+  redactText,
   type NoteTemplatePreset,
 } from '../notes'
+import { uploadClipboardImage, findClipboardImageFile } from '../utils/clipboard-image'
+import { buildRedactedQaPayload } from '../utils/note-assistant'
+import {
+  SLASH_ACTION_COMMANDS,
+  analyzePastedText,
+  extractNoteAttachmentImages,
+  formatChecklistMarkdown,
+  formatStacktraceDebugTemplate,
+  parseSlashAction,
+  searchPlaybookNotes,
+  type SmartIntakeAnalysis,
+} from '../utils/smart-intake'
 import { noteCategoryMeta } from '../semantic'
 import { parseJiraStarted } from '../../../server/src/utils/jira-time'
 import type { DevNote, NoteCategory, NoteScope } from '../types'
@@ -116,6 +133,11 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
   const [draft, setDraft] = useState('')
   const [maskDraftSecrets, setMaskDraftSecrets] = useState(false)
   const [savingDraft, setSavingDraft] = useState(false)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const [draftIntake, setDraftIntake] = useState<{ analysis: SmartIntakeAnalysis; pastedText: string } | null>(null)
+  const [bodyIntake, setBodyIntake] = useState<{ analysis: SmartIntakeAnalysis; pastedText: string } | null>(null)
+  const [slashLogPending, setSlashLogPending] = useState<{ noteId: string | null; text: string } | null>(null)
+  const [slashLogKeyDraft, setSlashLogKeyDraft] = useState('')
 
   const [titleDraft, setTitleDraft] = useState('')
   const [bodyDraft, setBodyDraft] = useState('')
@@ -130,6 +152,7 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
   const [deleting, setDeleting] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
+  const captureTextareaRef = useRef<HTMLTextAreaElement>(null)
   const bodyTextareaRef = useRef<HTMLTextAreaElement>(null)
 
   const anyRunning = notes.some((note) => note.runningSince != null)
@@ -246,7 +269,13 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
   )
 
   const codeBlocks = useMemo(() => extractFencedBlocks(bodyDraft), [bodyDraft])
+  const bodyAttachments = useMemo(() => extractNoteAttachmentImages(bodyDraft), [bodyDraft])
   const isSlashDraft = draft.trimStart().startsWith('/')
+  const parsedSlashDraft = useMemo(() => (isSlashDraft ? parseSlashAction(draft) : null), [draft, isSlashDraft])
+  const slashFindHits = useMemo(() => {
+    if (parsedSlashDraft?.type !== 'find') return []
+    return searchPlaybookNotes(notes, parsedSlashDraft.query, 5)
+  }, [notes, parsedSlashDraft])
 
   const run = useCallback(
     async (action: () => Promise<unknown>, okMsg?: string) => {
@@ -284,45 +313,167 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
     }
   }
 
-  async function saveCapture() {
-    const raw = draft
+  async function executeSlashLog(noteId: string | null, text: string, issueKey: string | null) {
+    setSavingDraft(true)
+    try {
+      let targetNoteId = noteId
+      let resolvedKey = issueKey || activeIssueKey || null
+      if (!targetNoteId && text.trim()) {
+        const created = await addNote({
+          rawInput: text,
+          linkedIssueKey: resolvedKey,
+          scope: resolvedKey ? 'task' : scopeTab === 'archive' ? 'daybook' : scopeTab,
+          maskSecrets: maskDraftSecrets,
+        })
+        targetNoteId = created.id
+        resolvedKey = created.linkedIssueKey || resolvedKey
+        setSelectedNoteId(created.id)
+      } else if (!targetNoteId && selectedNote) {
+        targetNoteId = selectedNote.id
+        resolvedKey = resolvedKey || selectedNote.linkedIssueKey
+      }
+
+      if (!targetNoteId) {
+        onNotify('Chọn 1 ghi chú hoặc gõ `/log KEY-123 Nội dung` để nạp vào Logwork 9h', 'err')
+        return
+      }
+
+      try {
+        const res = await queueWorklog(targetNoteId, resolvedKey)
+        setSlashLogPending(null)
+        setSlashLogKeyDraft('')
+        setDraft('')
+        setDraftIntake(null)
+        onNotify(`Đã nạp ghi chú vào Mục B Logwork 9h (${res.issueKey})`, 'ok')
+      } catch (error) {
+        if (!resolvedKey) {
+          setSlashLogPending({ noteId: targetNoteId, text })
+          setSlashLogKeyDraft(activeIssueKey ?? '')
+          onNotify('Nhập mã issue (vd: ACME-1042) để hoàn tất /log', 'err')
+        } else {
+          onNotify(errorText(error), 'err')
+        }
+      }
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setSavingDraft(false)
+    }
+  }
+
+  async function saveCapture(overrideRaw?: string) {
+    const raw = overrideRaw ?? draft
     const trimmed = raw.trim()
     if (!trimmed || savingDraft) return
 
-    if (trimmed === '/template-debug') {
-      setDraft('')
-      await applyTemplate(NOTE_TEMPLATES[0]!)
-      return
-    }
-    if (trimmed === '/template-ba') {
-      setDraft('')
-      await applyTemplate(NOTE_TEMPLATES[1]!)
-      return
-    }
-    if (trimmed === '/template-handoff') {
-      setDraft('')
-      await applyTemplate(NOTE_TEMPLATES[2]!)
-      return
-    }
-    if (trimmed === '/clear') {
-      setDraft('')
-      const res = await clearDone()
-      onNotify(`Đã đưa ${res.clearedCount} ghi chú hoàn thành vào Lưu trữ`, 'ok')
-      return
+    const slash = parseSlashAction(trimmed)
+    if (slash) {
+      if (slash.type === 'template') {
+        setDraft('')
+        setDraftIntake(null)
+        const preset = NOTE_TEMPLATES.find((t) => t.id === slash.templateId) ?? NOTE_TEMPLATES[0]!
+        await applyTemplate(preset)
+        return
+      }
+      if (slash.type === 'clear') {
+        setDraft('')
+        setDraftIntake(null)
+        const res = await clearDone()
+        onNotify(`Đã đưa ${res.clearedCount} ghi chú hoàn thành vào Lưu trữ`, 'ok')
+        return
+      }
+      if (slash.type === 'standup') {
+        setDraft('')
+        await copyStandup()
+        return
+      }
+      if (slash.type === 'find') {
+        const firstHit = searchPlaybookNotes(notes, slash.query, 1)[0]
+        if (!firstHit) {
+          onNotify('Không tìm thấy snippet / Root Cause khớp trong Sổ tay', 'err')
+          return
+        }
+        await copyText(firstHit.insertText, `Đã copy từ Sổ tay: ${firstHit.note.title}`)
+        setDraft('')
+        return
+      }
+      if (slash.type === 'log') {
+        await executeSlashLog(slash.text ? null : selectedNote?.id ?? null, slash.text, slash.issueKey)
+        return
+      }
+      if (slash.type === 'qa') {
+        const targetKey = slash.issueKey || selectedNote?.linkedIssueKey || activeIssueKey
+        if (!targetKey) {
+          onNotify('Cần mã task (vd: `/qa ACME-1042`) hoặc chọn ghi chú đã gắn task', 'err')
+          return
+        }
+        if (!onInjectToWorklog) {
+          onNotify('Không thể mở Phiếu QA từ chế độ hiện tại', 'err')
+          return
+        }
+        const sourceNote = slash.text
+          ? { title: slash.text, body: '', checklist: [] }
+          : selectedNote
+            ? { title: titleDraft || selectedNote.title, body: bodyDraft, checklist: selectedNote.checklist }
+            : null
+        if (!sourceNote) {
+          onNotify('Chọn 1 ghi chú hoặc gõ `/qa KEY-123 Nội dung`', 'err')
+          return
+        }
+        const qa = buildRedactedQaPayload(sourceNote)
+        onInjectToWorklog({ issueKey: targetKey, target: 'qa', text: qa.text })
+        setDraft('')
+        setDraftIntake(null)
+        onNotify(
+          `Đã đổ sang Phiếu QA (${targetKey})${qa.secretsRedacted ? ' · Secret Guard đã che token' : ''}`,
+          'ok',
+        )
+        return
+      }
+      if (slash.type === 'pack') {
+        const targetKey = slash.issueKey || selectedNote?.linkedIssueKey || activeIssueKey
+        if (!targetKey) {
+          onNotify('Cần mã task (vd: `/pack ACME-1042`) để nối vào .ai/tasks/', 'err')
+          return
+        }
+        const title = slash.text || titleDraft || selectedNote?.title || ''
+        const body = slash.text ? '' : bodyDraft || selectedNote?.body || ''
+        if (!title.trim()) {
+          onNotify('Chọn 1 ghi chú hoặc gõ `/pack KEY-123 Nội dung`', 'err')
+          return
+        }
+        setAppendingPack(true)
+        try {
+          const res = await appendNoteToTaskPack({
+            folderKey: targetKey,
+            targetFile: slash.targetFile,
+            title,
+            body,
+          })
+          setDraft('')
+          setDraftIntake(null)
+          onNotify(
+            `Đã nối vào .ai/tasks/${res.folderKey}/${res.targetFile}${res.secretsRedacted ? ' (Secret Guard đã che secret)' : ''}`,
+            'ok',
+          )
+        } catch (error) {
+          onNotify(errorText(error), 'err')
+        } finally {
+          setAppendingPack(false)
+        }
+        return
+      }
     }
 
     let finalInput = raw
     let extraBody: string | undefined
-    if (trimmed.startsWith('/code')) {
-      const rest = trimmed.replace(/^\/code\s*/i, '')
-      finalInput = rest || 'Snippet kỹ thuật'
+    if (slash?.type === 'code') {
+      finalInput = slash.text || 'Snippet kỹ thuật'
       extraBody = '```ts\n// Dán mã / log vào đây\n```'
-    } else if (trimmed.startsWith('/todo')) {
-      const rest = trimmed.replace(/^\/todo\s*/i, '')
-      finalInput = rest || 'Checklist thực thi'
-    } else if (trimmed.startsWith('/callout')) {
-      const rest = trimmed.replace(/^\/callout\s*/i, '')
-      finalInput = rest || 'Lưu ý quan trọng'
+    } else if (slash?.type === 'todo') {
+      finalInput = slash.text || 'Checklist thực thi'
+    } else if (slash?.type === 'callout') {
+      finalInput = slash.text || 'Lưu ý quan trọng'
       extraBody = '> [!IMPORTANT]\n> Ghi chú lưu ý quan trọng'
     }
 
@@ -334,17 +485,128 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
         body: extraBody,
         scope: targetScope,
         linkedIssueKey: targetScope === 'task' && activeIssueKey ? activeIssueKey : undefined,
-        category: categoryFilter === 'all' ? (trimmed.startsWith('/code') ? 'tech' : undefined) : categoryFilter,
-        checklist: trimmed.startsWith('/todo') ? [{ text: finalInput, done: false }] : undefined,
+        category: categoryFilter === 'all' ? (slash?.type === 'code' ? 'tech' : undefined) : categoryFilter,
+        checklist: slash?.type === 'todo' ? [{ text: finalInput, done: false }] : undefined,
         maskSecrets: maskDraftSecrets,
       })
       setDraft('')
+      setDraftIntake(null)
       setMaskDraftSecrets(false)
       setSelectedNoteId(created.id)
     } catch (error) {
       onNotify(errorText(error), 'err')
     } finally {
       setSavingDraft(false)
+    }
+  }
+
+  async function handlePasteInTarget(event: ClipboardEvent<HTMLTextAreaElement>, target: 'draft' | 'body') {
+    const imageFile = findClipboardImageFile(event.clipboardData)
+    if (imageFile) {
+      event.preventDefault()
+      if (uploadingImage) return
+      setUploadingImage(true)
+      try {
+        const saved = await uploadClipboardImage(imageFile, {
+          noteId: target === 'body' ? selectedNote?.id ?? null : null,
+          alt: imageFile.name || 'screenshot',
+        })
+        if (target === 'draft') {
+          setDraft((prev) => `${prev.trimEnd()}${prev.trim() ? '\n' : ''}${saved.markdown}\n`)
+        } else if (selectedNote) {
+          const next = `${bodyDraft.trimEnd()}${bodyDraft.trim() ? '\n\n' : ''}${saved.markdown}\n`
+          setBodyDraft(next)
+          await editNote(selectedNote.id, { body: next })
+        }
+        onNotify(`Đã dán ảnh đính kèm (${saved.filename})`, 'ok')
+      } catch (error) {
+        onNotify(errorText(error), 'err')
+      } finally {
+        setUploadingImage(false)
+      }
+      return
+    }
+
+    const pastedText = event.clipboardData?.getData('text/plain') ?? ''
+    if (!pastedText.trim()) return
+    const analysis = analyzePastedText(pastedText)
+    if (analysis.hasSecrets || analysis.isStacktrace || analysis.shouldSuggestChecklist) {
+      if (target === 'draft') setDraftIntake({ analysis, pastedText })
+      else setBodyIntake({ analysis, pastedText })
+    }
+  }
+
+  function applySmartIntakeChecklist(target: 'draft' | 'body') {
+    const intake = target === 'draft' ? draftIntake : bodyIntake
+    if (!intake) return
+    const md = formatChecklistMarkdown(intake.analysis.checklistLines)
+    if (target === 'draft') {
+      setDraft(md)
+      setDraftIntake(null)
+      onNotify(`Đã chuyển ${intake.analysis.checklistLines.length} dòng thành checklist - [ ]`, 'ok')
+    } else if (selectedNote) {
+      const nextBody = bodyDraft.includes(intake.pastedText)
+        ? bodyDraft.replace(intake.pastedText, md)
+        : `${bodyDraft.trimEnd()}${bodyDraft.trim() ? '\n\n' : ''}${md}`
+      setBodyDraft(nextBody)
+      setBodyIntake(null)
+      const nextItems = [
+        ...selectedNote.checklist,
+        ...intake.analysis.checklistLines.map((text) => ({ text, done: false })),
+      ].slice(0, 30)
+      void run(
+        () => editNote(selectedNote.id, { body: nextBody, checklist: nextItems }),
+        `Đã chuyển ${intake.analysis.checklistLines.length} dòng sang checklist`,
+      )
+    }
+  }
+
+  function applySmartIntakeDebug(target: 'draft' | 'body') {
+    const intake = target === 'draft' ? draftIntake : bodyIntake
+    if (!intake) return
+    const formatted = formatStacktraceDebugTemplate(intake.pastedText, intake.analysis.stacktraceKind)
+    if (target === 'draft') {
+      setDraftIntake(null)
+      void run(async () => {
+        const created = await addNote({
+          title: `Root Cause: ${intake.pastedText.split(/\r?\n/)[0]?.trim().slice(0, 72) || 'Stacktrace'}`,
+          body: formatted,
+          category: 'tech',
+          scope: activeIssueKey ? 'task' : 'playbook',
+          linkedIssueKey: activeIssueKey,
+          tags: ['debug', 'root-cause'],
+          maskSecrets: maskDraftSecrets,
+        })
+        setDraft('')
+        setSelectedNoteId(created.id)
+      }, 'Đã áp mẫu Debug / Root Cause từ stacktrace')
+    } else if (selectedNote) {
+      const nextBody = bodyDraft.includes(intake.pastedText)
+        ? bodyDraft.replace(intake.pastedText, formatted)
+        : `${bodyDraft.trimEnd()}${bodyDraft.trim() ? '\n\n' : ''}${formatted}`
+      setBodyDraft(nextBody)
+      setBodyIntake(null)
+      void run(
+        () => editNote(selectedNote.id, { body: nextBody, category: 'tech' }),
+        'Đã áp mẫu Debug / Root Cause vào ghi chú',
+      )
+    }
+  }
+
+  function applySmartIntakeMask(target: 'draft' | 'body') {
+    if (target === 'draft') {
+      setDraft((prev) => redactText(prev))
+      setMaskDraftSecrets(true)
+      setDraftIntake(null)
+      onNotify('Đã che toàn bộ token nhạy cảm trong nháp', 'ok')
+    } else if (selectedNote) {
+      const masked = redactText(bodyDraft)
+      setBodyDraft(masked)
+      setBodyIntake(null)
+      void run(
+        () => editNote(selectedNote.id, { body: masked, maskSecrets: true }),
+        'Đã che toàn bộ token nhạy cảm',
+      )
     }
   }
 
@@ -528,21 +790,178 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
                 }}
               >
                 <textarea
+                  ref={captureTextareaRef}
                   rows={draft.includes('\n') ? Math.min(4, draft.split('\n').length) : 2}
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
+                  onChange={(event) => {
+                    setDraft(event.target.value)
+                    if (!event.target.value.trim()) setDraftIntake(null)
+                  }}
+                  onPaste={(event) => void handlePasteInTarget(event, 'draft')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault()
                       void saveCapture()
                     }
                   }}
-                  placeholder={`Ghi nhanh vào ${SCOPE_TABS.find((t) => t.id === scopeTab)?.label ?? 'Sổ'} (! gấp · #KEY-123 · #tag · /code · /todo)`}
+                  placeholder={`Ghi nhanh vào ${SCOPE_TABS.find((t) => t.id === scopeTab)?.label ?? 'Sổ'} (! gấp · #KEY-123 · /log · /qa · /pack · /find · Ctrl+V dán ảnh)`}
                   className="field resize-none bg-white text-[12.5px] dark:bg-zinc-950"
                 />
+                {draftIntake ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[#E4E4E7] bg-white px-2.5 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+                    <Sparkles size={12} className="shrink-0 text-[#1D8BF1]" />
+                    <span className="font-medium text-[#111111] dark:text-zinc-100">Smart Intake:</span>
+                    {draftIntake.analysis.hasSecrets ? (
+                      <button
+                        type="button"
+                        onClick={() => applySmartIntakeMask('draft')}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 font-semibold text-[#92400E]"
+                      >
+                        <ShieldAlert size={11} />
+                        <span>Che token ({draftIntake.analysis.secrets.length})</span>
+                      </button>
+                    ) : null}
+                    {draftIntake.analysis.shouldSuggestChecklist ? (
+                      <button
+                        type="button"
+                        onClick={() => applySmartIntakeChecklist('draft')}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#E4E4E7] bg-[#F5F5F5] px-2 py-0.5 font-medium text-[#111111] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                      >
+                        <ListChecks size={11} />
+                        <span>Chuyển thành - [ ] ({draftIntake.analysis.checklistLines.length})</span>
+                      </button>
+                    ) : null}
+                    {draftIntake.analysis.isStacktrace ? (
+                      <button
+                        type="button"
+                        onClick={() => applySmartIntakeDebug('draft')}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-medium text-[#1D4ED8]"
+                      >
+                        <Code2 size={11} />
+                        <span>Áp mẫu Debug / Root Cause</span>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setDraftIntake(null)}
+                      aria-label="Đóng gợi ý Smart Intake"
+                      className="ml-auto text-[#71717A] hover:text-[#111111] dark:hover:text-zinc-100"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ) : null}
+                {isSlashDraft ? (
+                  <div className="mt-2 space-y-2 rounded-[10px] border border-[#E4E4E7] bg-white p-2.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Terminal size={12} className="text-[#52525B] dark:text-zinc-400" />
+                      {SLASH_ACTION_COMMANDS.map((entry) => (
+                        <button
+                          key={entry.command}
+                          type="button"
+                          title={entry.description}
+                          onClick={() => {
+                            if (entry.command === '/find' || entry.command === '/log') {
+                              setDraft(`${entry.command} `)
+                              captureTextareaRef.current?.focus()
+                            } else {
+                              void saveCapture(entry.command)
+                            }
+                          }}
+                          className="rounded-full border border-[#E4E4E7] bg-[#F5F5F5] px-2 py-0.5 font-mono text-[10.5px] text-[#111111] hover:border-[#18181B] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                        >
+                          {entry.command}
+                        </button>
+                      ))}
+                    </div>
+                    {parsedSlashDraft?.type === 'find' ? (
+                      <div className="space-y-1 border-t border-[#EBEBEB] pt-2 dark:border-zinc-800">
+                        <p className="text-[10.5px] font-medium text-[#71717A]">
+                          Sổ tay (Playbook) · {slashFindHits.length} kết quả
+                        </p>
+                        {slashFindHits.length === 0 ? (
+                          <p className="text-[11px] text-[#71717A]">Không tìm thấy snippet khớp.</p>
+                        ) : (
+                          slashFindHits.map((hit) => (
+                            <div
+                              key={hit.note.id}
+                              className="flex items-center gap-1.5 rounded-lg bg-[#F5F5F5] px-2 py-1.5 dark:bg-zinc-900"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-medium text-[#111111] dark:text-zinc-100">{hit.note.title}</p>
+                                <p className="truncate font-mono text-[10px] text-[#71717A]">{hit.snippet}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (selectedNote) {
+                                    const next = `${bodyDraft.trimEnd()}${bodyDraft.trim() ? '\n\n' : ''}${hit.insertText}`
+                                    setBodyDraft(next)
+                                    void run(() => editNote(selectedNote.id, { body: next }), `Đã chèn "${hit.note.title}"`)
+                                  } else {
+                                    setDraft(hit.insertText)
+                                  }
+                                }}
+                                className="btn btn-xs bg-white"
+                              >
+                                Chèn
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void copyText(hit.insertText, `Đã copy "${hit.note.title}"`)}
+                                className="btn btn-xs btn-soft"
+                              >
+                                Copy
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedNoteId(hit.note.id)
+                                  setDraft('')
+                                }}
+                                className="btn btn-xs btn-ghost"
+                                title="Mở ghi chú trong Sổ tay"
+                              >
+                                <ArrowUpRight size={11} />
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {slashLogPending ? (
+                  <div className="mt-2 flex items-center gap-1.5 rounded-[10px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-[11px]">
+                    <span className="font-medium text-[#1D4ED8]">Mã task cho /log:</span>
+                    <input
+                      value={slashLogKeyDraft}
+                      onChange={(e) => setSlashLogKeyDraft(e.target.value.toUpperCase())}
+                      placeholder="ACME-1042"
+                      className="field h-6 w-28 bg-white font-mono text-[11px] uppercase"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      disabled={!slashLogKeyDraft.trim()}
+                      onClick={() => void executeSlashLog(slashLogPending.noteId, slashLogPending.text, slashLogKeyDraft.trim().toUpperCase())}
+                      className="btn btn-xs btn-primary"
+                    >
+                      Nạp 9h
+                    </button>
+                    <button type="button" onClick={() => setSlashLogPending(null)} className="btn btn-xs btn-ghost">
+                      Hủy
+                    </button>
+                  </div>
+                ) : null}
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                    {draftSecretWarnings.length > 0 ? (
+                    {uploadingImage ? (
+                      <span className="inline-flex items-center gap-1 text-[#1D8BF1]">
+                        <Loader2 size={11} className="animate-spin" />
+                        <span>Đang lưu ảnh đính kèm...</span>
+                      </span>
+                    ) : draftSecretWarnings.length > 0 ? (
                       <span className="inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-[#92400E]">
                         <ShieldAlert size={11} />
                         <span>{draftSecretWarnings[0]!.label}</span>
@@ -554,16 +973,11 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
                           {maskDraftSecrets ? 'Sẽ che' : 'Che token'}
                         </button>
                       </span>
-                    ) : isSlashDraft ? (
-                      <span className="inline-flex items-center gap-1 text-[#52525B] dark:text-zinc-400">
-                        <Terminal size={11} />
-                        <span>/code · /todo · /callout · /template-debug · /clear</span>
-                      </span>
                     ) : (
-                      <span className="text-[#71717A] dark:text-zinc-400">Enter để lưu · Shift+Enter xuống dòng</span>
+                      <span className="text-[#71717A] dark:text-zinc-400">Enter để lưu · Shift+Enter xuống dòng · Ctrl+V dán ảnh</span>
                     )}
                   </div>
-                  <button type="submit" disabled={!draft.trim() || savingDraft} className="btn btn-primary btn-xs">
+                  <button type="submit" disabled={!draft.trim() || savingDraft || uploadingImage} className="btn btn-primary btn-xs">
                     <Plus size={12} />
                     <span>Thêm</span>
                   </button>
@@ -846,6 +1260,18 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
                       <Sparkles size={12} />
                       <span>/callout</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft('/find ')
+                        captureTextareaRef.current?.focus()
+                      }}
+                      className="btn btn-xs bg-white"
+                      title="Tra cứu snippet / Root Cause từ Sổ tay"
+                    >
+                      <Search size={12} />
+                      <span>/find</span>
+                    </button>
                     {issueRefs.map((refKey) => (
                       <button
                         key={refKey}
@@ -859,19 +1285,91 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
                     ))}
                   </div>
 
+                  {bodyIntake ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[#E4E4E7] bg-white px-2.5 py-2 text-[11.5px] dark:border-zinc-800 dark:bg-zinc-950">
+                      <Sparkles size={12} className="shrink-0 text-[#1D8BF1]" />
+                      <span className="font-medium text-[#111111] dark:text-zinc-100">Smart Intake:</span>
+                      {bodyIntake.analysis.hasSecrets ? (
+                        <button
+                          type="button"
+                          onClick={() => applySmartIntakeMask('body')}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 font-semibold text-[#92400E]"
+                        >
+                          <ShieldAlert size={11} />
+                          <span>Che token</span>
+                        </button>
+                      ) : null}
+                      {bodyIntake.analysis.shouldSuggestChecklist ? (
+                        <button
+                          type="button"
+                          onClick={() => applySmartIntakeChecklist('body')}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E4E4E7] bg-[#F5F5F5] px-2 py-0.5 font-medium text-[#111111] hover:bg-[#EAEAEA] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                        >
+                          <ListChecks size={11} />
+                          <span>Chuyển thành checklist ({bodyIntake.analysis.checklistLines.length})</span>
+                        </button>
+                      ) : null}
+                      {bodyIntake.analysis.isStacktrace ? (
+                        <button
+                          type="button"
+                          onClick={() => applySmartIntakeDebug('body')}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-medium text-[#1D4ED8]"
+                        >
+                          <Code2 size={11} />
+                          <span>Áp mẫu Debug / Root Cause</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => setBodyIntake(null)}
+                        aria-label="Đóng Smart Intake"
+                        className="ml-auto text-[#71717A] hover:text-[#111111]"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : null}
+
                   <textarea
                     ref={bodyTextareaRef}
                     rows={selectedNote.category === 'tech' || selectedNote.scope === 'playbook' ? 10 : 7}
                     value={bodyDraft}
                     onChange={(e) => setBodyDraft(e.target.value)}
+                    onPaste={(e) => void handlePasteInTarget(e, 'body')}
                     onBlur={() => {
                       if (bodyDraft !== selectedNote.body) {
                         void run(() => editNote(selectedNote.id, { body: bodyDraft }))
                       }
                     }}
-                    placeholder="Nội dung chi tiết Markdown, SQL, JSON log, stacktrace, hoặc tham chiếu [[KEY-123]]..."
+                    placeholder="Nội dung chi tiết Markdown, SQL, JSON log, stacktrace, tham chiếu [[KEY-123]], hoặc Ctrl+V dán ảnh..."
                     className="field mt-2 font-mono text-[12.5px] leading-5 bg-white dark:bg-zinc-950"
                   />
+
+                  {bodyAttachments.length > 0 ? (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {bodyAttachments.map((img) => (
+                        <a
+                          key={img.url}
+                          href={img.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Mở ảnh: ${img.alt}`}
+                          className="group relative overflow-hidden rounded-[10px] border border-[#E4E4E7] bg-white p-1 transition-colors hover:border-[#1D8BF1] dark:border-zinc-800 dark:bg-zinc-950"
+                        >
+                          <img
+                            src={img.url}
+                            alt={img.alt}
+                            loading="lazy"
+                            className="h-20 w-28 rounded-[7px] object-cover"
+                          />
+                          <span className="mt-1 flex items-center gap-1 truncate px-0.5 text-[10px] text-[#71717A]">
+                            <ImageIcon size={10} />
+                            <span className="max-w-[96px] truncate">{img.alt}</span>
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
 
                 {/* Khối Code trích xuất để Copy 1-click */}
@@ -1030,13 +1528,21 @@ export function DevNotesPage({ activeIssueKey, onOpenDaily, onOpenTask, onInject
                         <button
                           type="button"
                           className="btn btn-xs bg-white"
-                          onClick={() =>
+                          onClick={() => {
+                            const qa = buildRedactedQaPayload({
+                              title: titleDraft || selectedNote.title,
+                              body: bodyDraft,
+                              checklist: selectedNote.checklist,
+                            })
                             onInjectToWorklog({
                               issueKey: (selectedNote.linkedIssueKey || activeIssueKey)!,
                               target: 'qa',
-                              text: `${selectedNote.title}${bodyDraft.trim() ? `\n${bodyDraft.trim()}` : ''}`,
+                              text: qa.text,
                             })
-                          }
+                            if (qa.secretsRedacted) {
+                              onNotify('Secret Guard đã tự động che token trước khi đổ vào Phiếu QA', 'ok')
+                            }
+                          }}
                         >
                           <Send size={11} />
                           <span>Đổ vào Phiếu QA</span>
