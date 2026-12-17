@@ -12,11 +12,16 @@ dev-orchestrator/
 │   ├── brand/            # Brand logos, icons, og-images & preview kit
 │   └── screenshots/      # Clean demo screenshots & capture guide (ACME-1042)
 ├── client/               # React 18 + Vite + Tailwind CSS frontend (Grok Monochrome UI)
+├── desktop/              # Electron desktop shell (Windows tray, Quick Note, auto-updater)
 ├── server/               # Express + TypeScript backend (API + Single-Server static host)
 ├── scripts/              # Build stamp, Zero-Leak check, Authenticode signing & SHA-256
+├── site/                 # GitHub Pages landing & download site
 ├── docs/                 # Architecture, development, documentation map & STATUS
+├── .agents/              # AI project memory bank, scoped rules & memory skill
 └── .github/              # GitHub Actions CI & issue/PR templates
 ```
+
+> **Project Memory:** For Antigravity / AI session continuity, see [GEMINI.md](./GEMINI.md) and the structured Memory Bank under `.agents/memory/` (`active-context.md`, `project-brief.md`, `architecture-map.md`, `decisions.md`, `gotchas.md`).
 
 ---
 
@@ -42,7 +47,7 @@ dev-orchestrator/
 
 ## 4. Persistence, `schemaVersion` & Atomic Writes
 
-1. **`schemaVersion` Required:** Every persisted JSON file in `data/` (`dev-notes.json`, `timers.json`, `daily-logwork.config.json`, `daily-logwork-history.json`, `daily-report.config.json`, `daily-report-drafts.json`, `scheduler-state.json`, `setup-state.json`, `wip-snapshots.json`, `api-environments.json`, `jira-sync.config.json`, `api-tests/*.json`) MUST include `schemaVersion: CURRENT_SCHEMA_VERSION` (`1`) and handle backward-compatible reading of legacy unversioned arrays/objects without crashing. New top-level `data/` files MUST also be registered in `SUPPORTED_SCHEMA_VERSIONS` (`server/src/utils/storage-guard.ts`), as `jira-sync.config.json` is.
+1. **`schemaVersion` Required:** Every persisted JSON file (`workspace.config.json` and `data/*.json` / `data/api-tests/*.json`) MUST include `schemaVersion` matching `SUPPORTED_SCHEMA_VERSIONS` in `server/src/utils/storage-guard.ts` (`v2` for `workspace.config.json`, `dev-notes.json`, and `desktop-settings.json`; `v1` for `timers.json`, `daily-logwork.config.json`, `daily-logwork-history.json`, `daily-report.config.json`, `daily-report-drafts.json`, `scheduler-state.json`, `setup-state.json`, `wip-snapshots.json`, `api-environments.json`, `jira-sync.config.json`, `jira-notifications.json`, and `api-tests/*.json`) and handle backward-compatible reading of legacy unversioned arrays/objects without crashing. New top-level `data/` files MUST be registered in `SUPPORTED_SCHEMA_VERSIONS`.
 2. **Atomic Writes:** Always use `writeJsonAtomic` / `writeTextAtomic` + `withFileLock` (`server/src/utils/json-file.ts`) when mutating files on disk so sudden power loss cannot corrupt user JSON state.
 
 ---

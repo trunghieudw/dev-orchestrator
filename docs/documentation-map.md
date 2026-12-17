@@ -12,6 +12,7 @@ This guide explains the role of every documentation file in **Dev Orchestrator**
 | [docs/install-guide.md](./install-guide.md) | End users & colleagues | 1-page quick installation guide (Windows `.exe`, `.cer`, PAT setup, SSO API Test, macOS) |
 | [DESIGN.md](../DESIGN.md) | Frontend devs & UI designers | Visual & CSS contract for Grok Monochrome Tonal Minimalism |
 | [AGENTS.md](../AGENTS.md) | AI coding agents & Cursor | Hard engineering invariants, security boundaries, test isolation, CI gates |
+| [GEMINI.md](../GEMINI.md) & `.agents/` | Antigravity & AI agents | Persistent AI project memory entrypoint, Memory Bank (`.agents/memory/`), scoped rules & maintenance skill |
 | [docs/architecture.md](./architecture.md) | Engineers & maintainers | Runtime topology, storage layout, services, build stamp & API surface |
 | [docs/development.md](./development.md) | Contributors | Prerequisites, dev/prod workflows, Clean Machine Test, signing tools |
 | [docs/STATUS.md](./STATUS.md) | Everyone | Verified implementation status (`v1.2.5` Stable) and release roadmap |
