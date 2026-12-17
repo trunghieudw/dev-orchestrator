@@ -8,6 +8,13 @@ import { readJsonFile, withFileLock, writeJsonAtomic, writeTextAtomic } from '..
 import { formatJiraDcTimestamp, localDateString, parseJiraStarted, roundUpToQuarterSeconds } from '../utils/jira-time'
 import { nextWorkDayIso } from '../utils/jira-sprint'
 import { normalizeTag, parseSmartNoteCapture } from '../utils/note-parser'
+import {
+  assertSafeAttachmentFilename,
+  buildAttachmentFilename,
+  parseNoteAttachmentPayload,
+  resolveSafeAttachmentAbsPath,
+  type AllowedAttachmentMime,
+} from '../utils/note-attachments'
 import { detectSecrets, redactText, type SecretWarning } from '../utils/secret-guard'
 import { extractSchemaVersion, NOTES_SCHEMA_VERSION, SchemaVersionTooNewError } from '../utils/storage-guard'
 import { readDailyConfig } from './daily-config.service'
@@ -199,6 +206,76 @@ function notesPath(): string {
 
 function notesMarkdownRoot(): string {
   return path.join(path.dirname(notesPath()), 'notes')
+}
+
+export function notesAttachmentsRoot(): string {
+  return path.join(notesMarkdownRoot(), 'attachments')
+}
+
+export type NoteAttachmentSaved = {
+  ok: true
+  filename: string
+  url: string
+  markdown: string
+  mimeType: AllowedAttachmentMime
+  sizeBytes: number
+}
+
+export async function saveNoteAttachment(
+  input: { noteId?: string | null; mimeType?: string; dataBase64: string; alt?: string },
+  now = new Date(),
+): Promise<NoteAttachmentSaved> {
+  const parsed = parseNoteAttachmentPayload(input)
+  const root = path.resolve(notesAttachmentsRoot())
+  await fs.mkdir(root, { recursive: true })
+  let filename = buildAttachmentFilename(parsed.safeNoteId, parsed.ext, now.getTime())
+  let absPath = resolveSafeAttachmentAbsPath(root, filename)
+
+  // Avoid colliding if two screenshots are pasted in the exact same millisecond.
+  try {
+    await fs.access(absPath)
+    const suffix = randomBytes(2).toString('hex')
+    filename = `${parsed.safeNoteId}-${now.getTime()}-${suffix}.${parsed.ext}`
+    absPath = resolveSafeAttachmentAbsPath(root, filename)
+  } catch {
+    // Target does not exist yet.
+  }
+
+  const tmpPath = `${absPath}.${process.pid}.${Date.now()}.tmp`
+  await fs.writeFile(tmpPath, parsed.buffer)
+  try {
+    await fs.rename(tmpPath, absPath)
+  } catch {
+    await fs.copyFile(tmpPath, absPath)
+    await fs.unlink(tmpPath).catch(() => undefined)
+  }
+
+  const url = `/api/notes/attachments/${filename}`
+  return {
+    ok: true,
+    filename,
+    url,
+    markdown: `![${parsed.alt}](${url})`,
+    mimeType: parsed.mimeType,
+    sizeBytes: parsed.buffer.length,
+  }
+}
+
+export async function readNoteAttachment(
+  filename: string,
+): Promise<{ filename: string; mimeType: AllowedAttachmentMime; buffer: Buffer }> {
+  const { filename: safeName, mimeType } = assertSafeAttachmentFilename(filename)
+  const absPath = resolveSafeAttachmentAbsPath(notesAttachmentsRoot(), safeName)
+  try {
+    const buffer = await fs.readFile(absPath)
+    return { filename: safeName, mimeType, buffer }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      throw new ApiError(404, 'Không tìm thấy ảnh đính kèm')
+    }
+    throw error
+  }
 }
 
 function resolveSafeMdAbsPath(relPath: string): string {
@@ -1138,6 +1215,73 @@ export async function buildStandupSummary(dateStr: string): Promise<StandupSumma
     commits,
     summary: lines.join('\n'),
   }
+}
+
+export type DeferRemindersResult = {
+  ok: true
+  deferredCount: number
+  nextWorkDay: string
+  nextRemindAt: string
+  noteIds: string[]
+}
+
+function buildMorningNineIso(ymd: string): string {
+  const [year, month, day] = ymd.split('-').map(Number)
+  const morning = new Date(year!, (month ?? 1) - 1, day ?? 1, 9, 0, 0, 0)
+  return formatJiraDcTimestamp(morning)
+}
+
+export function isNoteReminderPendingToday(note: Pick<DevNote, 'archived' | 'status' | 'remindAt'>, today: string): boolean {
+  if (note.archived) return false
+  if (note.status === 'done' || note.status === 'skipped') return false
+  if (!note.remindAt) return false
+  const remindDate = localDateOfIso(note.remindAt)
+  return Boolean(remindDate && remindDate <= today)
+}
+
+export async function deferPendingRemindersToNextMorning(
+  configOverride?: { workDays: number[]; skipDates: string[] },
+  now = new Date(),
+): Promise<DeferRemindersResult> {
+  const cfg = configOverride ?? (await readDailyConfig())
+  const today = localDateString(now)
+  const nextWorkDay = nextWorkDayIso(today, cfg.workDays, cfg.skipDates)
+  const nextRemindAt = buildMorningNineIso(nextWorkDay)
+
+  return withFileLock(LOCK, async () => {
+    const notes = await readAll()
+    const noteIds: string[] = []
+    const nextList: DevNote[] = []
+    const nowIso = now.toISOString()
+
+    for (const note of notes) {
+      if (isNoteReminderPendingToday(note, today)) {
+        noteIds.push(note.id)
+        const updated: DevNote = {
+          ...note,
+          remindAt: nextRemindAt,
+          reminderFired: false,
+          targetDate: note.targetDate <= today ? nextWorkDay : note.targetDate,
+          updatedAt: nowIso,
+        }
+        nextList.push(await writeNoteMarkdown(updated, note.mdRelativePath))
+      } else {
+        nextList.push(note)
+      }
+    }
+
+    if (noteIds.length > 0) {
+      await writeAll(nextList)
+    }
+
+    return {
+      ok: true,
+      deferredCount: noteIds.length,
+      nextWorkDay,
+      nextRemindAt,
+      noteIds,
+    }
+  })
 }
 
 export const buildStandup = buildStandupSummary

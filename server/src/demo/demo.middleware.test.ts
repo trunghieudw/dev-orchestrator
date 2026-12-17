@@ -217,6 +217,65 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(recipeJson.kind, 'debug_recipe')
       assert.equal(recipeJson.body.includes('demo-secret-1234'), false)
 
+      // v1.2.6 Demo Mode: Note image attachment upload/read + path traversal guard + /taskpack/append-note + Shutdown 1-Click Fix
+      const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+      const attachUploadRes = await fetch(`${baseUrl}/api/notes/attachments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ noteId: createdNote.id, mimeType: 'image/png', dataBase64: tinyPng, alt: 'Demo Shot' }),
+      })
+      assert.equal(attachUploadRes.status, 200)
+      const attachUpload = (await attachUploadRes.json()) as { ok: boolean; filename: string; url: string; markdown: string }
+      assert.equal(attachUpload.ok, true)
+      assert.match(attachUpload.markdown, /^!\[Demo Shot\]\(\/api\/notes\/attachments\//)
+
+      const attachReadRes = await fetch(`${baseUrl}${attachUpload.url}`)
+      assert.equal(attachReadRes.status, 200)
+      assert.equal(attachReadRes.headers.get('content-type'), 'image/png')
+
+      const badAttachRes = await fetch(`${baseUrl}/api/notes/attachments/..%2Fdev-notes.json`)
+      assert.equal(badAttachRes.status, 400)
+
+      const taskpackAliasRes = await fetch(`${baseUrl}/api/taskpack/append-note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderKey: 'ACME-1042', title: 'QA note', body: 'Bearer secret-token-9999' }),
+      })
+      assert.equal(taskpackAliasRes.status, 200)
+      const taskpackAlias = (await taskpackAliasRes.json()) as { ok: boolean; secretsRedacted: boolean; appendedMarkdown: string }
+      assert.equal(taskpackAlias.ok, true)
+      assert.equal(taskpackAlias.secretsRedacted, true)
+      assert.equal(taskpackAlias.appendedMarkdown.includes('secret-token-9999'), false)
+
+      const shutdownBefore = (await (await fetch(`${baseUrl}/api/shutdown/status`)).json()) as {
+        dirtyRepoCount: number
+        runningTimers: unknown[]
+        pendingReminders: unknown[]
+      }
+      assert.ok(shutdownBefore.dirtyRepoCount >= 1)
+      assert.ok(shutdownBefore.runningTimers.length >= 1)
+      assert.ok(shutdownBefore.pendingReminders.length >= 1)
+
+      const stopTimersRes = await fetch(`${baseUrl}/api/shutdown/stop-timers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      assert.equal(stopTimersRes.status, 200)
+      const deferRemRes = await fetch(`${baseUrl}/api/shutdown/defer-reminders`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      assert.equal(deferRemRes.status, 200)
+      const quickWipRes = await fetch(`${baseUrl}/api/wip-snapshots`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskKey: 'ACME-1042', checkpoint: 'Demo quick stash', repoIds: ['be'] }),
+      })
+      assert.equal(quickWipRes.status, 200)
+
+      const shutdownAfter = (await (await fetch(`${baseUrl}/api/shutdown/status`)).json()) as {
+        dirtyRepoCount: number
+        runningTimers: unknown[]
+        pendingReminders: unknown[]
+      }
+      assert.equal(shutdownAfter.dirtyRepoCount, 0)
+      assert.equal(shutdownAfter.runningTimers.length, 0)
+      assert.equal(shutdownAfter.pendingReminders.length, 0)
+
       // Unmatched mutating requests MUST still be blocked with 403 and NEVER touch disk storage
       const blockedMutation = await fetch(`${baseUrl}/api/daily-logwork/submit`, {
         method: 'POST',

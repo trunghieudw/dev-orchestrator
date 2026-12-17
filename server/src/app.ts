@@ -243,6 +243,7 @@ export function createApp(options?: CreateAppOptions): {
   app.use('/api/jira', jiraRouter)
   app.use('/api/confluence', confluenceRouter)
   app.use('/api/task-pack', taskpackRouter)
+  app.use('/api/taskpack', taskpackRouter)
   app.use('/api/git', gitRouter)
   app.use('/api/jira', worklogRouter)
   app.use('/api/git', gitCommitsRouter)
