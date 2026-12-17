@@ -13,6 +13,7 @@ import type {
   DailyPlan,
   DailyReportConfig,
   DailyReportDraft,
+  DeferRemindersResult,
   DevNote,
   DiagnosticsResponse,
   DirectHandoffResult,
@@ -41,6 +42,7 @@ import type {
   LogWorkBody,
   LogWorkResult,
   MorningReportResponse,
+  NoteAttachmentUploadResult,
   NoteCategory,
   NotePatch,
   PackResult,
@@ -54,6 +56,7 @@ import type {
   SetupTestJiraResult,
   ShutdownCompleteResult,
   ShutdownStatus,
+  ShutdownStopTimersResult,
   SprintReport,
   StandupSummary,
   SwaggerDiscoveryResponse,
@@ -380,6 +383,19 @@ export function createCheckpointNote(body: {
   return request('/api/notes/checkpoint', { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function uploadNoteAttachment(body: {
+  noteId?: string | null
+  mimeType?: string
+  dataBase64: string
+  alt?: string
+}): Promise<NoteAttachmentUploadResult> {
+  return request('/api/notes/attachments', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function deferNoteReminders(): Promise<DeferRemindersResult> {
+  return request('/api/notes/defer-reminders', { method: 'POST', body: JSON.stringify({}) })
+}
+
 export function getWorklogReport(query: { date?: string; from?: string; to?: string } = {}): Promise<WorklogReport> {
   const params = new URLSearchParams()
   if (query.date) params.set('date', query.date)
@@ -453,6 +469,14 @@ export function postTaskDirectHandoff(
 
 export function getShutdownStatus(): Promise<ShutdownStatus> {
   return request('/api/shutdown/status')
+}
+
+export function stopShutdownTimers(): Promise<ShutdownStopTimersResult> {
+  return request('/api/shutdown/stop-timers', { method: 'POST', body: JSON.stringify({}) })
+}
+
+export function deferShutdownReminders(): Promise<DeferRemindersResult> {
+  return request('/api/shutdown/defer-reminders', { method: 'POST', body: JSON.stringify({}) })
 }
 
 export function completeShutdown(body: {

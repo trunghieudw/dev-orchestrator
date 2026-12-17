@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import express, { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
 import { localDateString } from '../utils/jira-time'
@@ -12,13 +12,16 @@ import {
   createCheckpointNote,
   createDebugRecipeNote,
   createNote,
+  deferPendingRemindersToNextMorning,
   deleteNote,
   getNoteById,
   listNotes,
   peekDueReminders,
   promoteNote,
   queueNoteForWorklog,
+  readNoteAttachment,
   reorderNotes,
+  saveNoteAttachment,
   snoozeReminder,
   updateNote,
   type NoteCategory,
@@ -164,6 +167,13 @@ const checkpointSchema = z.object({
   linkedIssueKey: z.string().nullable().optional(),
 })
 
+const uploadAttachmentSchema = z.object({
+  noteId: z.string().trim().max(80).nullable().optional(),
+  mimeType: z.string().trim().max(80).optional(),
+  dataBase64: z.string().min(1).max(10_000_000),
+  alt: z.string().trim().max(200).optional(),
+})
+
 const CATEGORIES = new Set<NoteCategory>(['urgent', 'todo', 'waiting', 'tech'])
 const STATUSES = new Set<NoteStatus>(['todo', 'in_progress', 'done', 'skipped'])
 const SCOPES = new Set<NoteScope>(['daybook', 'task', 'playbook'])
@@ -270,6 +280,38 @@ notesRouter.post('/clear-done', async (_req, res, next) => {
     const result = await clearDoneNotes()
     invalidateActivityCache()
     res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/defer-reminders', async (_req, res, next) => {
+  try {
+    const result = await deferPendingRemindersToNextMorning()
+    invalidateActivityCache()
+    res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.post('/attachments', express.json({ limit: '10mb' }), async (req, res, next) => {
+  try {
+    const body = uploadAttachmentSchema.parse(req.body ?? {})
+    const saved = await saveNoteAttachment(body)
+    res.json(saved)
+  } catch (error) {
+    next(error)
+  }
+})
+
+notesRouter.get('/attachments/:filename', async (req, res, next) => {
+  try {
+    const file = await readNoteAttachment(req.params.filename)
+    res.setHeader('Content-Type', file.mimeType)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Cache-Control', 'private, max-age=86400')
+    res.send(file.buffer)
   } catch (error) {
     next(error)
   }

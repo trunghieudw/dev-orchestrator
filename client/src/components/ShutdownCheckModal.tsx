@@ -2,21 +2,33 @@ import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
+  Archive,
+  Bell,
   CheckCircle2,
   Clock,
   GitBranch,
   GitCompareArrows,
   Loader2,
   Moon,
+  Pause,
   RefreshCw,
   X,
 } from 'lucide-react'
 import { DevNotesIcon } from './DevNotesIcon'
 import { shortDayLabel } from '../../../server/src/utils/daily-report-format'
-import { checkGitConflicts, completeShutdown, errorText, getShutdownStatus } from '../api/client'
+import {
+  checkGitConflicts,
+  completeShutdown,
+  deferShutdownReminders,
+  errorText,
+  getShutdownStatus,
+  saveWipSnapshot,
+  stopShutdownTimers,
+} from '../api/client'
 import { formatHoursMinutes } from '../notes'
 import { dailyBarSegments } from '../semantic'
 import type { ConflictCheckResponse, ShutdownStatus } from '../types'
+import { countShutdownWarnings, dirtyRepoIdsFromStatus } from '../utils/shutdown-helpers'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { StatusBadge } from './StatusBadge'
 
@@ -27,6 +39,7 @@ type Props = {
   onOpenDaily: () => void
   onOpenConflictModal?: () => void
   onConflictChecked?: (result: ConflictCheckResponse) => void
+  onFixed?: () => void
   onCompleted: () => void
   onNotify: (message: string, tone: 'ok' | 'err') => void
 }
@@ -42,12 +55,14 @@ export function ShutdownCheckModal({
   onOpenDaily,
   onOpenConflictModal,
   onConflictChecked,
+  onFixed,
   onCompleted,
   onNotify,
 }: Props) {
   const [status, setStatus] = useState<ShutdownStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [conflictBusy, setConflictBusy] = useState(false)
+  const [fixBusy, setFixBusy] = useState<'timers' | 'wip' | 'reminders' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [nextTitle, setNextTitle] = useState('')
   const [linkedKey, setLinkedKey] = useState<string | null>(null)
@@ -91,14 +106,73 @@ export function ShutdownCheckModal({
   if (!open) return null
 
   const reposClean = status ? status.dirtyRepoCount === 0 && status.unpushedRepoCount === 0 : false
+  const dirtyRepoIds = dirtyRepoIdsFromStatus(status)
+  const pendingReminders = status?.pendingReminders ?? []
   const barSegs = status
     ? dailyBarSegments(status.logwork.loggedSeconds, 0, status.logwork.targetSeconds)
     : null
-  const warningCount = status
-    ? (status.dirtyRepoCount > 0 ? 1 : 0) +
-      (status.unpushedRepoCount > 0 ? 1 : 0) +
-      (status.logwork.complete ? 0 : 1)
-    : 0
+  const warningCount = countShutdownWarnings(status)
+
+  async function handleStopAllTimers() {
+    if (fixBusy) return
+    setFixBusy('timers')
+    try {
+      const res = await stopShutdownTimers()
+      onNotify(
+        res.stoppedCount > 0 ? `Đã dừng ${res.stoppedCount} timer đang chạy` : 'Không còn timer nào đang chạy',
+        'ok',
+      )
+      onFixed?.()
+      await load()
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setFixBusy(null)
+    }
+  }
+
+  async function handleQuickWipSnapshot() {
+    if (fixBusy || dirtyRepoIds.length === 0) return
+    setFixBusy('wip')
+    try {
+      const checkpoint =
+        nextTitle.trim() ||
+        (activeIssueKey ? `Tạm cất cuối ngày cho ${activeIssueKey}` : 'Tạm cất cuối ngày trước khi đóng máy')
+      const snap = await saveWipSnapshot({
+        taskKey: activeIssueKey,
+        checkpoint,
+        repoIds: dirtyRepoIds,
+        includeUntracked: true,
+      })
+      onNotify(`Đã tạo WIP Snapshot (${snap.repos.length} repo) kèm Breadcrumb Note`, 'ok')
+      onFixed?.()
+      await load()
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setFixBusy(null)
+    }
+  }
+
+  async function handleDeferReminders() {
+    if (fixBusy) return
+    setFixBusy('reminders')
+    try {
+      const res = await deferShutdownReminders()
+      onNotify(
+        res.deferredCount > 0
+          ? `Đã dời ${res.deferredCount} nhắc việc sang 09:00 ngày ${shortDayLabel(res.nextWorkDay)}`
+          : 'Không có nhắc việc tồn trong ngày',
+        'ok',
+      )
+      onFixed?.()
+      await load()
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setFixBusy(null)
+    }
+  }
 
   async function handleComplete() {
     if (!status) return
@@ -131,18 +205,18 @@ export function ShutdownCheckModal({
         role="dialog"
         aria-label="Đóng máy về nhà"
         onClick={(event) => event.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-[14px] border border-[#EBEBEB] bg-white text-[#111111]"
+        className="flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-[14px] border border-[#EBEBEB] bg-white text-[#111111] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
       >
         {/* Header */}
-        <header className="flex items-center justify-between gap-3 border-b border-[#EBEBEB] px-5 py-4">
+        <header className="flex items-center justify-between gap-3 border-b border-[#EBEBEB] px-5 py-4 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F5F5F5] text-[#111111]">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F5F5F5] text-[#111111] dark:bg-zinc-900 dark:text-zinc-100">
               <Moon size={16} strokeWidth={1.5} />
             </span>
             <div>
-              <h2 className="text-[15px] font-semibold leading-tight text-[#111111]">Đóng máy về nhà</h2>
-              <p className="mt-0.5 text-[12px] text-[#71717A]">
-                Checklist 5 giây trước khi rời bàn — Git, 9h Logwork &amp; chốt sáng mai.
+              <h2 className="text-[15px] font-semibold leading-tight text-[#111111] dark:text-zinc-50">Đóng máy về nhà</h2>
+              <p className="mt-0.5 text-[12px] text-[#71717A] dark:text-zinc-400">
+                Checklist 5 giây trước khi rời bàn — xử lý nhanh 1-click ngay trong hộp thoại.
               </p>
             </div>
           </div>
@@ -184,11 +258,11 @@ export function ShutdownCheckModal({
           ) : status ? (
             <>
               {/* Step 1: Git Repos */}
-              <section className="rounded-[14px] bg-[#F5F5F5] p-4 space-y-2.5">
+              <section className="space-y-2.5 rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <GitBranch size={15} strokeWidth={1.5} className="text-[#52525B]" />
-                    <h3 className="text-[13px] font-semibold text-[#111111]">1. Kiểm tra Git repos</h3>
+                    <GitBranch size={15} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
+                    <h3 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">1. Kiểm tra Git repos</h3>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {reposClean ? (
@@ -203,6 +277,22 @@ export function ShutdownCheckModal({
                           .join(' · ')}
                       </StatusBadge>
                     )}
+                    {dirtyRepoIds.length > 0 ? (
+                      <button
+                        type="button"
+                        disabled={fixBusy !== null}
+                        onClick={() => void handleQuickWipSnapshot()}
+                        className="btn btn-xs btn-primary"
+                        title="Cất nhanh thay đổi vào WIP Snapshot & sinh kèm Breadcrumb Note"
+                      >
+                        {fixBusy === 'wip' ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Archive size={12} strokeWidth={1.5} />
+                        )}
+                        <span>Tạo WIP Snapshot / Stash nhanh</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       disabled={conflictBusy}
@@ -321,11 +411,11 @@ export function ShutdownCheckModal({
               </section>
 
               {/* Step 2: Logwork 9h & Timers */}
-              <section className="rounded-[14px] bg-[#F5F5F5] p-4 space-y-2.5">
+              <section className="space-y-2.5 rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Clock size={15} strokeWidth={1.5} className="text-[#52525B]" />
-                    <h3 className="text-[13px] font-semibold text-[#111111]">2. Tiến độ Logwork hôm nay</h3>
+                    <Clock size={15} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
+                    <h3 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">2. Tiến độ Logwork &amp; Timer</h3>
                   </div>
                   {!status.logwork.ok ? (
                     <StatusBadge tone="warning">Chưa đọc được Jira</StatusBadge>
@@ -363,9 +453,9 @@ export function ShutdownCheckModal({
                             onClose()
                             onOpenDaily()
                           }}
-                          className="btn btn-xs btn-soft"
+                          className="btn btn-xs btn-primary"
                         >
-                          Mở Daily Logwork bù giờ
+                          Mở nhanh Mục B Logwork 9h
                         </button>
                       ) : null}
                     </div>
@@ -375,30 +465,95 @@ export function ShutdownCheckModal({
                 ) : null}
 
                 {status.runningTimers.length > 0 ? (
-                  <label className="flex cursor-pointer items-center gap-2 rounded-[10px] border border-[#EBEBEB] bg-white px-3 py-2 text-[12px] text-[#3F3F46]">
-                    <input
-                      type="checkbox"
-                      checked={stopTimers}
-                      onChange={(event) => setStopTimers(event.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#18181B]"
-                    />
-                    <span className="min-w-0 flex-1">
-                      Tự dừng {status.runningTimers.length} timer đang chạy:{' '}
-                      <strong className="font-medium text-[#111111]">
-                        {status.runningTimers.map((t) => t.label).join(', ')}
-                      </strong>
-                    </span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#EBEBEB] bg-white px-3 py-2 text-[12px] text-[#3F3F46] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={stopTimers}
+                        onChange={(event) => setStopTimers(event.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#18181B]"
+                      />
+                      <span className="min-w-0 flex-1">
+                        Đang chạy {status.runningTimers.length} timer:{' '}
+                        <strong className="font-medium text-[#111111] dark:text-zinc-100">
+                          {status.runningTimers.map((t) => t.label).join(', ')}
+                        </strong>
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={fixBusy !== null}
+                      onClick={() => void handleStopAllTimers()}
+                      className="btn btn-xs btn-soft shrink-0"
+                    >
+                      {fixBusy === 'timers' ? <Loader2 size={12} className="animate-spin" /> : <Pause size={12} strokeWidth={1.5} />}
+                      <span>Dừng tất cả Timer</span>
+                    </button>
+                  </div>
                 ) : null}
               </section>
 
-              {/* Step 3: Next Morning Focus Note */}
-              <section className="rounded-[14px] bg-[#F5F5F5] p-4 space-y-2.5">
+              {/* Step 3: Pending Reminders Today */}
+              <section className="space-y-2 rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <DevNotesIcon size={15} strokeWidth={1.5} className="text-[#52525B]" />
-                    <h3 className="text-[13px] font-semibold text-[#111111]">
-                      3. Việc đầu tiên sáng mai ({shortDayLabel(status.nextWorkDay)})
+                    <Bell size={15} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
+                    <h3 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
+                      3. Nhắc việc chưa xong trong ngày
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {pendingReminders.length === 0 ? (
+                      <StatusBadge tone="success">Không còn nhắc việc tồn</StatusBadge>
+                    ) : (
+                      <>
+                        <StatusBadge tone="warning">{pendingReminders.length} nhắc việc</StatusBadge>
+                        <button
+                          type="button"
+                          disabled={fixBusy !== null}
+                          onClick={() => void handleDeferReminders()}
+                          className="btn btn-xs btn-primary"
+                        >
+                          {fixBusy === 'reminders' ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <Clock size={12} strokeWidth={1.5} />
+                          )}
+                          <span>Dời sang 09:00 sáng mai</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {pendingReminders.length > 0 ? (
+                  <ul className="space-y-1">
+                    {pendingReminders.slice(0, 4).map((rem) => (
+                      <li
+                        key={rem.id}
+                        className="flex items-center justify-between gap-2 rounded-[10px] border border-[#EBEBEB] bg-white px-3 py-1.5 text-[12px] dark:border-zinc-800 dark:bg-zinc-950"
+                      >
+                        <span className="min-w-0 flex-1 truncate font-medium text-[#111111] dark:text-zinc-100">
+                          {rem.title}
+                        </span>
+                        {rem.linkedIssueKey ? (
+                          <span className="shrink-0 font-mono text-[10.5px] text-[#71717A]">#{rem.linkedIssueKey}</span>
+                        ) : null}
+                        <span className="shrink-0 tabular-nums text-[11px] text-[#71717A]">
+                          {rem.remindAt.slice(11, 16) || rem.remindAt}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+
+              {/* Step 4: Next Morning Focus Note */}
+              <section className="space-y-2.5 rounded-[14px] bg-[#F5F5F5] p-4 dark:bg-zinc-900">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <DevNotesIcon size={15} strokeWidth={1.5} className="text-[#52525B] dark:text-zinc-400" />
+                    <h3 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
+                      4. Việc đầu tiên sáng mai ({shortDayLabel(status.nextWorkDay)})
                     </h3>
                   </div>
                   {status.existingCheckpoint ? (
@@ -433,7 +588,7 @@ export function ShutdownCheckModal({
         </div>
 
         {/* Footer */}
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EBEBEB] bg-[#FAFAFA] px-5 py-3">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EBEBEB] bg-[#FAFAFA] px-5 py-3 dark:border-zinc-800 dark:bg-zinc-900">
           <div className="flex items-center gap-1.5 text-[12px]">
             {status && warningCount === 0 ? (
               <>

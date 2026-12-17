@@ -5,13 +5,28 @@ import { targetSecondsFromHours } from './daily-allocate'
 import { getLastConflictByRepoId, inspectRepos, type RepoInspection } from './git.service'
 import type { RepoConflictCheckResult } from '../utils/git-conflict'
 import { getMyWorklogsByDate, type MyDatedWorklog } from './jira.service'
-import { applyNoteTimer, createCheckpointNote, listNotes, type NoteView } from './notes.service'
+import {
+  applyNoteTimer,
+  createCheckpointNote,
+  deferPendingRemindersToNextMorning,
+  isNoteReminderPendingToday,
+  listNotes,
+  type DeferRemindersResult,
+  type NoteView,
+} from './notes.service'
 import { applyTimerAction, listTimers, type TimerView } from './timer.service'
 
 export type ShutdownRunningTimer = {
   kind: 'task' | 'note'
   id: string
   label: string
+}
+
+export type ShutdownPendingReminder = {
+  id: string
+  title: string
+  remindAt: string
+  linkedIssueKey: string | null
 }
 
 export type ShutdownRepoStatus = RepoInspection & {
@@ -34,6 +49,7 @@ export type ShutdownStatus = {
     error: string | null
   }
   runningTimers: ShutdownRunningTimer[]
+  pendingReminders: ShutdownPendingReminder[]
   existingCheckpoint: {
     id: string
     title: string
@@ -77,6 +93,10 @@ export type ShutdownSources = {
     configOverride?: { workDays: number[]; skipDates: string[] },
     now?: Date,
   ) => Promise<NoteView>
+  deferPendingReminders?: (
+    configOverride?: { workDays: number[]; skipDates: string[] },
+    now?: Date,
+  ) => Promise<DeferRemindersResult>
 }
 
 function errMsg(error: unknown): string {
@@ -125,6 +145,15 @@ export async function getShutdownStatus(io: ShutdownSources = {}): Promise<Shutd
     }
   }
 
+  const pendingReminders: ShutdownPendingReminder[] = notesResult.notes
+    .filter((note) => isNoteReminderPendingToday(note, date))
+    .map((note) => ({
+      id: note.id,
+      title: note.title,
+      remindAt: note.remindAt ?? '',
+      linkedIssueKey: note.linkedIssueKey,
+    }))
+
   const nextDayPinned = notesResult.notes
     .filter((note) => !note.archived && note.status !== 'done' && note.status !== 'skipped' && note.pinned && note.targetDate === nextWorkDay)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
@@ -144,6 +173,7 @@ export async function getShutdownStatus(io: ShutdownSources = {}): Promise<Shutd
     unpushedRepoCount === 0 &&
     logworkComplete &&
     runningTimers.length === 0 &&
+    pendingReminders.length === 0 &&
     Boolean(existingCheckpoint)
 
   const enrichedRepos: ShutdownRepoStatus[] = repos.map((repo) => ({
@@ -167,8 +197,51 @@ export async function getShutdownStatus(io: ShutdownSources = {}): Promise<Shutd
       error: worklogResult.ok ? null : worklogResult.error,
     },
     runningTimers,
+    pendingReminders,
     existingCheckpoint,
   }
+}
+
+export async function stopAllRunningTimers(
+  io: ShutdownSources = {},
+): Promise<{ ok: true; stoppedCount: number; stoppedTimers: ShutdownRunningTimer[] }> {
+  const now = io.now ?? new Date()
+  const date = localDateString(now)
+  const loadTimers = io.listTimers ?? listTimers
+  const pauseTaskTimer = io.applyTimerAction ?? applyTimerAction
+  const loadNotes = io.listNotes ?? (() => listNotes({ includeClosed: false }, now))
+  const pauseNoteTimer = io.applyNoteTimer ?? applyNoteTimer
+
+  const [timers, notesResult] = await Promise.all([
+    loadTimers().catch(() => [] as TimerView[]),
+    loadNotes().catch(() => ({ notes: [] as NoteView[], today: date })),
+  ])
+
+  const stoppedTimers: ShutdownRunningTimer[] = []
+  for (const timer of timers) {
+    if (!timer.running) continue
+    await pauseTaskTimer(timer.key, 'pause').catch(() => null)
+    stoppedTimers.push({ kind: 'task', id: timer.key, label: `Task ${timer.key}` })
+  }
+  for (const note of notesResult.notes) {
+    if (!note.running) continue
+    await pauseNoteTimer(note.id, 'pause', now).catch(() => null)
+    stoppedTimers.push({ kind: 'note', id: note.id, label: note.title })
+  }
+
+  return {
+    ok: true,
+    stoppedCount: stoppedTimers.length,
+    stoppedTimers,
+  }
+}
+
+export async function deferShutdownReminders(io: ShutdownSources = {}): Promise<DeferRemindersResult> {
+  const now = io.now ?? new Date()
+  const loadConfig = io.readDailyConfig ?? readDailyConfig
+  const deferFn = io.deferPendingReminders ?? deferPendingRemindersToNextMorning
+  const config = await loadConfig()
+  return deferFn({ workDays: config.workDays, skipDates: config.skipDates }, now)
 }
 
 export async function completeShutdown(

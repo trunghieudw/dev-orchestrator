@@ -1,7 +1,12 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
-import { completeShutdown, getShutdownStatus } from '../services/shutdown.service'
+import {
+  completeShutdown,
+  deferShutdownReminders,
+  getShutdownStatus,
+  stopAllRunningTimers,
+} from '../services/shutdown.service'
 
 export const shutdownRouter = Router()
 
@@ -15,6 +20,22 @@ const completeSchema = z.object({
 shutdownRouter.get('/status', async (_req, res, next) => {
   try {
     res.json(await getShutdownStatus())
+  } catch (error) {
+    next(error)
+  }
+})
+
+shutdownRouter.post('/stop-timers', async (_req, res, next) => {
+  try {
+    res.json(await stopAllRunningTimers())
+  } catch (error) {
+    next(error)
+  }
+})
+
+shutdownRouter.post('/defer-reminders', async (_req, res, next) => {
+  try {
+    res.json(await deferShutdownReminders())
   } catch (error) {
     next(error)
   }

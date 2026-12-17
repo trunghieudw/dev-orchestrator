@@ -1052,6 +1052,7 @@ function AppContent() {
         {view === 'overview' ? (
           <OverviewPage
             displayName={health?.jira.displayName ?? null}
+            activeIssueKey={activeIssueKey}
             notesTick={notesTick}
             reloadKey={reloadKey}
             reportCopyTick={reportCopyTick}
@@ -1078,6 +1079,16 @@ function AppContent() {
               setView('daily')
             }}
             onOpenNotes={triggerOpenAssistant}
+            onOpenNoteInNotebook={(noteId) => {
+              setSelectedNoteId(noteId)
+              setView('notes')
+            }}
+            onOpenTask={(key) => void openTask(key)}
+            onInjectToWorklog={(payload) => {
+              setInjectedWorklogNote({ ...payload, nonce: Date.now() })
+              void openTask(payload.issueKey)
+              setPane('log')
+            }}
             onOpenAutoConfig={() => setAutoConfigOpen(true)}
             onOpenRepos={() => setConnectSignal((current) => current + 1)}
             onOpenContextSwitch={(tab) => {
@@ -1556,6 +1567,11 @@ function AppContent() {
           setView('notes')
         }}
         onOpenTask={(key) => void openTask(key)}
+        onInjectToWorklog={(payload) => {
+          setInjectedWorklogNote({ ...payload, nonce: Date.now() })
+          void openTask(payload.issueKey)
+          setPane('log')
+        }}
         onNotify={notify}
       />
       <CommandPalette
@@ -1613,10 +1629,19 @@ function AppContent() {
         }}
         onOpenConflictModal={() => setConflictOpen(true)}
         onConflictChecked={(res) => setLastConflicts(res)}
+        onFixed={() => {
+          void refreshTimers()
+          void refreshHealth()
+          void refreshWipSnapshots()
+          void refreshScheduler()
+          bumpNotes()
+        }}
         onCompleted={() => {
           setShutdownTick((current) => current + 1)
           void refreshTimers()
           void refreshHealth()
+          void refreshWipSnapshots()
+          void refreshScheduler()
           bumpNotes()
         }}
         onNotify={notify}

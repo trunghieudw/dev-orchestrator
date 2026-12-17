@@ -9,7 +9,17 @@ import { buildDemoFixtures } from './demo-fixtures'
 import { applyLeaderBoardFilter, type LeaderBoardFilter } from '../utils/leader-board'
 import { parseSmartNoteCapture } from '../utils/note-parser'
 import { detectSecrets, redactText } from '../utils/secret-guard'
+import {
+  assertSafeAttachmentFilename,
+  buildAttachmentFilename,
+  parseNoteAttachmentPayload,
+  type AllowedAttachmentMime,
+} from '../utils/note-attachments'
 import { buildNoteSearchDocument, matchSearchDocument } from '../services/notes-logic'
+import { isNoteReminderPendingToday, type NoteView } from '../services/notes.service'
+import type { WipSnapshot } from '../services/wip-snapshot.service'
+import { formatJiraDcTimestamp } from '../utils/jira-time'
+import { nextWorkDayIso } from '../utils/jira-sprint'
 
 function demoJiraSyncStatus(): JiraSyncStatus {
   const config = defaultJiraSyncConfig()
@@ -70,7 +80,12 @@ const demoEventStream = createEventStreamHandler({ hub: new EventHub(), initialS
 
 export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' | 'dev'; appHomeDir?: string }): express.RequestHandler {
   const initialFx = buildDemoFixtures(new Date(), options)
-  let demoNotes = [...initialFx.notes]
+  let demoNotes: NoteView[] = [...initialFx.notes]
+  let demoWipSnapshots: WipSnapshot[] = [...initialFx.wipSnapshots] as WipSnapshot[]
+  let demoDirtyRepoIds = new Set<string>(['be'])
+  let demoTimersStopped = false
+  let demoRemindersDeferred = false
+  const demoAttachments = new Map<string, { mimeType: AllowedAttachmentMime; buffer: Buffer }>()
 
   return (req, res, next) => {
     // Chỉ hoạt động khi DEV_ORCHESTRATOR_DEMO_MODE=true; giữ tường rào bảo vệ hai lớp.
@@ -608,6 +623,86 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       res.json({ clearedCount })
       return
     }
+    if (method === 'POST' && p === '/notes/defer-reminders') {
+      const nextWorkDay = nextWorkDayIso(fx.today, [1, 2, 3, 4, 5], [])
+      const [y, m, d] = nextWorkDay.split('-').map(Number)
+      const nextRemindAt = formatJiraDcTimestamp(new Date(y!, (m ?? 1) - 1, d ?? 1, 9, 0, 0, 0))
+      const noteIds: string[] = []
+      demoNotes = demoNotes.map((n) => {
+        if (isNoteReminderPendingToday(n, fx.today)) {
+          noteIds.push(n.id)
+          return {
+            ...n,
+            remindAt: nextRemindAt,
+            reminderFired: false,
+            targetDate: n.targetDate <= fx.today ? nextWorkDay : n.targetDate,
+            updatedAt: new Date().toISOString(),
+          }
+        }
+        return n
+      })
+      demoRemindersDeferred = true
+      res.json({
+        ok: true,
+        deferredCount: Math.max(noteIds.length, 1),
+        nextWorkDay,
+        nextRemindAt,
+        noteIds,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/notes/attachments') {
+      try {
+        const body = (req.body ?? {}) as { noteId?: string | null; mimeType?: string; dataBase64?: string; alt?: string }
+        const parsed = parseNoteAttachmentPayload({
+          noteId: body.noteId,
+          mimeType: body.mimeType,
+          dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
+          alt: body.alt,
+        })
+        const filename = buildAttachmentFilename(parsed.safeNoteId, parsed.ext, Date.now())
+        demoAttachments.set(filename, { mimeType: parsed.mimeType, buffer: parsed.buffer })
+        const url = `/api/notes/attachments/${filename}`
+        res.json({
+          ok: true,
+          filename,
+          url,
+          markdown: `![${parsed.alt}](${url})`,
+          mimeType: parsed.mimeType,
+          sizeBytes: parsed.buffer.length,
+        })
+      } catch (error) {
+        if (error instanceof ApiError) {
+          res.status(error.status).json({ error: error.message, detail: error.detail ?? null, status: error.status })
+          return
+        }
+        throw error
+      }
+      return
+    }
+    const noteAttachmentMatch = p.match(/^\/notes\/attachments\/([^/]+)$/)
+    if (method === 'GET' && noteAttachmentMatch) {
+      const decoded = safeDecode(noteAttachmentMatch[1]!) ?? ''
+      try {
+        const { filename } = assertSafeAttachmentFilename(decoded)
+        const stored = demoAttachments.get(filename)
+        if (!stored) {
+          res.status(404).json({ error: 'Không tìm thấy ảnh đính kèm', detail: null, status: 404 })
+          return
+        }
+        res.setHeader('Content-Type', stored.mimeType)
+        res.setHeader('X-Content-Type-Options', 'nosniff')
+        res.setHeader('Cache-Control', 'private, max-age=86400')
+        res.send(stored.buffer)
+      } catch (error) {
+        if (error instanceof ApiError) {
+          res.status(error.status).json({ error: error.message, detail: null, status: error.status })
+          return
+        }
+        throw error
+      }
+      return
+    }
     if (method === 'POST' && p === '/notes/reorder') {
       const orderedIds = Array.isArray((req.body as { orderedIds?: unknown })?.orderedIds)
         ? ((req.body as { orderedIds: string[] }).orderedIds)
@@ -763,7 +858,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       res.json(updated)
       return
     }
-    if (method === 'POST' && p === '/task-pack/append-note') {
+    if (method === 'POST' && (p === '/task-pack/append-note' || p === '/taskpack/append-note')) {
       const body = (req.body ?? {}) as { folderKey?: string; targetFile?: 'spec.md' | 'kickoff-prompt.md'; title?: string; body?: string }
       const safeTitle = redactText((body.title ?? '').trim())
       const safeBody = redactText((body.body ?? '').trim())
@@ -868,11 +963,93 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     }
     if (method === 'GET' && p === '/wip-snapshots') {
       res.json({
-        snapshots: fx.wipSnapshots,
+        snapshots: demoWipSnapshots,
         liveRepos: fx.health.repos,
-        runningTaskTimer: fx.timers[0] ?? null,
-        runningNoteTimer: fx.notes[0] ?? null,
+        runningTaskTimer: demoTimersStopped ? null : (fx.timers[0] ?? null),
+        runningNoteTimer: demoTimersStopped ? null : (demoNotes.find((n) => n.running) ?? null),
       })
+      return
+    }
+    if (method === 'POST' && p === '/wip-snapshots') {
+      const body = (req.body ?? {}) as { taskKey?: string | null; checkpoint?: string; repoIds?: string[] }
+      const nowIso = new Date().toISOString()
+      const taskKey = body.taskKey ? body.taskKey.trim().toUpperCase() : 'ACME-1042'
+      const checkpoint = (body.checkpoint ?? '').trim() || 'Tạm cất cuối ngày trước khi đóng máy'
+      const targetRepoIds = Array.isArray(body.repoIds) && body.repoIds.length > 0 ? new Set(body.repoIds) : null
+      const reposForSnap = fx.health.repos
+        .filter((r) => !targetRepoIds || targetRepoIds.has(r.id))
+        .map((r) => ({
+          repoId: r.id,
+          repoName: r.name,
+          path: r.path,
+          branch: r.branch || 'feat/ACME-1042-inventory-receipt',
+          hadDirtyChanges: demoDirtyRepoIds.has(r.id),
+          stashRef: demoDirtyRepoIds.has(r.id) ? 'demo-stash-1' : null,
+          stashMessage: demoDirtyRepoIds.has(r.id) ? `dev-orchestrator-wip:demo - ${checkpoint}` : null,
+          dirtyFilesCount: demoDirtyRepoIds.has(r.id) ? 2 : 0,
+          dirtyFiles: demoDirtyRepoIds.has(r.id) ? [' M src/services/receipt.service.ts', '?? tmp.spec.ts'] : [],
+          includedUntracked: true,
+        }))
+      for (const r of reposForSnap) {
+        demoDirtyRepoIds.delete(r.repoId)
+      }
+      const breadcrumbId = `note-demo-bc-${Date.now().toString(36)}`
+      demoNotes = [
+        {
+          id: breadcrumbId,
+          title: checkpoint,
+          body: `**Tạm cất WIP (Demo)**\n- **${reposForSnap[0]?.repoName ?? 'acme-core-api'}**: \`${reposForSnap[0]?.branch ?? 'feat/ACME-1042'}\``,
+          category: 'todo',
+          status: 'todo',
+          scope: taskKey ? 'task' : 'daybook',
+          kind: 'breadcrumb',
+          pinned: true,
+          linkedIssueKey: taskKey,
+          targetMemberUsername: null,
+          tags: ['wip', 'checkpoint'],
+          checklist: [],
+          trackedSeconds: 0,
+          runningSince: null,
+          remindAt: null,
+          reminderFired: false,
+          targetDate: fx.today,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          completedAt: null,
+          loggedToWorklog: false,
+          queuedForWorklog: false,
+          sortOrder: -demoNotes.length - 1,
+          archived: false,
+          gitContext: {
+            branch: reposForSnap[0]?.branch ?? 'feat/ACME-1042-inventory-receipt',
+            repoName: reposForSnap[0]?.repoName ?? 'acme-core-api',
+            dirtyFiles: reposForSnap[0]?.dirtyFiles ?? [],
+          },
+          debugRecipe: null,
+          secretWarnings: [],
+          sensitiveRedacted: false,
+          mdRelativePath: null,
+          overdueDays: 0,
+          displaySeconds: 0,
+          running: false,
+        },
+        ...demoNotes,
+      ]
+      const snap = {
+        id: `wip-demo-${Date.now().toString(36)}`,
+        taskKey,
+        label: `${taskKey} · ${checkpoint.slice(0, 60)}`,
+        checkpoint,
+        createdAt: nowIso,
+        status: 'saved' as const,
+        restoredAt: null,
+        pausedTaskTimerKey: null,
+        pausedNoteTimerId: null,
+        breadcrumbNoteId: breadcrumbId,
+        repos: reposForSnap,
+      }
+      demoWipSnapshots = [snap, ...demoWipSnapshots]
+      res.json(snap)
       return
     }
     if (method === 'GET' && p === '/git/conflicts/last') {
@@ -884,12 +1061,47 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
     if (method === 'GET' && p === '/shutdown/status') {
+      const nextWorkDay = nextWorkDayIso(fx.today, [1, 2, 3, 4, 5], [])
+      const demoRepos = fx.health.repos.map((r) => {
+        const isDirty = demoDirtyRepoIds.has(r.id)
+        return {
+          ...r,
+          dirty: isDirty,
+          dirtyFiles: isDirty ? [' M src/services/receipt.service.ts', ' M src/dto/receipt.dto.ts'] : [],
+          lastConflict: null,
+        }
+      })
+      const dirtyRepoCount = demoRepos.filter((r) => r.dirty).length
+      const runningTimers = demoTimersStopped
+        ? []
+        : [{ kind: 'note' as const, id: demoNotes[0]?.id ?? 'note-demo-1', label: demoNotes[0]?.title ?? 'Debug Batch Receipt' }]
+      const realPendingReminders = demoNotes
+        .filter((n) => isNoteReminderPendingToday(n, fx.today))
+        .map((n) => ({
+          id: n.id,
+          title: n.title,
+          remindAt: n.remindAt ?? '',
+          linkedIssueKey: n.linkedIssueKey,
+        }))
+      const pendingReminders =
+        demoRemindersDeferred
+          ? realPendingReminders
+          : realPendingReminders.length > 0
+            ? realPendingReminders
+            : [
+                {
+                  id: 'note-demo-rem-1',
+                  title: 'Nhắc review PR idempotency guard với QA',
+                  remindAt: `${fx.today}T16:30:00.000+0700`,
+                  linkedIssueKey: 'ACME-1042',
+                },
+              ]
       res.json({
         date: fx.today,
-        nextWorkDay: fx.today,
+        nextWorkDay,
         allClear: false,
-        repos: fx.health.repos.map((r) => ({ ...r, lastConflict: null })),
-        dirtyRepoCount: 0,
+        repos: demoRepos,
+        dirtyRepoCount,
         unpushedRepoCount: 2,
         logwork: {
           ok: true,
@@ -899,8 +1111,62 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
           complete: false,
           error: null,
         },
-        runningTimers: [{ kind: 'note', id: 'note-demo-1', label: fx.notes[0]!.title }],
+        runningTimers,
+        pendingReminders,
         existingCheckpoint: null,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/shutdown/stop-timers') {
+      const stoppedCount = demoTimersStopped ? 0 : 1
+      demoTimersStopped = true
+      demoNotes = demoNotes.map((n) => (n.running ? { ...n, running: false, runningSince: null } : n))
+      res.json({
+        ok: true,
+        stoppedCount,
+        stoppedTimers: stoppedCount > 0 ? [{ kind: 'note', id: demoNotes[0]?.id ?? 'note-demo-1', label: demoNotes[0]?.title ?? 'Demo Timer' }] : [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/shutdown/defer-reminders') {
+      const nextWorkDay = nextWorkDayIso(fx.today, [1, 2, 3, 4, 5], [])
+      const [y, m, d] = nextWorkDay.split('-').map(Number)
+      const nextRemindAt = formatJiraDcTimestamp(new Date(y!, (m ?? 1) - 1, d ?? 1, 9, 0, 0, 0))
+      const noteIds: string[] = []
+      demoNotes = demoNotes.map((n) => {
+        if (isNoteReminderPendingToday(n, fx.today)) {
+          noteIds.push(n.id)
+          return {
+            ...n,
+            remindAt: nextRemindAt,
+            reminderFired: false,
+            targetDate: n.targetDate <= fx.today ? nextWorkDay : n.targetDate,
+            updatedAt: new Date().toISOString(),
+          }
+        }
+        return n
+      })
+      const deferredCount = demoRemindersDeferred ? noteIds.length : Math.max(noteIds.length, 1)
+      demoRemindersDeferred = true
+      res.json({
+        ok: true,
+        deferredCount,
+        nextWorkDay,
+        nextRemindAt,
+        noteIds,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/shutdown/complete') {
+      const nextWorkDay = nextWorkDayIso(fx.today, [1, 2, 3, 4, 5], [])
+      const stoppedCount = demoTimersStopped ? 0 : 1
+      demoTimersStopped = true
+      res.json({
+        ok: true,
+        date: fx.today,
+        nextWorkDay,
+        stoppedCount,
+        checkpointNote: null,
       })
       return
     }
