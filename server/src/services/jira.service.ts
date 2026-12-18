@@ -6,7 +6,7 @@ import { redactText } from '../utils/secret-guard'
 import { withActiveSubmission } from '../utils/active-submissions'
 import { buildMyTasksJql } from '../utils/jql'
 import { htmlToMarkdown } from '../utils/markdown'
-import { slugify } from '../utils/slugify'
+import { buildBranchSlug } from '../utils/slugify'
 import { jiraStartedLocalDate, localDateString } from '../utils/jira-time'
 import {
   countRemainingWorkDays,
@@ -515,7 +515,7 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
   const summary = toSummary(issue)
   const parentSummary = parentIssue ? toSummary(parentIssue) : null
   const branchType: 'feature' | 'bugfix' = /bug/i.test(summary.issueType) ? 'bugfix' : 'feature'
-  const slug = slugify(summary.summary) || 'task'
+  const slug = buildBranchSlug(summary.summary, { issueKey: summary.key }) || 'task'
   const suggestedBranch = `${branchType}/${summary.key}-${slug}`
   const viaEpicLink = Boolean(epicFromLinks && parentSummary?.key === epicFromLinks)
   const folderKey = resolveFolderKey(
