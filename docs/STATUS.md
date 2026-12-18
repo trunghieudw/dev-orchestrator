@@ -1,12 +1,12 @@
 # Project Status
 
-This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.5`**) and what remains planned for upcoming releases.
+This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.6`**) and what remains planned for upcoming releases.
 
 ---
 
-## Verified & Shipped on `main` (`v1.2.5` Stable — Latest)
+## Verified & Shipped on `main` (`v1.2.6` Stable — Latest)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**448/448 tests passing across 122 suites**: 272 server + 132 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**474/474 tests passing across 127 suites**: 278 server + 152 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
 
 | Area | Status | Notes |
 |---|---|---|
@@ -17,6 +17,7 @@ All capabilities below are implemented across `server/src/`, `client/src/`, `des
 | **Polish, Showcase & Docs (`v1.1.0`: `DO-007`, `DO-009`, `DO-026`)** | Shipped | Refreshed 4 clean `ACME-1042` showcase screenshots + `social-preview.png`, verified doc links (`README.md`, `install-guide.md`, `documentation-map.md`), 10 standardized GitHub Topics, consolidated `+0700` worklog timestamp normalization & round-trip test |
 | **Leader Execution Cockpit (`v1.2.0` Phase 1–3: `DO-010` → `DO-018`)** | Shipped | `/rest/api/2/mypermissions?projectKey=<KEY>` 3-tier capability detection, Team Hub, BA Triage Queue, Capacity Radar, Team Logwork 9h Compliance, Bottleneck & Stale Radar, `Needs Leader Action` filter, Standup/EOD Digest 1-click, Scope Creep & Sprint Health Bar, external QA handoff tracking (`WAS IN` + fallback) & open-sprint toggle |
 | **Execution Notebook (`v1.2.5`: `DO-034` → `DO-038`)** | Shipped | Unified `Dev Notes` & `Quick Note` (`Ctrl+Alt+N` global hotkey window on Windows, `NotesContext`), Grok Build `SlidingTabs` lifecycle (`Hôm nay` / `Theo Task` / `Sổ tay` / `Lưu trữ`), `DevNote` v2 schema with 1-way `.md` export under `data/notes/`, Vietnamese accent-insensitive RAM FTS, Context Switch Breadcrumbs, 1-click Task Pack / Worklog / QA links, 2-level Secret Guard (`secret-guard.ts`), `DevNotesIcon` Slash Note Card |
+| **Execution Assistant & Daily QoL (`v1.2.6`: `DO-042` → `DO-047`)** | Shipped | Local Zero-Chat Co-Pilot Engine (`note-assistant.ts`), Slash Action Commands (`/log`, `/qa`, `/pack`, `/find`), `onPaste` Smart Intake (checklist `- [ ]`, stacktrace Debug template, Secret Guard), `ExecutionAssistantWidget` on `OverviewPage`, `ShutdownCheckModal` 1-Click Fix, `Ctrl+V` screenshot attachments (`data/notes/attachments/`), `[[KEY-123]]` reverse Backlinks, and Workspace `US (Story)` / `Sub-task` / `Task` / `Bug` badges + `Ẩn US` filter & logwork guard |
 | **Electron Desktop & App Update UX (`DO-041`)** | Shipped | NSIS Windows `.exe`, embedded `index.cjs`, Boot Watchdog, System Tray & DND, `electron-updater` (`Stable | Beta` channels, `deferred-busy` Jira submission lock, `installLaterOnQuit`, `justUpdatedFromVersion` welcome banner, direct update & install-over across `AboutModal`, `UpdateChangelogModal`, `OverviewPage`, `Sidebar`, `Settings`, and `StorageGuardScreen`) |
 | **Release Tooling & CI** | Shipped | `scripts/sign-and-hash.ps1`, `scripts/verify-zero-leak.mjs`, GitHub Actions CI (`windows-latest`), `.github/workflows/release.yml` (Authenticode `.pfx`, `SHA256SUMS.txt`, GitHub Release publish) & GitHub Pages `latest-release.json` |
 
