@@ -71,7 +71,7 @@ import {
   type LiveNotificationAlert,
 } from './notification-inbox'
 import { isTypingTarget } from './notes'
-import { jiraStatusTone } from './semantic'
+import { issueTypeMeta, jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
 import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, LeaderCapabilities, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
@@ -1218,17 +1218,30 @@ function AppContent() {
                       <span className="key" title={selectedKey}>{selectedKey}</span>
                       {(() => {
                         const matchedDone = doneItems.find((item) => item.key === selectedKey)
+                        const rawType =
+                          context?.issue.key === selectedKey ? context.issue.issueType : matchedDone?.issueType
+                        const isSubtask = context?.issue.key === selectedKey ? context.issue.subtask : false
+                        const typeMeta = rawType ? issueTypeMeta(rawType, isSubtask) : null
                         const statusText =
                           context?.issue.key === selectedKey ? context.issue.status : matchedDone?.statusName ?? ''
                         const statusCat =
                           context?.issue.key === selectedKey
                             ? context.issue.statusCategory
                             : matchedDone?.statusCategory ?? 'unknown'
-                        return statusText ? (
-                          <StatusBadge tone={jiraStatusTone(statusText, statusCat)} surface="white">
-                            {statusText}
-                          </StatusBadge>
-                        ) : null
+                        return (
+                          <>
+                            {typeMeta ? (
+                              <StatusBadge tier={typeMeta.tier} tone={typeMeta.tone} surface="white" title={typeMeta.hint}>
+                                {typeMeta.label}
+                              </StatusBadge>
+                            ) : null}
+                            {statusText ? (
+                              <StatusBadge tone={jiraStatusTone(statusText, statusCat)} surface="white">
+                                {statusText}
+                              </StatusBadge>
+                            ) : null}
+                          </>
+                        )
                       })()}
                     </div>
                     <SlidingTabs
@@ -1296,6 +1309,19 @@ function AppContent() {
                       >
                         <Copy size={12} strokeWidth={1.5} />
                       </button>
+                      {(() => {
+                        const typeMeta = issueTypeMeta(context.issue.issueType, context.issue.subtask)
+                        return (
+                          <StatusBadge
+                            tier={typeMeta.tier}
+                            tone={typeMeta.tone}
+                            surface="white"
+                            title={typeMeta.hint}
+                          >
+                            {typeMeta.label}
+                          </StatusBadge>
+                        )
+                      })()}
                       <StatusBadge
                         tone={jiraStatusTone(context.issue.status, context.issue.statusCategory)}
                         surface="white"
@@ -1437,6 +1463,8 @@ function AppContent() {
                       taskKey={context.issue.key}
                       summary={context.issue.summary}
                       issueUrl={context.issue.url}
+                      issueType={context.issue.issueType}
+                      subtask={context.issue.subtask}
                       currentUser={currentUser}
                       timer={timersByKey[context.issue.key] ?? null}
                       onNotify={notify}

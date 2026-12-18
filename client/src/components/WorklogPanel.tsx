@@ -1,4 +1,4 @@
-import { AudioLines, Check, ClipboardCheck, Copy, ExternalLink, GitCompareArrows, Loader2, Logs, Pause, Pencil, Play, RotateCcw, Search, Send, Trash2, UserCheck, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, Check, ClipboardCheck, Copy, ExternalLink, GitCompareArrows, Loader2, Logs, Pause, Pencil, Play, RotateCcw, Search, Send, Trash2, UserCheck, X } from 'lucide-react'
 import { DevNotesIcon } from './DevNotesIcon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNotesContext } from '../contexts/NotesContext'
@@ -19,7 +19,7 @@ import type { AssigneeTarget, ConflictCheckResponse, CurrentJiraUser, IssueHando
 import { buildSuggestedComment } from '../../../server/src/utils/commit-comment'
 import { resolvePostWorklogRule, sameJiraUser, shouldAutoSetEstimate } from '../../../server/src/utils/handoff-rules'
 import { formatSecondsToDuration, parseJiraStarted, roundUpToQuarterSeconds, tryParseDuration } from '../../../server/src/utils/jira-time'
-import { estimateBarTone, jiraStatusTone, type EstimateBarTone } from '../semantic'
+import { estimateBarTone, issueTypeMeta, jiraStatusTone, type EstimateBarTone } from '../semantic'
 import { toSafeHttpUrl } from '../utils/safe-url'
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { ConfirmModal } from './ConfirmModal'
@@ -48,6 +48,8 @@ type Props = {
   taskKey: string
   summary: string
   issueUrl: string
+  issueType?: string
+  subtask?: boolean
   currentUser: CurrentJiraUser | null
   timer: TimerView | null
   onNotify: (message: string, tone: 'ok' | 'err') => void
@@ -146,7 +148,7 @@ function toAssigneeTarget(user: WorklogAuthor): AssigneeTarget {
   }
 }
 
-export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, onNotify, onTimersChange, onLogged, onConflictChecked, onOpenConflictModal, injectedNote, submitPrimary = true }: Props) {
+export function WorklogPanel({ taskKey, summary, issueUrl, issueType, subtask, currentUser, timer, onNotify, onTimersChange, onLogged, onConflictChecked, onOpenConflictModal, injectedNote, submitPrimary = true }: Props) {
   const { activeNotes } = useNotesContext()
   const taskNotes = useMemo(
     () => activeNotes.filter((n) => n.linkedIssueKey === taskKey && n.status !== 'done'),
@@ -565,6 +567,10 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
     }
   }
 
+  const effectiveIssueType = issueMeta?.issueType ?? issueType ?? ''
+  const effectiveSubtask = issueMeta?.subtask ?? subtask ?? false
+  const resolvedTypeMeta = effectiveIssueType ? issueTypeMeta(effectiveIssueType, effectiveSubtask) : null
+
   return (
     <form
       className="pane"
@@ -663,7 +669,24 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
         </section>
 
         <section className="panel space-y-3 p-3">
-          <h2 className="section-title">Worklog</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="section-title">Worklog</h2>
+            {resolvedTypeMeta ? (
+              <StatusBadge tier={resolvedTypeMeta.tier} tone={resolvedTypeMeta.tone} surface="white" title={resolvedTypeMeta.hint}>
+                {resolvedTypeMeta.label}
+              </StatusBadge>
+            ) : null}
+          </div>
+          {resolvedTypeMeta?.isParentContainer ? (
+            <div className="flex items-start gap-2 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E]">
+              <AlertTriangle size={15} strokeWidth={1.6} className="mt-0.5 shrink-0 text-[#D97706]" />
+              <span>
+                <strong>Lưu ý loại issue:</strong> <strong>{taskKey}</strong> là{' '}
+                <strong>{resolvedTypeMeta.label}</strong> — thông thường chỉ làm và logwork trên{' '}
+                <strong>Sub-task / Task / Bug</strong>. Kiểm tra lại trước khi bấm Logwork.
+              </span>
+            </div>
+          ) : null}
           <label className="label">
             Thời gian
             <input
@@ -987,6 +1010,14 @@ export function WorklogPanel({ taskKey, summary, issueUrl, currentUser, timer, o
 
           {issueMeta ? (
             <div className="inset flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-2 text-[11.5px] text-[#52525B]">
+              {resolvedTypeMeta ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>Loại:</span>
+                  <StatusBadge tier={resolvedTypeMeta.tier} tone={resolvedTypeMeta.tone} surface="white">
+                    {resolvedTypeMeta.label}
+                  </StatusBadge>
+                </span>
+              ) : null}
               <span className="inline-flex items-center gap-1.5">
                 <span>Trạng thái:</span>
                 <StatusBadge tone={jiraStatusTone(issueMeta.statusName ?? '', issueMeta.statusCategory ?? null)} surface="white">
