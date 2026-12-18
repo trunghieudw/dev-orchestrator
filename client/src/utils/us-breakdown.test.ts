@@ -8,10 +8,14 @@ import {
   evaluateBreakdownSyncPoll,
   findPotentialDuplicateSubtask,
   inferDefaultScopesFromContext,
+  mergeBreakdownDraftRows,
   parseBreakdownAgentOutput,
   redactDraftRowSecrets,
   shouldMarkSyncHashApplied,
   shouldTriggerAutoCreateFromSync,
+  splitBreakdownDraftRow,
+  splitEstimateString,
+  sumEstimateStrings,
 } from './us-breakdown'
 
 function sampleContext(): TaskContext {
@@ -277,5 +281,90 @@ describe('client us-breakdown utilities', () => {
       findPotentialDuplicateSubtask('[FE] Add receipt approval drawer and batch filters', sampleContext().subtasks ?? [])?.key,
       'ACME-1051',
     )
+  })
+
+  it('merges selected draft rows (combining descriptions + summing estimates) and splits a row cleanly in half', () => {
+    assert.equal(sumEstimateStrings(['2h', '1h 30m', '45m']), '4h 15m')
+    assert.deepEqual(splitEstimateString('4h'), ['2h', '2h'])
+    assert.deepEqual(splitEstimateString('3h'), ['1h 30m', '1h 30m'])
+    assert.deepEqual(splitEstimateString('45m'), ['30m', '15m'])
+    assert.deepEqual(splitEstimateString('30m'), ['15m', '15m'])
+    assert.deepEqual(splitEstimateString('20m'), ['15m', '15m'])
+    assert.deepEqual(splitEstimateString('15m'), ['15m', '15m'])
+    assert.deepEqual(splitEstimateString('10m'), ['10m', '10m'])
+    assert.deepEqual(splitEstimateString(''), ['', ''])
+    assert.deepEqual(splitEstimateString('0m'), ['', ''])
+    assert.equal(splitEstimateString('15m').includes('0m'), false)
+    assert.equal(splitEstimateString('10m').includes('0m'), false)
+
+    const parsed = parseBreakdownAgentOutput(
+      JSON.stringify({
+        subtasks: [
+          {
+            scope: 'BE',
+            summary: '[BE] Add validation DTO',
+            description: '- [ ] Validate header\n- [ ] Validate payload',
+            originalEstimate: '2h',
+            labels: ['be'],
+          },
+          {
+            scope: 'BE',
+            summary: '[BE] Add unit tests for receipt service',
+            description: '- [ ] Happy path\n- [ ] Duplicate lot error',
+            originalEstimate: '1h 30m',
+            labels: ['test'],
+          },
+          {
+            scope: 'FE',
+            summary: '[FE] Render error toast',
+            description: '- [ ] Show inline toast',
+            originalEstimate: '1h',
+          },
+        ],
+      }),
+    )
+    assert.equal(parsed.ok, true)
+    if (!parsed.ok) return
+
+    const rowA = parsed.items[0]!
+    const rowB = parsed.items[1]!
+    const rowC = parsed.items[2]!
+
+    const merged = mergeBreakdownDraftRows(parsed.items, [rowA.id, rowB.id])
+    assert.ok(merged.mergedId)
+    assert.equal(merged.rows.length, 2)
+    assert.equal(merged.rows[0]!.originalEstimate, '3h 30m')
+    assert.match(merged.rows[0]!.summary, /^\[BE\]/)
+    assert.match(merged.rows[0]!.description, /### 1\. \[BE\] Add validation DTO/)
+    assert.match(merged.rows[0]!.description, /### 2\. \[BE\] Add unit tests/)
+    assert.deepEqual(merged.rows[0]!.labels, ['be', 'test'])
+    assert.equal(merged.rows[1]!.id, rowC.id)
+
+    const split = splitBreakdownDraftRow(merged.rows, merged.mergedId!)
+    assert.ok(split.splitIds)
+    assert.equal(split.rows.length, 3)
+    assert.match(split.rows[0]!.summary, /\(Phần 1\)$/)
+    assert.match(split.rows[1]!.summary, /\(Phần 2\)$/)
+    assert.equal(split.rows[0]!.originalEstimate, '1h 45m')
+    assert.equal(split.rows[1]!.originalEstimate, '1h 45m')
+    assert.equal(split.rows[2]!.id, rowC.id)
+
+    // Splitting a tiny (15m) or empty-estimate row never produces "0m"
+    const tinyParsed = parseBreakdownAgentOutput(
+      JSON.stringify({
+        subtasks: [
+          { scope: 'FE', summary: '[FE] Tweak icon', description: 'Minor fix', originalEstimate: '15m' },
+          { scope: 'BE', summary: '[BE] Investigate log', description: 'Check logs' },
+        ],
+      }),
+    )
+    assert.equal(tinyParsed.ok, true)
+    if (!tinyParsed.ok) return
+    const splitTiny = splitBreakdownDraftRow(tinyParsed.items, tinyParsed.items[0]!.id)
+    assert.equal(splitTiny.rows[0]!.originalEstimate, '15m')
+    assert.equal(splitTiny.rows[1]!.originalEstimate, '15m')
+    const splitEmpty = splitBreakdownDraftRow(tinyParsed.items, tinyParsed.items[1]!.id)
+    assert.equal(splitEmpty.rows[1]!.originalEstimate, '')
+    assert.equal(splitEmpty.rows[2]!.originalEstimate, '')
   })
 })

@@ -9,11 +9,13 @@ import {
   FolderSync,
   ListTree,
   Loader2,
+  Merge,
   Plus,
   Radio,
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Split,
   Square,
   Trash2,
   UserCheck,
@@ -50,11 +52,13 @@ import {
   findPotentialDuplicateSubtask,
   formatHoursCompact,
   inferDefaultScopesFromContext,
+  mergeBreakdownDraftRows,
   parseBreakdownAgentOutput,
   redactDraftRowSecrets,
   scanDraftRowSecrets,
   shouldMarkSyncHashApplied,
   shouldTriggerAutoCreateFromSync,
+  splitBreakdownDraftRow,
   type BreakdownDraftRow,
   type BreakdownScope,
 } from '../utils/us-breakdown'
@@ -615,6 +619,30 @@ export function UsBreakdownPanel({
   function handleMaskAllSecrets() {
     setRows((current) => current.map((row) => (row.secretWarnings.length > 0 ? redactDraftRowSecrets(row) : row)))
     onNotify('Đã che toàn bộ chuỗi nhạy cảm trong danh sách Sub-task', 'ok')
+  }
+
+  function handleMergeSelectedRows() {
+    const selectedIds = rows
+      .filter((row) => !row.createdKey && row.selected)
+      .map((row) => row.id)
+    if (selectedIds.length < 2) return
+    const merged = mergeBreakdownDraftRows(rows, selectedIds, existingSubtasks)
+    if (!merged.mergedId) return
+    setRows(merged.rows)
+    setExpandedRowIds((current) => ({ ...current, [merged.mergedId!]: true }))
+    onNotify(`Đã gộp ${selectedIds.length} dòng thành 1 Sub-task (tự ghép mô tả & cộng dồn estimate)`, 'ok')
+  }
+
+  function handleSplitRow(rowId: string) {
+    const split = splitBreakdownDraftRow(rows, rowId, existingSubtasks)
+    if (!split.splitIds) return
+    setRows(split.rows)
+    setExpandedRowIds((current) => ({
+      ...current,
+      [split.splitIds![0]]: true,
+      [split.splitIds![1]]: true,
+    }))
+    onNotify('Đã tách đôi dòng thành 2 Sub-task (tự chia đôi estimate & mô tả)', 'ok')
   }
 
   const pendingRows = useMemo(() => rows.filter((row) => !row.createdKey), [rows])
@@ -1228,7 +1256,19 @@ export function UsBreakdownPanel({
                     {totalSelectedHours > 0 ? ` · Tổng ~${formatHoursCompact(totalSelectedHours)}` : ''}
                   </span>
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {pendingRows.filter((row) => row.selected).length >= 2 ? (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleMergeSelectedRows}
+                      className="btn btn-xs btn-soft"
+                      title="Gộp các dòng đang chọn thành 1 Sub-task (tự ghép mô tả & cộng dồn estimate)"
+                    >
+                      <Merge size={12} strokeWidth={1.5} />
+                      <span>Gộp {pendingRows.filter((row) => row.selected).length} dòng thành 1 Sub-task</span>
+                    </button>
+                  ) : null}
                   {createdRowsCount > 0 ? (
                     <button
                       type="button"
@@ -1317,6 +1357,18 @@ export function UsBreakdownPanel({
                           {expanded ? <ChevronDown size={12} strokeWidth={1.5} /> : <ChevronRight size={12} strokeWidth={1.5} />}
                           <span>Mô tả</span>
                         </button>
+                        {!isCreated ? (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => handleSplitRow(row.id)}
+                            className="btn btn-xs"
+                            title="Tách đôi dòng này thành 2 Sub-task (tự chia đôi estimate & checklist)"
+                          >
+                            <Split size={12} strokeWidth={1.5} />
+                            <span>Tách đôi</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           disabled={submitting}

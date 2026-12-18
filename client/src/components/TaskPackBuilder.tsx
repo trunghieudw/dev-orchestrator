@@ -26,8 +26,10 @@ import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
 import {
+  applyBranchPreset,
   baseBranchOptions,
   branchTypeOf,
+  buildBranchPresets,
   isValidBaseRef,
   latchExpandedRepos,
   mergeRepoForms,
@@ -1252,6 +1254,44 @@ export function TaskPackBuilder({
                       {status.invalidBranch ? (
                         <p className="mt-1 text-[11px] text-bad">Đúng dạng feature|bugfix|hotfix/KEY-123-slug</p>
                       ) : null}
+                      {(() => {
+                        const presets = buildBranchPresets(context, repo.branchType)
+                        if (presets.length === 0) return null
+                        const currentLen = repo.branchName.trim().length
+                        return (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] text-[var(--faint)]">Tên nhánh nhanh:</span>
+                            {presets.map((preset) => {
+                              const active = repo.branchName.trim() === preset.branchName
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  title={preset.title}
+                                  onClick={() =>
+                                    setRepos((current) =>
+                                      current.map((item) =>
+                                        item.id === repo.id ? applyBranchPreset(item, preset) : item,
+                                      ),
+                                    )
+                                  }
+                                  className={`btn btn-xs ${active ? 'btn-soft' : 'btn-ghost'}`}
+                                >
+                                  {preset.label}
+                                </button>
+                              )
+                            })}
+                            {currentLen > 55 ? (
+                              <span
+                                className="ml-auto text-[11px] tabular-nums text-[#B45309] dark:text-amber-300"
+                                title="Tên nhánh hơi dài — có thể bấm 'Siêu ngắn' hoặc 'Chung US' để rút gọn"
+                              >
+                                {currentLen} ký tự
+                              </span>
+                            ) : null}
+                          </div>
+                        )
+                      })()}
                       <div className="mt-2 grid items-center gap-2 md:grid-cols-[120px_1fr_auto]">
                         <label htmlFor={`base-branch-${repo.id}`} className="meta">
                           Tạo từ nhánh gốc
