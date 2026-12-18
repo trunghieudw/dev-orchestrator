@@ -603,6 +603,49 @@ export function shouldTriggerAutoCreateFromSync(input: {
   return true
 }
 
+/**
+ * Only lock a `.ai/tasks/` breakdown file hash in `<US-KEY>-breakdown-applied.json`
+ * once EVERY selected/pending row in the batch has succeeded (`failedCount === 0` and
+ * no pending rows remain). Partial success (e.g. 3/5 OK, 2 HTTP 400) intentionally
+ * leaves the hash unlocked so failed items can be fixed and retried cleanly.
+ */
+export function shouldMarkSyncHashApplied(input: {
+  createdCount: number
+  failedCount: number
+  remainingPendingCount: number
+}): boolean {
+  return input.createdCount > 0 && input.failedCount === 0 && input.remainingPendingCount === 0
+}
+
+export type BreakdownPollParseDecision =
+  | { action: 'retry_silent' }
+  | { action: 'show_error'; error: string }
+  | { action: 'loaded'; items: BreakdownDraftRow[]; warnings: string[] }
+
+/**
+ * Evaluate a polled `.ai/tasks/<folderKey>/<US-KEY>-breakdown-subtasks.json` payload.
+ * During background polling (`manual === false`), truncated/mid-write invalid JSON is
+ * ignored silently (`retry_silent`) so the watcher stays armed for the next 2.5s tick
+ * without flashing false error banners on the UI.
+ */
+export function evaluateBreakdownSyncPoll(
+  rawText: string,
+  options: {
+    manual: boolean
+    existingSubtasks?: readonly ExistingSubtaskSummary[]
+    applyPrefix?: boolean
+  },
+): BreakdownPollParseDecision {
+  const parsed = parseBreakdownAgentOutput(rawText, {
+    existingSubtasks: options.existingSubtasks,
+    applyPrefix: options.applyPrefix ?? true,
+  })
+  if (!parsed.ok) {
+    return options.manual ? { action: 'show_error', error: parsed.error } : { action: 'retry_silent' }
+  }
+  return { action: 'loaded', items: parsed.items, warnings: parsed.warnings }
+}
+
 export function buildSampleBreakdownJson(parentKey: string, scopes: readonly BreakdownScope[]): string {
   const wantBe = scopes.includes('BE') || scopes.length === 0
   const wantFe = scopes.includes('FE') || scopes.length === 0
