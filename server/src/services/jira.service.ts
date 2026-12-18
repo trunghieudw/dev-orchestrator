@@ -31,6 +31,22 @@ import {
   type PostWorklogRule,
 } from '../utils/handoff-rules'
 import { isDoneOrQaStatus, type AuditRange, type QaCommentInput } from '../utils/task-audit'
+import {
+  buildSubtaskCreateFields,
+  extractSubtaskIssueTypes,
+  formatJiraCreateError,
+  inspectSubtaskCreateFields,
+  isTimetrackingScreenError,
+  jiraEstimateToSeconds,
+  pickDefaultSubtaskIssueType,
+  type BulkCreateSubtasksResult,
+  type BulkSubtaskItemInput,
+  type BulkSubtaskItemResult,
+  type ExistingSubtaskSummary,
+  type RawCreateMetaField,
+  type RawJiraIssueTypeMeta,
+  type SubtaskCreateMeta,
+} from '../utils/us-breakdown'
 import { recordLocalMutation } from './jira-sync.service'
 
 const SEARCH_FIELDS = [
@@ -45,7 +61,7 @@ const SEARCH_FIELDS = [
   'updated',
 ].join(',')
 
-const ISSUE_FIELDS = `${SEARCH_FIELDS},description,attachment`
+const ISSUE_FIELDS = `${SEARCH_FIELDS},description,attachment,subtasks,project`
 
 type JiraAttachmentRaw = {
   id?: string | number
@@ -70,12 +86,22 @@ type JiraLink = {
   outwardIssue?: JiraIssueRef
 }
 
+type JiraSubtaskRaw = {
+  key?: string
+  fields?: {
+    summary?: string
+    status?: { name?: string; statusCategory?: { key?: string; name?: string } }
+    issuetype?: { name?: string; subtask?: boolean }
+  }
+}
+
 type JiraIssue = {
   key: string
   fields: {
     summary?: string
     description?: string | null
     updated?: string
+    project?: { key?: string; name?: string }
     status?: { name?: string; statusCategory?: { key?: string; name?: string } }
     issuetype?: { name?: string; subtask?: boolean }
     priority?: { name?: string } | null
@@ -84,6 +110,7 @@ type JiraIssue = {
     components?: Array<{ name?: string }>
     timetracking?: { originalEstimate?: string; remainingEstimate?: string }
     attachment?: JiraAttachmentRaw[]
+    subtasks?: JiraSubtaskRaw[]
   }
   renderedFields?: { description?: string }
 }
@@ -121,6 +148,7 @@ export type TaskAttachment = {
 export type TaskContext = {
   issue: TaskSummary & { descriptionMarkdown: string; attachments: TaskAttachment[] }
   parent: (TaskSummary & { descriptionMarkdown: string; attachments: TaskAttachment[] }) | null
+  subtasks: ExistingSubtaskSummary[]
   folderKey: string
   branchType: 'feature' | 'bugfix'
   suggestedBranch: string
@@ -170,6 +198,28 @@ function issueUrl(key: string): string {
 
 function estimateOf(issue: JiraIssue): string | null {
   return issue.fields.timetracking?.originalEstimate || issue.fields.timetracking?.remainingEstimate || null
+}
+
+function extractExistingSubtasks(
+  rawList: JiraSubtaskRaw[] | undefined,
+  makeUrl: (key: string) => string = issueUrl,
+): ExistingSubtaskSummary[] {
+  const out: ExistingSubtaskSummary[] = []
+  const seen = new Set<string>()
+  for (const item of rawList ?? []) {
+    const key = (item.key ?? '').trim().toUpperCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      key,
+      summary: (item.fields?.summary ?? '').trim(),
+      status: (item.fields?.status?.name ?? '').trim(),
+      statusCategory: item.fields?.status?.statusCategory?.key ?? null,
+      issueType: (item.fields?.issuetype?.name ?? 'Sub-task').trim() || 'Sub-task',
+      url: makeUrl(key),
+    })
+  }
+  return out
 }
 
 function toSummary(issue: JiraIssue): TaskSummary {
@@ -509,6 +559,7 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
           attachments: extractImageAttachments(parentIssue?.fields.attachment),
         }
       : null,
+    subtasks: extractExistingSubtasks(issue.fields.subtasks),
     folderKey,
     branchType,
     suggestedBranch,
@@ -2088,4 +2139,410 @@ export async function getIssueAuditMeta(rawKey: string): Promise<{
   const mapped = mapAuditJiraIssue(issueRes.data)
   if (!mapped) throw new ApiError(404, `Không đọc được thông tin issue ${key}`)
   return { issue: mapped, currentUser }
+}
+
+export type SubtaskMetaIo = {
+  getParentIssue?: (key: string) => Promise<JiraIssue>
+  checkCreatePermission?: (projectKey: string) => Promise<boolean | null>
+  fetchCreateMetaSplitTypes?: (projectKey: string) => Promise<RawJiraIssueTypeMeta[] | null>
+  fetchCreateMetaSplitFields?: (projectKey: string, issueTypeId: string) => Promise<Record<string, RawCreateMetaField> | null>
+  fetchCreateMetaLegacy?: (projectKey: string) => Promise<RawJiraIssueTypeMeta[] | null>
+  fetchProjectFallback?: (projectKey: string) => Promise<{ issueTypes: RawJiraIssueTypeMeta[]; components: string[] } | null>
+  buildIssueUrl?: (key: string) => string
+}
+
+export type BulkSubtasksIo = SubtaskMetaIo & {
+  createIssue?: (fields: Record<string, unknown>) => Promise<{ status: number; data: unknown }>
+  setEstimate?: (issueKey: string, seconds: number) => Promise<string>
+  recordMutation?: typeof recordLocalMutation
+  runtimeSecrets?: () => string[]
+}
+
+async function defaultGetParentForSubtasks(key: string): Promise<JiraIssue> {
+  const res = await jiraClient().get<JiraIssue>(`/rest/api/2/issue/${encodeURIComponent(key)}`, {
+    params: { fields: 'summary,issuetype,priority,components,project,subtasks' },
+  })
+  if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  return res.data
+}
+
+async function defaultCheckCreatePermission(projectKey: string): Promise<boolean | null> {
+  try {
+    const res = await jiraClient().get<{
+      permissions?: Record<string, { havePermission?: boolean } | undefined>
+    }>('/rest/api/2/mypermissions', {
+      params: { projectKey, permissions: 'CREATE_ISSUES' },
+    })
+    if (res.status >= 400 || !res.data || typeof res.data !== 'object') return null
+    const perm = res.data.permissions?.CREATE_ISSUES
+    return typeof perm?.havePermission === 'boolean' ? perm.havePermission : null
+  } catch {
+    return null
+  }
+}
+
+async function defaultFetchCreateMetaSplitTypes(projectKey: string): Promise<RawJiraIssueTypeMeta[] | null> {
+  try {
+    const res = await jiraClient().get<{
+      values?: RawJiraIssueTypeMeta[]
+      issueTypes?: RawJiraIssueTypeMeta[]
+    }>(`/rest/api/2/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes`, {
+      params: { maxResults: 50 },
+    })
+    if (res.status >= 400 || !res.data || typeof res.data !== 'object') return null
+    const list = Array.isArray(res.data.values)
+      ? res.data.values
+      : Array.isArray(res.data.issueTypes)
+        ? res.data.issueTypes
+        : null
+    return list
+  } catch {
+    return null
+  }
+}
+
+async function defaultFetchCreateMetaSplitFields(
+  projectKey: string,
+  issueTypeId: string,
+): Promise<Record<string, RawCreateMetaField> | null> {
+  try {
+    const res = await jiraClient().get<{
+      values?: Array<{ fieldId?: string; key?: string; required?: boolean; name?: string; hasDefaultValue?: boolean; allowedValues?: Array<{ name?: string; value?: string }> }>
+      fields?: Array<{ fieldId?: string; key?: string; required?: boolean; name?: string; hasDefaultValue?: boolean; allowedValues?: Array<{ name?: string; value?: string }> }> | Record<string, RawCreateMetaField>
+    }>(`/rest/api/2/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes/${encodeURIComponent(issueTypeId)}`, {
+      params: { maxResults: 100 },
+    })
+    if (res.status >= 400 || !res.data || typeof res.data !== 'object') return null
+    if (res.data.fields && !Array.isArray(res.data.fields) && typeof res.data.fields === 'object') {
+      return res.data.fields
+    }
+    const list = Array.isArray(res.data.values)
+      ? res.data.values
+      : Array.isArray(res.data.fields)
+        ? res.data.fields
+        : null
+    if (!list) return null
+    const map: Record<string, RawCreateMetaField> = {}
+    for (const entry of list) {
+      const fid = (entry.fieldId ?? entry.key ?? '').trim()
+      if (!fid) continue
+      map[fid] = {
+        required: entry.required,
+        name: entry.name,
+        hasDefaultValue: entry.hasDefaultValue,
+        allowedValues: entry.allowedValues,
+      }
+    }
+    return map
+  } catch {
+    return null
+  }
+}
+
+async function defaultFetchCreateMetaLegacy(projectKey: string): Promise<RawJiraIssueTypeMeta[] | null> {
+  try {
+    const res = await jiraClient().get<{
+      projects?: Array<{ key?: string; issuetypes?: RawJiraIssueTypeMeta[] }>
+    }>('/rest/api/2/issue/createmeta', {
+      params: { projectKeys: projectKey, expand: 'projects.issuetypes.fields' },
+    })
+    if (res.status >= 400 || !res.data || typeof res.data !== 'object') return null
+    const project = (res.data.projects ?? []).find(
+      (p) => (p.key ?? '').toUpperCase() === projectKey.toUpperCase(),
+    ) ?? res.data.projects?.[0]
+    return Array.isArray(project?.issuetypes) ? project.issuetypes : null
+  } catch {
+    return null
+  }
+}
+
+async function defaultFetchProjectFallback(
+  projectKey: string,
+): Promise<{ issueTypes: RawJiraIssueTypeMeta[]; components: string[] } | null> {
+  try {
+    const res = await jiraClient().get<{
+      issueTypes?: RawJiraIssueTypeMeta[]
+      components?: Array<{ name?: string }>
+    }>(`/rest/api/2/project/${encodeURIComponent(projectKey)}`)
+    if (res.status >= 400 || !res.data || typeof res.data !== 'object') return null
+    return {
+      issueTypes: Array.isArray(res.data.issueTypes) ? res.data.issueTypes : [],
+      components: (res.data.components ?? []).map((c) => (c.name ?? '').trim()).filter(Boolean),
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function getSubtaskCreateMeta(rawParentKey: string, io: SubtaskMetaIo = {}): Promise<SubtaskCreateMeta> {
+  const parentKey = normalizeIssueKey(rawParentKey)
+  const parentIssue = await (io.getParentIssue ?? defaultGetParentForSubtasks)(parentKey)
+  const projectKey = (parentIssue.fields.project?.key ?? parentKey.split('-')[0] ?? '').trim().toUpperCase()
+  const parentSummary = (parentIssue.fields.summary ?? '').trim()
+  const parentIssueType = (parentIssue.fields.issuetype?.name ?? '').trim()
+  const inheritedComponents = (parentIssue.fields.components ?? []).map((c) => (c.name ?? '').trim()).filter(Boolean)
+  const inheritedPriority = parentIssue.fields.priority?.name?.trim() || null
+  const existingSubtasks = extractExistingSubtasks(parentIssue.fields.subtasks, io.buildIssueUrl ?? issueUrl)
+
+  if (parentIssue.fields.issuetype?.subtask) {
+    return {
+      projectKey,
+      parentKey,
+      parentSummary,
+      parentIssueType,
+      subtaskIssueTypes: [],
+      defaultIssueTypeId: null,
+      inheritedComponents,
+      inheritedPriority,
+      availableComponents: inheritedComponents,
+      availablePriorities: inheritedPriority ? [inheritedPriority] : [],
+      supportsTimetracking: false,
+      requiredCustomFields: [],
+      canCreate: false,
+      warning: `${parentKey} vốn đã là Sub-task — Jira không cho phép tạo Sub-task lồng bên trong Sub-task.`,
+      existingSubtasks,
+    }
+  }
+
+  const [permCheck, splitTypes] = await Promise.all([
+    (io.checkCreatePermission ?? defaultCheckCreatePermission)(projectKey),
+    (io.fetchCreateMetaSplitTypes ?? defaultFetchCreateMetaSplitTypes)(projectKey),
+  ])
+
+  let rawTypes: RawJiraIssueTypeMeta[] = []
+  let fieldsMap: Record<string, RawCreateMetaField> | undefined
+  let projectComponents: string[] = []
+
+  if (splitTypes && splitTypes.length > 0) {
+    rawTypes = splitTypes
+    const picked = pickDefaultSubtaskIssueType(extractSubtaskIssueTypes(rawTypes))
+    if (picked) {
+      const splitFields = await (io.fetchCreateMetaSplitFields ?? defaultFetchCreateMetaSplitFields)(projectKey, picked.id)
+      if (splitFields) fieldsMap = splitFields
+    }
+  } else {
+    const legacyTypes = await (io.fetchCreateMetaLegacy ?? defaultFetchCreateMetaLegacy)(projectKey)
+    if (legacyTypes && legacyTypes.length > 0) {
+      rawTypes = legacyTypes
+      const picked = pickDefaultSubtaskIssueType(extractSubtaskIssueTypes(rawTypes))
+      if (picked) {
+        const matched = rawTypes.find((item) => String(item.id ?? '') === picked.id)
+        if (matched?.fields) fieldsMap = matched.fields
+      }
+    } else {
+      const fallback = await (io.fetchProjectFallback ?? defaultFetchProjectFallback)(projectKey)
+      if (fallback) {
+        rawTypes = fallback.issueTypes
+        projectComponents = fallback.components
+      }
+    }
+  }
+
+  const subtaskIssueTypes = extractSubtaskIssueTypes(rawTypes)
+  const defaultType = pickDefaultSubtaskIssueType(subtaskIssueTypes)
+  const fieldMeta = inspectSubtaskCreateFields(fieldsMap)
+
+  const canCreate = permCheck !== false && subtaskIssueTypes.length > 0
+  let warning: string | null = null
+  if (permCheck === false) {
+    warning = `Tài khoản Jira hiện tại chưa có quyền CREATE_ISSUES trong project ${projectKey}.`
+  } else if (subtaskIssueTypes.length === 0) {
+    warning = `Không tìm thấy loại issue Sub-task nào trong project ${projectKey}. Kiểm tra cấu hình Issue Type Scheme trên Jira.`
+  } else if (fieldMeta.requiredCustomFields.length > 0) {
+    const names = fieldMeta.requiredCustomFields.map((f) => `${f.name} (${f.key})`).join(', ')
+    warning = `Project ${projectKey} có trường bắt buộc bổ sung trên màn hình tạo Sub-task: ${names}.`
+  }
+
+  return {
+    projectKey,
+    parentKey,
+    parentSummary,
+    parentIssueType,
+    subtaskIssueTypes,
+    defaultIssueTypeId: defaultType?.id ?? null,
+    inheritedComponents,
+    inheritedPriority,
+    availableComponents: [...new Set([...fieldMeta.availableComponents, ...projectComponents, ...inheritedComponents])],
+    availablePriorities: [...new Set([...fieldMeta.availablePriorities, ...(inheritedPriority ? [inheritedPriority] : [])])],
+    supportsTimetracking: fieldMeta.supportsTimetracking,
+    requiredCustomFields: fieldMeta.requiredCustomFields,
+    canCreate,
+    warning,
+    existingSubtasks,
+  }
+}
+
+export async function createBulkSubtasks(
+  rawParentKey: string,
+  input: {
+    issueTypeId?: string | null
+    inheritComponents?: boolean
+    inheritPriority?: boolean
+    items: BulkSubtaskItemInput[]
+  },
+  io: BulkSubtasksIo = {},
+): Promise<BulkCreateSubtasksResult> {
+  const parentKey = normalizeIssueKey(rawParentKey)
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new ApiError(400, 'Cần ít nhất 1 Sub-task để tạo trên Jira')
+  }
+  if (input.items.length > 30) {
+    throw new ApiError(400, 'Tối đa 30 Sub-task mỗi đợt tạo để đảm bảo an toàn với Jira')
+  }
+
+  return withActiveSubmission(async () => {
+    const meta = await getSubtaskCreateMeta(parentKey, io)
+    if (!meta.canCreate && !input.issueTypeId?.trim()) {
+      throw new ApiError(400, meta.warning || `Không thể tạo Sub-task cho ${parentKey}`)
+    }
+
+    const issueTypeId = input.issueTypeId?.trim() || meta.defaultIssueTypeId || ''
+    if (!issueTypeId) {
+      throw new ApiError(400, `Không xác định được issuetype Sub-task cho project ${meta.projectKey}`)
+    }
+
+    const runCreate =
+      io.createIssue ??
+      (async (fields: Record<string, unknown>) => {
+        const res = await jiraClient().post('/rest/api/2/issue', { fields })
+        return { status: res.status, data: res.data }
+      })
+    const runSetEstimate = io.setEstimate ?? setOriginalEstimate
+    const runRecordMutation = io.recordMutation ?? recordLocalMutation
+    const runtimeSecrets = (io.runtimeSecrets ?? collectRuntimeSecretsList)()
+    const makeUrl = io.buildIssueUrl ?? issueUrl
+
+    const inheritComponents = input.inheritComponents !== false
+    const inheritPriority = input.inheritPriority !== false
+    let supportsTimetracking = meta.supportsTimetracking
+
+    const results: BulkSubtaskItemResult[] = []
+    let createdCount = 0
+    let failedCount = 0
+
+    for (let index = 0; index < input.items.length; index += 1) {
+      const item = input.items[index]!
+      const summaryTrim = item.summary?.trim() ?? ''
+      if (!summaryTrim) {
+        failedCount += 1
+        results.push({
+          index,
+          ok: false,
+          summary: '',
+          error: 'Tiêu đề Sub-task không được để trống',
+        })
+        continue
+      }
+
+      const built = buildSubtaskCreateFields({
+        projectKey: meta.projectKey,
+        parentKey,
+        issueTypeId,
+        item,
+        inheritedComponents: inheritComponents ? meta.inheritedComponents : [],
+        inheritedPriority: inheritPriority ? meta.inheritedPriority : null,
+        includeTimetracking: supportsTimetracking,
+        runtimeSecrets,
+      })
+
+      try {
+        let res = await runCreate(built.fields)
+        let deferredEstimate = Boolean(built.normalizedEstimate && !supportsTimetracking)
+
+        if (
+          res.status === 400 &&
+          built.normalizedEstimate &&
+          built.fields.timetracking &&
+          isTimetrackingScreenError(res.data, '')
+        ) {
+          supportsTimetracking = false
+          deferredEstimate = true
+          const retryFields = { ...built.fields }
+          delete retryFields.timetracking
+          res = await runCreate(retryFields)
+        }
+
+        if (res.status >= 400) {
+          failedCount += 1
+          results.push({
+            index,
+            ok: false,
+            summary: built.redactedSummary,
+            error: formatJiraCreateError(res.status, res.data, `Jira trả lỗi HTTP ${res.status}`),
+          })
+          continue
+        }
+
+        const createdKey =
+          res.data && typeof res.data === 'object' && typeof (res.data as { key?: unknown }).key === 'string'
+            ? (res.data as { key: string }).key.trim().toUpperCase()
+            : ''
+        if (!createdKey) {
+          failedCount += 1
+          results.push({
+            index,
+            ok: false,
+            summary: built.redactedSummary,
+            error: 'Jira không trả về mã issue sau khi tạo Sub-task',
+          })
+          continue
+        }
+
+        runRecordMutation(createdKey, { touched: true })
+        let estimateApplied: string | null = built.normalizedEstimate && !deferredEstimate ? built.normalizedEstimate : null
+        let estimateWarning: string | null = null
+
+        if (deferredEstimate && built.normalizedEstimate) {
+          const secs = jiraEstimateToSeconds(built.normalizedEstimate)
+          if (secs) {
+            try {
+              estimateApplied = await runSetEstimate(createdKey, secs)
+            } catch (estErr) {
+              estimateWarning = `Đã tạo ${createdKey} nhưng không đặt được Original Estimate (${built.normalizedEstimate}): ${estErr instanceof Error ? estErr.message : String(estErr)}`
+            }
+          }
+        }
+
+        createdCount += 1
+        results.push({
+          index,
+          ok: true,
+          key: createdKey,
+          url: makeUrl(createdKey),
+          summary: built.redactedSummary,
+          estimateApplied,
+          estimateWarning,
+          error: null,
+        })
+      } catch (error) {
+        failedCount += 1
+        const errObj = error as { response?: { status?: number; data?: unknown }; message?: string }
+        const message = errObj.response
+          ? formatJiraCreateError(errObj.response.status ?? 500, errObj.response.data, errObj.message ?? 'Lỗi gọi Jira')
+          : error instanceof Error
+            ? error.message
+            : 'Lỗi không xác định khi tạo Sub-task'
+        results.push({
+          index,
+          ok: false,
+          summary: built.redactedSummary,
+          error: message,
+        })
+      }
+    }
+
+    if (createdCount > 0) {
+      runRecordMutation(parentKey, { touched: true })
+    }
+
+    return {
+      parentKey,
+      projectKey: meta.projectKey,
+      issueTypeId,
+      total: input.items.length,
+      createdCount,
+      failedCount,
+      results,
+    }
+  })
 }

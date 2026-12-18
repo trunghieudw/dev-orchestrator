@@ -1,7 +1,13 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
-import { appendNoteToTaskPack, generateTaskPack } from '../services/taskpack.service'
+import {
+  appendNoteToTaskPack,
+  generateTaskPack,
+  markBreakdownSyncApplied,
+  readBreakdownSyncState,
+  saveBreakdownPromptFile,
+} from '../services/taskpack.service'
 import { fetchPageAsMarkdown } from '../services/confluence.service'
 
 export const taskpackRouter = Router()
@@ -95,6 +101,63 @@ taskpackRouter.post('/append-note', async (req, res, next) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ApiError(400, 'Dữ liệu gắn ghi chú không hợp lệ', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
+taskpackRouter.post('/save-breakdown-prompt', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        folderKey: z.string().min(1).max(40),
+        issueKey: z.string().min(1).max(40).optional(),
+        promptMarkdown: z.string().trim().min(1).max(500_000),
+      })
+      .parse(req.body ?? {})
+    res.json(await saveBreakdownPromptFile(body))
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Dữ liệu prompt phân rã US không hợp lệ', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
+taskpackRouter.get('/breakdown-sync', (req, res, next) => {
+  try {
+    const query = z
+      .object({
+        folderKey: z.string().trim().min(1).max(40),
+        issueKey: z.string().trim().min(1).max(40).optional(),
+      })
+      .parse(req.query ?? {})
+    res.json(readBreakdownSyncState(query))
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Tham số đồng bộ phân rã US không hợp lệ', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
+taskpackRouter.post('/breakdown-sync/applied', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        folderKey: z.string().trim().min(1).max(40),
+        issueKey: z.string().trim().min(1).max(40).optional(),
+        contentHash: z.string().trim().regex(/^[a-fA-F0-9]{64}$/),
+        createdKeys: z.array(z.string().trim().min(1).max(40)).max(50),
+      })
+      .parse(req.body ?? {})
+    res.json(await markBreakdownSyncApplied(body))
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Dữ liệu xác nhận đồng bộ không hợp lệ', error.flatten()))
       return
     }
     next(error)
