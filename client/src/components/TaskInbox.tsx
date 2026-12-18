@@ -1,8 +1,9 @@
-import { AudioLines, Loader2, RefreshCw, Search, X } from 'lucide-react'
+import { AudioLines, Filter, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { isInProgressStatus } from '../task-priority'
-import { jiraStatusTone } from '../semantic'
+import { issueTypeMeta, jiraStatusTone, matchesIssueTypeFilter, type InboxTypeFilter } from '../semantic'
 import type { AuditRange, CheckState, TaskAuditSummary, TaskSummary, TimerView } from '../types'
+import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
@@ -32,6 +33,26 @@ const DONE_RANGES: Array<{ id: AuditRange; label: string }> = [
   { id: 'sprint', label: 'Sprint này' },
   { id: '30d', label: 'Tháng này' },
 ]
+
+const TYPE_FILTER_STORAGE_KEY = 'orchestrator-inbox-type-filter'
+
+const TYPE_FILTER_OPTIONS: Array<{ value: InboxTypeFilter; label: string }> = [
+  { value: 'all', label: 'Tất cả loại' },
+  { value: 'workable', label: 'Ẩn US / Epic (Việc làm & log)' },
+  { value: 'subtask', label: 'Chỉ Sub-task' },
+  { value: 'task_bug', label: 'Chỉ Task & Bug' },
+  { value: 'parent', label: 'Chỉ US / Epic' },
+]
+
+function loadSavedTypeFilter(): InboxTypeFilter {
+  try {
+    const raw = localStorage.getItem(TYPE_FILTER_STORAGE_KEY)
+    if (raw === 'workable' || raw === 'subtask' || raw === 'task_bug' || raw === 'parent') return raw
+  } catch {
+    // Ignore storage error
+  }
+  return 'all'
+}
 
 const DOT_COLOR: Record<CheckState, string> = {
   pass: '#22C55E',
@@ -109,8 +130,18 @@ export function TaskInbox({
   onRefresh,
 }: Props) {
   const [query, setQuery] = useState('')
+  const [typeFilter, setTypeFilter] = useState<InboxTypeFilter>(loadSavedTypeFilter)
   const [now, setNow] = useState(() => Date.now())
   const anyRunning = useMemo(() => Object.values(timersByKey).some((timer) => timer.running), [timersByKey])
+
+  function updateTypeFilter(next: InboxTypeFilter) {
+    setTypeFilter(next)
+    try {
+      localStorage.setItem(TYPE_FILTER_STORAGE_KEY, next)
+    } catch {
+      // Ignore storage error
+    }
+  }
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), anyRunning ? 1000 : 60000)
@@ -119,22 +150,35 @@ export function TaskInbox({
 
   const filteredActive = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const list = q
-      ? issues.filter((issue) => issue.key.toLowerCase().includes(q) || issue.summary.toLowerCase().includes(q))
-      : issues.slice()
+    const list = issues.filter((issue) => {
+      if (!matchesIssueTypeFilter(issue.issueType, issue.subtask, typeFilter)) return false
+      if (!q) return true
+      return issue.key.toLowerCase().includes(q) || issue.summary.toLowerCase().includes(q)
+    })
     list.sort((left, right) => {
       const rank = actionRank(left, timersByKey, now) - actionRank(right, timersByKey, now)
       if (rank !== 0) return rank
       return (updatedMs(right.updated) ?? 0) - (updatedMs(left.updated) ?? 0)
     })
     return list
-  }, [issues, query, timersByKey, now])
+  }, [issues, query, typeFilter, timersByKey, now])
 
   const filteredDone = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return doneItems
-    return doneItems.filter((item) => item.key.toLowerCase().includes(q) || item.summary.toLowerCase().includes(q))
-  }, [doneItems, query])
+    return doneItems.filter((item) => {
+      if (!matchesIssueTypeFilter(item.issueType, false, typeFilter)) return false
+      if (!q) return true
+      return item.key.toLowerCase().includes(q) || item.summary.toLowerCase().includes(q)
+    })
+  }, [doneItems, query, typeFilter])
+
+  const hiddenParentCount = useMemo(() => {
+    if (typeFilter === 'all') return 0
+    if (mode === 'active') {
+      return issues.filter((i) => issueTypeMeta(i.issueType, i.subtask).isParentContainer).length
+    }
+    return doneItems.filter((i) => issueTypeMeta(i.issueType, false).isParentContainer).length
+  }, [doneItems, issues, mode, typeFilter])
 
   const inProgressCount = useMemo(
     () => filteredActive.filter((issue) => isInProgressStatus(issue.status, issue.statusCategory)).length,
@@ -209,6 +253,27 @@ export function TaskInbox({
           </div>
         </form>
 
+        <div className="flex items-center gap-1.5">
+          <Filter size={13} strokeWidth={1.5} className="shrink-0 text-[var(--faint)]" />
+          <div className="min-w-0 flex-1">
+            <SelectDropdown
+              variant="compact"
+              value={typeFilter}
+              ariaLabel="Lọc theo loại issue"
+              options={TYPE_FILTER_OPTIONS}
+              onChange={(val) => updateTypeFilter(val as InboxTypeFilter)}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => updateTypeFilter(typeFilter === 'workable' ? 'all' : 'workable')}
+            title="Bật/tắt ẩn User Story & Epic để tránh làm hoặc logwork nhầm"
+            className={`btn btn-xs shrink-0 ${typeFilter === 'workable' ? 'btn-primary' : 'btn-soft'}`}
+          >
+            {typeFilter === 'workable' ? '✓ Đang ẩn US' : 'Ẩn US'}
+          </button>
+        </div>
+
         {mode === 'done' ? (
           <SlidingTabs
             variant="pill"
@@ -226,6 +291,9 @@ export function TaskInbox({
           {!loading && !error ? (
             <p className="meta shrink-0 border-b border-[var(--line)] px-4 py-2">
               {filteredActive.length} task · {inProgressCount} đang làm · {updatedTodayCount} mới hôm nay
+              {typeFilter !== 'all' && hiddenParentCount > 0 && typeFilter !== 'parent'
+                ? ` · ẩn ${hiddenParentCount} US/Epic`
+                : ''}
             </p>
           ) : null}
           <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
@@ -241,6 +309,7 @@ export function TaskInbox({
                 const active = issue.key === selectedKey
                 const elapsed = liveSeconds(timersByKey[issue.key], now)
                 const fresh = isUpdatedWithin24h(issue.updated, now)
+                const typeMeta = issueTypeMeta(issue.issueType, issue.subtask)
                 const parentTitle = issue.parentKey
                   ? `Parent ${issue.parentKey}${issue.parentSummary ? ` · ${issue.parentSummary}` : ''}`
                   : undefined
@@ -252,14 +321,23 @@ export function TaskInbox({
                       data-active={active ? 'true' : 'false'}
                       className="inbox-item"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span className="key shrink-0" title={issue.key}>
                           {issue.key}
                         </span>
                         <StatusBadge
+                          tier={typeMeta.tier}
+                          tone={typeMeta.tone}
+                          surface="white"
+                          className="shrink-0"
+                          title={typeMeta.hint}
+                        >
+                          {typeMeta.shortLabel}
+                        </StatusBadge>
+                        <StatusBadge
                           tone={jiraStatusTone(issue.status, issue.statusCategory)}
                           surface="white"
-                          className="min-w-0 max-w-[9rem]"
+                          className="min-w-0 max-w-[7rem]"
                           title={issue.status || undefined}
                         >
                           {issue.status || '—'}
@@ -312,6 +390,7 @@ export function TaskInbox({
             <ul>
               {filteredDone.map((item) => {
                 const active = item.key === selectedKey
+                const typeMeta = item.issueType ? issueTypeMeta(item.issueType, false) : null
                 const dots: Array<{ label: string; check: TaskAuditSummary['checks'][keyof TaskAuditSummary['checks']] }> = [
                   { label: 'Staging', check: item.checks.staging },
                   { label: 'Logwork', check: item.checks.logwork },
@@ -326,14 +405,25 @@ export function TaskInbox({
                       data-active={active ? 'true' : 'false'}
                       className="inbox-item"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span className="key shrink-0" title={item.key}>
                           {item.key}
                         </span>
+                        {typeMeta ? (
+                          <StatusBadge
+                            tier={typeMeta.tier}
+                            tone={typeMeta.tone}
+                            surface="white"
+                            className="shrink-0"
+                            title={typeMeta.hint}
+                          >
+                            {typeMeta.shortLabel}
+                          </StatusBadge>
+                        ) : null}
                         <StatusBadge
                           tone={jiraStatusTone(item.statusName, item.statusCategory)}
                           surface="white"
-                          className="min-w-0 max-w-[8rem]"
+                          className="min-w-0 max-w-[6.5rem]"
                           title={item.statusName || undefined}
                         >
                           {item.statusName || '—'}

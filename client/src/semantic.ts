@@ -34,6 +34,98 @@ export function jiraStatusTone(statusName: string, statusCategory?: string | nul
   return 'neutral'
 }
 
+export type IssueTypeMeta = {
+  /** Full readable label for Workspace header & WorklogPanel (e.g. "US (Story)", "Sub-task"). */
+  label: string
+  /** Compact label for TaskInbox rows (e.g. "US", "Sub-task", "Bug", "Task"). */
+  shortLabel: string
+  tone: BadgeTone
+  tier: 'tinted' | 'neutral'
+  /** True for User Story / Epic where developers normally do NOT implement or log work directly. */
+  isParentContainer: boolean
+  hint: string
+}
+
+/** Classify Jira issueType/subtask so Workspace & WorklogPanel clearly distinguish US/Epic vs Sub-task/Task/Bug. */
+export function issueTypeMeta(issueType: string | null | undefined, subtask?: boolean): IssueTypeMeta {
+  const raw = (issueType ?? '').trim()
+  if (subtask === true || /sub[- ]?task/i.test(raw)) {
+    return {
+      label: raw && !/^sub[- ]?task$/i.test(raw) ? `Sub-task (${raw})` : 'Sub-task',
+      shortLabel: 'Sub-task',
+      tone: 'info',
+      tier: 'neutral',
+      isParentContainer: false,
+      hint: 'Sub-task — có thể triển khai & logwork trực tiếp',
+    }
+  }
+  if (/^(?:story|user\s*story|us)$/i.test(raw) || /\buser\s*story\b/i.test(raw)) {
+    return {
+      label: 'US (Story)',
+      shortLabel: 'US',
+      tone: 'warning',
+      tier: 'tinted',
+      isParentContainer: true,
+      hint: 'User Story (US) — thông thường chỉ làm & logwork trên Sub-task con',
+    }
+  }
+  if (/\bepic\b/i.test(raw)) {
+    return {
+      label: 'Epic',
+      shortLabel: 'Epic',
+      tone: 'warning',
+      tier: 'tinted',
+      isParentContainer: true,
+      hint: 'Epic — nhóm đầu việc lớn, không logwork trực tiếp',
+    }
+  }
+  if (/\bbug\b|defect/i.test(raw)) {
+    return {
+      label: raw || 'Bug',
+      shortLabel: 'Bug',
+      tone: 'danger',
+      tier: 'neutral',
+      isParentContainer: false,
+      hint: 'Bug — xử lý & logwork trực tiếp',
+    }
+  }
+  if (/\btask\b/i.test(raw)) {
+    return {
+      label: raw || 'Task',
+      shortLabel: 'Task',
+      tone: 'neutral',
+      tier: 'neutral',
+      isParentContainer: false,
+      hint: 'Task — xử lý & logwork trực tiếp',
+    }
+  }
+  return {
+    label: raw || 'Issue',
+    shortLabel: raw || 'Issue',
+    tone: 'neutral',
+    tier: 'neutral',
+    isParentContainer: false,
+    hint: raw || 'Loại issue Jira',
+  }
+}
+
+export type InboxTypeFilter = 'all' | 'workable' | 'subtask' | 'task_bug' | 'parent'
+
+/** Filter Jira issues in TaskInbox by type so users can hide US/Epic and focus on Sub-task/Task/Bug. */
+export function matchesIssueTypeFilter(
+  issueType: string | null | undefined,
+  subtask: boolean | undefined,
+  filter: InboxTypeFilter,
+): boolean {
+  if (filter === 'all') return true
+  const meta = issueTypeMeta(issueType, subtask)
+  if (filter === 'workable') return !meta.isParentContainer
+  if (filter === 'parent') return meta.isParentContainer
+  if (filter === 'subtask') return meta.shortLabel === 'Sub-task'
+  if (filter === 'task_bug') return !meta.isParentContainer && meta.shortLabel !== 'Sub-task'
+  return true
+}
+
 /** Map Jira priority label to a Tier 2 semantic dot tone. */
 export function priorityTone(priority: string | null | undefined): BadgeTone {
   const value = (priority ?? '').trim().toLowerCase()
