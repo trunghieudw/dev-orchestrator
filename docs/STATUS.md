@@ -1,12 +1,12 @@
 # Project Status
 
-This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.8`**) and what remains planned for upcoming releases.
+This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.9`**) and what remains planned for upcoming releases.
 
 ---
 
-## Verified & Shipped on `main` (`v1.2.8` Stable — Latest)
+## Verified & Shipped on `main` (`v1.2.9` Stable — Latest)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**489/489 tests passing across 130 suites**: 288 server + 157 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**507/507 tests passing across 135 suites**: 300 server + 163 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
 
 | Area | Status | Notes |
 |---|---|---|
@@ -18,7 +18,7 @@ All capabilities below are implemented across `server/src/`, `client/src/`, `des
 | **Leader Execution Cockpit (`v1.2.0` Phase 1–3: `DO-010` → `DO-018`)** | Shipped | `/rest/api/2/mypermissions?projectKey=<KEY>` 3-tier capability detection, Team Hub, BA Triage Queue, Capacity Radar, Team Logwork 9h Compliance, Bottleneck & Stale Radar, `Needs Leader Action` filter, Standup/EOD Digest 1-click, Scope Creep & Sprint Health Bar, external QA handoff tracking (`WAS IN` + fallback) & open-sprint toggle |
 | **Execution Notebook (`v1.2.5`: `DO-034` → `DO-038`)** | Shipped | Unified `Dev Notes` & `Quick Note` (`Ctrl+Alt+N` global hotkey window on Windows, `NotesContext`), Grok Build `SlidingTabs` lifecycle (`Hôm nay` / `Theo Task` / `Sổ tay` / `Lưu trữ`), `DevNote` v2 schema with 1-way `.md` export under `data/notes/`, Vietnamese accent-insensitive RAM FTS, Context Switch Breadcrumbs, 1-click Task Pack / Worklog / QA links, 2-level Secret Guard (`secret-guard.ts`), `DevNotesIcon` Slash Note Card |
 | **Execution Assistant & Daily QoL (`v1.2.6`: `DO-042` → `DO-047`)** | Shipped | Local Zero-Chat Co-Pilot Engine (`note-assistant.ts`), Slash Action Commands (`/log`, `/qa`, `/pack`, `/find`), `onPaste` Smart Intake (checklist `- [ ]`, stacktrace Debug template, Secret Guard), `ExecutionAssistantWidget` on `OverviewPage`, `ShutdownCheckModal` 1-Click Fix, `Ctrl+V` screenshot attachments (`data/notes/attachments/`), `[[KEY-123]]` reverse Backlinks, and Workspace `US (Story)` / `Sub-task` / `Task` / `Bug` badges + `Ẩn US` filter & logwork guard |
-| **US Sub-task Breakdown & `.ai/tasks/` Auto-Sync (`v1.2.7`–`v1.2.8`)** | Shipped | Dedicated **`Phân rã US`** (`Alt+5`) Workspace tab for `US (Story)` / `Epic`, Jira DC `createmeta` (`9+` split + legacy/project fallback), inherited `Components` & `Priority`, 2-way `.ai/tasks/<folderKey>/<US-KEY>-breakdown-*` sync with mid-write-safe local watcher (`EBUSY`/partial JSON silent retry), partial-success 1-click retry without premature hash locking, `ADR-003` `activeSubmissions` + `recordLocalMutation`, Secret Guard 2-layer redaction, and bulk Jira Sub-task creation |
+| **US Sub-task Breakdown, Merge & Short Git Branches (`v1.2.7`–`v1.2.9`)** | Shipped | Dedicated **`Phân rã US`** (`Alt+5`) Workspace tab, Jira DC `createmeta`, 2-way `.ai/tasks/` auto-sync, Draft Merge & Split (never emitting `0m`), **Merge Existing Jira Sub-tasks** (keep Target or create new Target, preserve `remainingEstimate`, safe transition close + dynamic `issueLinkType`, partial-failure safety), configured 1-day max task guard (`dailyTargetHours`), and compact `buildBranchSlug()` + `Chung US` presets in `TaskPackBuilder` |
 | **Electron Desktop & App Update UX (`DO-041`)** | Shipped | NSIS Windows `.exe`, embedded `index.cjs`, Boot Watchdog, System Tray & DND, `electron-updater` (`Stable | Beta` channels, `deferred-busy` Jira submission lock, `installLaterOnQuit`, `justUpdatedFromVersion` welcome banner, direct update & install-over across `AboutModal`, `UpdateChangelogModal`, `OverviewPage`, `Sidebar`, `Settings`, and `StorageGuardScreen`) |
 | **Release Tooling & CI** | Shipped | `scripts/sign-and-hash.ps1`, `scripts/verify-zero-leak.mjs`, GitHub Actions CI (`windows-latest`), `.github/workflows/release.yml` (Authenticode `.pfx`, `SHA256SUMS.txt`, GitHub Release publish) & GitHub Pages `latest-release.json` |
 
