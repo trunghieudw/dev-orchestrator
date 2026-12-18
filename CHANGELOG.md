@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-18
+
+### Fixed
+
+- **US Breakdown `.ai/tasks/` Polling & Partial-Success Hardening:**
+  - Silently ignore transient Windows FS write-lock errors (`EBUSY`/`EPERM`/`ENOENT`) in `readBreakdownSyncState` and half-written/truncated JSON during the 2.5s background poll (`evaluateBreakdownSyncPoll`), keeping the watcher armed without flashing false red parse errors on UI.
+  - Lock `<US-KEY>-breakdown-applied.json` content hash only once every non-duplicate row succeeds (`shouldMarkSyncHashApplied`), and add a 1-click **`Thử lại N dòng lỗi`** button in `UsBreakdownPanel` so partial Jira failures (e.g. HTTP 400 on specific rows) can always be edited and retried cleanly.
+  - Verified `ADR-003` `activeSubmissions` lock coverage for `createBulkSubtasks()` with dedicated unit tests.
+
 ## [1.2.7] - 2026-12-18
 
 ### Added
