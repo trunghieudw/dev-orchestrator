@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-18
+
+### Added
+
+- **Merge Existing Jira Sub-tasks (`UsBreakdownPanel` + `MergeExistingSubtasksCard`):**
+  - Added checkboxes and **`Gộp N Sub-task đã có`** directly inside the existing Sub-tasks list (`Phân rã US` tab), disabling already-closed (`Done` / `Cancelled` / `Closed`) issues from duplicate selection.
+  - Added `POST /api/jira/tasks/:key/subtasks/merge-preview` and `POST /api/jira/tasks/:key/subtasks/merge` supporting both **keeping 1 existing Sub-task as Target** and **creating a brand-new Target Sub-task**, summing `Original Estimate` (preserving existing `remainingEstimate` when the Target already has worklogs), combining redacted descriptions via Secret Guard, closing redundant sources safely via workflow transitions (`Cancel` / `Won't Do` / `Closed` / `Done` without calling `DELETE`), posting `"Đã gộp vào ..."` comments, and dynamically resolving `issueLinkType` (`Duplicate` / `Relates`) with non-fatal warnings and partial transition safety.
+- **Draft Merge / Split & 1-Day Workday Guard (`UsBreakdownPanel`):**
+  - Added 1-click **`Gộp N dòng thành 1 Sub-task`** (combining descriptions and summing estimates) and **`Tách đôi`** (halving descriptions and rounding estimates cleanly without emitting `"0m"`).
+  - Enforced the configured 1-day maximum estimate (`dailyTargetHours` from `daily-config.service.ts`) in Breakdown prompts, draft rows/merges, and Merge Existing Sub-tasks preview with a 1-click **`Giữ 2 Sub-task`** helper.
+- **Compact Git Branch Naming & Shared Parent US Branch (`slugify.ts` + `TaskPackBuilder`):**
+  - Added `buildBranchSlug()` to produce concise, word-boundary-trimmed branch slugs (36 chars / 6 words max) with safe empty fallback, plus 1-click **`Siêu ngắn`**, **`Gọn (mặc định)`**, and **`Chung US <PARENT-KEY>`** branch presets in `TaskPackBuilder` while strictly preserving the Sub-task's `commitPrefix`.
+
 ## [1.2.8] - 2026-12-18
 
 ### Fixed
