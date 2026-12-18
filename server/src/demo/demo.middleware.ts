@@ -21,7 +21,16 @@ import { isNoteReminderPendingToday, type NoteView } from '../services/notes.ser
 import type { WipSnapshot } from '../services/wip-snapshot.service'
 import { formatJiraDcTimestamp } from '../utils/jira-time'
 import { nextWorkDayIso } from '../utils/jira-sprint'
-import { normalizeJiraEstimate, type BulkSubtaskItemInput, type BulkSubtaskItemResult } from '../utils/us-breakdown'
+import { jiraEstimateToSeconds, normalizeJiraEstimate, type BulkSubtaskItemInput, type BulkSubtaskItemResult } from '../utils/us-breakdown'
+import {
+  buildMergedSubtaskDescription,
+  buildMergedSubtaskSummary,
+  pickCloseMergeTransition,
+  sumSubtaskOriginalEstimateSeconds,
+  sumSubtaskOriginalEstimates,
+  type MergeSourceActionResult,
+  type MergeSubtaskPreviewSource,
+} from '../utils/merge-subtasks'
 
 function demoJiraSyncStatus(): JiraSyncStatus {
   const config = defaultJiraSyncConfig()
@@ -106,6 +115,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
   }
   const demoCreatedSubtasks: DemoCreatedSubtask[] = []
   let demoNextSubtaskNum = 1060
+  const demoIssueOverrides = new Map<string, Partial<DemoCreatedSubtask>>()
   const demoBreakdownPrompts = new Set<string>()
   const demoBreakdownResults = new Map<string, { rawText: string; updatedAt: string; contentHash: string }>()
   const demoBreakdownApplied = new Map<string, Array<{ contentHash: string; appliedAt: string; createdKeys: string[] }>>()
@@ -215,8 +225,17 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       return
     }
 
+    const applyIssueOverride = <T extends { key: string; summary: string; status: string; statusCategory: string | null; estimate: string | null; components: string[]; priority: string | null }>(
+      item: T,
+    ): T & { description?: string } => {
+      const ov = demoIssueOverrides.get(item.key.toUpperCase())
+      return ov ? { ...item, ...ov } : item
+    }
+
     if (method === 'GET' && p === '/jira/my-tasks') {
       const mergedIssues = [...demoCreatedSubtasks, ...fx.activeIssues]
+        .map(applyIssueOverride)
+        .filter((item) => item.statusCategory !== 'done')
       res.json({
         issues: mergedIssues,
         total: mergedIssues.length,
@@ -235,34 +254,54 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       const upperKey = decoded.toUpperCase()
       const createdMatch = demoCreatedSubtasks.find((item) => item.key === upperKey)
       if (createdMatch) {
-        const parentBase = fx.taskContextByKey(createdMatch.parentKey)
+        const applied = applyIssueOverride(createdMatch)
+        const parentBase = fx.taskContextByKey(applied.parentKey)
         res.json({
           ...parentBase,
           issue: {
-            ...createdMatch,
-            descriptionMarkdown: createdMatch.description || 'Sub-task tạo từ US Breakdown (Demo Mode).',
+            ...applied,
+            descriptionMarkdown: applied.description || 'Sub-task tạo từ US Breakdown (Demo Mode).',
             attachments: [],
           },
           parent: parentBase.issue,
           subtasks: [],
-          folderKey: createdMatch.parentKey,
+          folderKey: applied.parentKey,
         })
         return
       }
       const baseCtx = fx.taskContextByKey(upperKey)
+      const appliedIssue = applyIssueOverride(baseCtx.issue)
+      const baseSubtasks = baseCtx.subtasks.map((s) => {
+        const ov = demoIssueOverrides.get(s.key.toUpperCase())
+        return ov
+          ? {
+              ...s,
+              summary: ov.summary ?? s.summary,
+              status: ov.status ?? s.status,
+              statusCategory: ov.statusCategory !== undefined ? ov.statusCategory : s.statusCategory,
+            }
+          : s
+      })
       const extraChildren = demoCreatedSubtasks
         .filter((item) => item.parentKey === baseCtx.issue.key)
-        .map((item) => ({
-          key: item.key,
-          summary: item.summary,
-          status: item.status,
-          statusCategory: item.statusCategory,
-          issueType: item.issueType,
-          url: item.url,
-        }))
+        .map((raw) => {
+          const item = applyIssueOverride(raw)
+          return {
+            key: item.key,
+            summary: item.summary,
+            status: item.status,
+            statusCategory: item.statusCategory,
+            issueType: item.issueType,
+            url: item.url,
+          }
+        })
       res.json({
         ...baseCtx,
-        subtasks: [...baseCtx.subtasks, ...extraChildren],
+        issue: {
+          ...appliedIssue,
+          descriptionMarkdown: demoIssueOverrides.get(upperKey)?.description ?? baseCtx.issue.descriptionMarkdown,
+        },
+        subtasks: [...baseSubtasks, ...extraChildren],
       })
       return
     }
@@ -280,24 +319,30 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       const existingSubtasks = [
         ...fx.activeIssues
           .filter((item) => item.subtask && item.parentKey === targetIssue.key)
-          .map((item) => ({
-            key: item.key,
-            summary: item.summary,
-            status: item.status,
-            statusCategory: item.statusCategory,
-            issueType: item.issueType,
-            url: item.url,
-          })),
+          .map((raw) => {
+            const item = applyIssueOverride(raw)
+            return {
+              key: item.key,
+              summary: item.summary,
+              status: item.status,
+              statusCategory: item.statusCategory,
+              issueType: item.issueType,
+              url: item.url,
+            }
+          }),
         ...demoCreatedSubtasks
           .filter((item) => item.parentKey === targetIssue.key)
-          .map((item) => ({
-            key: item.key,
-            summary: item.summary,
-            status: item.status,
-            statusCategory: item.statusCategory,
-            issueType: item.issueType,
-            url: item.url,
-          })),
+          .map((raw) => {
+            const item = applyIssueOverride(raw)
+            return {
+              key: item.key,
+              summary: item.summary,
+              status: item.status,
+              statusCategory: item.statusCategory,
+              issueType: item.issueType,
+              url: item.url,
+            }
+          }),
       ]
       const isAlreadySubtask = Boolean(targetIssue.subtask)
       res.json({
@@ -305,6 +350,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         parentKey: targetIssue.key,
         parentSummary: targetIssue.summary,
         parentIssueType: targetIssue.issueType,
+        dailyTargetHours: 9,
         subtaskIssueTypes: isAlreadySubtask
           ? []
           : [
@@ -408,6 +454,200 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         createdCount,
         failedCount,
         results,
+      })
+      return
+    }
+
+    const mergePreviewMatch = p.match(/^\/jira\/tasks\/([^/]+)\/subtasks\/merge-preview$/)
+    if (method === 'POST' && mergePreviewMatch) {
+      const decoded = safeDecode(mergePreviewMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const parentKey = decoded.toUpperCase()
+      const body = (req.body ?? {}) as { keys?: string[] }
+      const rawKeys = Array.isArray(body.keys) ? body.keys.map((k) => String(k).trim().toUpperCase()).filter(Boolean) : []
+      if (rawKeys.length < 2) {
+        res.status(400).json({ error: 'Cần chọn ít nhất 2 Sub-task để gộp', detail: null, status: 400 })
+        return
+      }
+      const demoTransitions = [
+        { id: '41', name: 'Cancel', toName: 'Cancelled', toCategory: 'done' as const },
+        { id: '31', name: 'Done', toName: 'Done', toCategory: 'done' as const },
+      ]
+      const sources: MergeSubtaskPreviewSource[] = rawKeys.map((key) => {
+        const created = demoCreatedSubtasks.find((item) => item.key === key)
+        const base = created ?? fx.activeIssues.find((item) => item.key === key)
+        const ov = demoIssueOverrides.get(key)
+        const summary = ov?.summary ?? base?.summary ?? `Sub-task ${key}`
+        const estimate = ov?.estimate ?? base?.estimate ?? '2h'
+        const estimateSecs = jiraEstimateToSeconds(estimate)
+        const desc = ov?.description ?? (created ? created.description : `Chi tiết triển khai cho ${key}.`)
+        const worklogCount = key === 'ACME-1051' ? 1 : 0
+        const timeSpentSeconds = key === 'ACME-1051' ? 3600 : 0
+        return {
+          key,
+          summary,
+          status: ov?.status ?? base?.status ?? 'To Do',
+          statusCategory: ov?.statusCategory ?? base?.statusCategory ?? 'new',
+          issueType: base?.issueType ?? 'Sub-task',
+          url: `https://jira.acme.local/browse/${key}`,
+          descriptionMarkdown: desc,
+          originalEstimate: estimate,
+          originalEstimateSeconds: estimateSecs,
+          timeSpentSeconds,
+          worklogCount,
+          attachmentCount: 0,
+          components: ov?.components ?? base?.components ?? [],
+          priority: ov?.priority ?? base?.priority ?? 'Medium',
+          labels: [],
+          canEdit: true,
+          canTransition: true,
+          transitions: demoTransitions,
+          suggestedCloseTransitionId: pickCloseMergeTransition(demoTransitions)?.id ?? null,
+        }
+      })
+      const defaultTargetKey =
+        sources.find((s) => s.timeSpentSeconds > 0)?.key ?? sources[0]?.key ?? null
+      const dailyTargetHours = 9
+      const totalOriginalEstimate = sumSubtaskOriginalEstimates(sources)
+      const totalOriginalEstimateSeconds = sumSubtaskOriginalEstimateSeconds(sources)
+      const exceedsOneDayLimit = totalOriginalEstimateSeconds > Math.round(dailyTargetHours * 3600)
+      const warnings = sources
+        .filter((s) => s.worklogCount > 0)
+        .map((s) => `${s.key} đã có ${s.worklogCount} worklog (1h) — nên chọn ${s.key} làm Sub-task Đích (giữ lại).`)
+      if (exceedsOneDayLimit && totalOriginalEstimate) {
+        warnings.push(
+          `Tổng estimate sau khi gộp (${totalOriginalEstimate}) vượt quá 1 ngày làm việc được cấu hình (${dailyTargetHours}h) — khuyến nghị giữ lại tối thiểu 2 Sub-task.`,
+        )
+      }
+
+      res.json({
+        parentKey,
+        dailyTargetHours,
+        defaultTargetKey,
+        sources,
+        suggestedSummary: buildMergedSubtaskSummary(sources, defaultTargetKey),
+        suggestedDescription: buildMergedSubtaskDescription(sources, defaultTargetKey),
+        totalOriginalEstimate,
+        totalOriginalEstimateSeconds,
+        exceedsOneDayLimit,
+        combinedComponents: [...new Set(sources.flatMap((s) => s.components))],
+        combinedLabels: [],
+        suggestedPriority: sources[0]?.priority ?? 'Medium',
+        warnings,
+      })
+      return
+    }
+
+    const mergeExecuteMatch = p.match(/^\/jira\/tasks\/([^/]+)\/subtasks\/merge$/)
+    if (method === 'POST' && mergeExecuteMatch) {
+      const decoded = safeDecode(mergeExecuteMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const parentKey = decoded.toUpperCase()
+      const parentIssue = fx.activeIssues.find((item) => item.key === parentKey) ?? fx.activeIssues[0]!
+      const projectKey = parentKey.split('-')[0] || 'ACME'
+      const body = (req.body ?? {}) as {
+        targetMode?: 'existing' | 'new'
+        targetKey?: string | null
+        sourceKeys?: string[]
+        mergedSummary?: string
+        mergedDescription?: string
+        mergedOriginalEstimate?: string | null
+        components?: string[]
+        priority?: string | null
+        closeSources?: boolean
+        sourceTransitions?: Record<string, string>
+        addCommentToSources?: boolean
+        linkSources?: boolean
+      }
+      const targetMode = body.targetMode === 'new' ? 'new' : 'existing'
+      const safeSummary = redactText((body.mergedSummary ?? '').trim(), { includeEmailsAndPaths: false }).trim()
+      if (!safeSummary) {
+        res.status(400).json({ error: 'Tiêu đề Sub-task sau khi gộp không được để trống', detail: null, status: 400 })
+        return
+      }
+      const safeDesc = redactText((body.mergedDescription ?? '').trim(), { includeEmailsAndPaths: false }).trim()
+      const normalizedEst = normalizeJiraEstimate(body.mergedOriginalEstimate)
+      let targetKey = body.targetKey ? body.targetKey.trim().toUpperCase() : null
+      let targetCreated = false
+
+      if (targetMode === 'new') {
+        targetKey = `${projectKey}-${demoNextSubtaskNum++}`
+        targetCreated = true
+        demoCreatedSubtasks.unshift({
+          key: targetKey,
+          summary: safeSummary,
+          description: safeDesc,
+          status: 'To Do',
+          statusCategory: 'new',
+          issueType: 'Sub-task',
+          subtask: true,
+          priority: body.priority ?? parentIssue.priority,
+          parentKey,
+          parentSummary: parentIssue.summary,
+          estimate: normalizedEst,
+          updated: new Date().toISOString(),
+          components: body.components ?? [...(parentIssue.components ?? [])],
+          url: `https://jira.acme.local/browse/${targetKey}`,
+        })
+      } else if (targetKey) {
+        const prev = demoIssueOverrides.get(targetKey) ?? {}
+        demoIssueOverrides.set(targetKey, {
+          ...prev,
+          summary: safeSummary,
+          description: safeDesc,
+          estimate: normalizedEst ?? prev.estimate ?? '4h',
+          components: body.components ?? prev.components,
+          priority: body.priority ?? prev.priority,
+        })
+      }
+
+      const sourceKeys = Array.isArray(body.sourceKeys) ? body.sourceKeys.map((k) => String(k).trim().toUpperCase()) : []
+      const closeSources = body.closeSources !== false
+      const addCommentToSources = body.addCommentToSources !== false
+      const linkSources = body.linkSources !== false
+      const sourceResults: MergeSourceActionResult[] = []
+
+      for (const sk of sourceKeys) {
+        const tid = body.sourceTransitions?.[sk] || '41'
+        const statusName = tid === '31' ? 'Done' : 'Cancelled'
+        if (closeSources) {
+          const prev = demoIssueOverrides.get(sk) ?? {}
+          demoIssueOverrides.set(sk, {
+            ...prev,
+            status: statusName,
+            statusCategory: 'done',
+          })
+        }
+        sourceResults.push({
+          key: sk,
+          url: `https://jira.acme.local/browse/${sk}`,
+          transitioned: closeSources,
+          targetStatusName: closeSources ? statusName : null,
+          commented: addCommentToSources,
+          linked: linkSources,
+          warning: null,
+          error: null,
+        })
+      }
+
+      res.json({
+        ok: true,
+        parentKey,
+        targetMode,
+        targetKey,
+        targetUrl: targetKey ? `https://jira.acme.local/browse/${targetKey}` : null,
+        targetCreated,
+        updatedTarget: true,
+        estimateApplied: normalizedEst,
+        estimateWarning: null,
+        sourceResults,
+        warnings: [],
       })
       return
     }

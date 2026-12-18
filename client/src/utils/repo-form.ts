@@ -1,4 +1,5 @@
-import type { BranchType, SuggestedRepo } from '../types'
+import { buildBranchSlug } from '../../../server/src/utils/slugify'
+import type { BranchType, SuggestedRepo, TaskContext } from '../types'
 
 export type RepoForm = {
   id: string
@@ -104,6 +105,82 @@ const TASK_BRANCH_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
 /** Tên nhánh task đúng dạng feature|bugfix|hotfix/KEY-123-slug. */
 export function isValidTaskBranchName(value: string): boolean {
   return TASK_BRANCH_RE.test(value.trim())
+}
+
+export type BranchPresetOption = {
+  id: 'short' | 'compact' | 'parent'
+  label: string
+  branchName: string
+  title: string
+}
+
+/**
+ * Tạo danh sách gợi ý tên nhánh Git ngắn gọn, tường minh cho TaskPackBuilder:
+ * - `Ngắn`: tối đa 3–4 từ khóa chính (<= 22 ký tự slug)
+ * - `Gọn`: mặc định chuẩn (<= 36 ký tự slug)
+ * - `Nhánh US cha`: xuất hiện khi đang mở Sub-task thuộc US/Story (tránh phình nhánh Git khi nhiều Sub-task dùng chung 1 repo)
+ */
+export function buildBranchPresets(
+  context: Pick<TaskContext, 'issue' | 'parent'>,
+  branchType: BranchType,
+): BranchPresetOption[] {
+  const issueKey = context.issue.key
+  const shortSlug =
+    buildBranchSlug(context.issue.summary, { issueKey, maxLength: 22, maxWords: 4 }) || 'task'
+  const compactSlug =
+    buildBranchSlug(context.issue.summary, { issueKey, maxLength: 36, maxWords: 6 }) || 'task'
+
+  const options: BranchPresetOption[] = []
+  const seen = new Set<string>()
+  const push = (opt: BranchPresetOption) => {
+    if (seen.has(opt.branchName)) return
+    seen.add(opt.branchName)
+    options.push(opt)
+  }
+
+  push({
+    id: 'short',
+    label: 'Siêu ngắn',
+    branchName: `${branchType}/${issueKey}-${shortSlug}`,
+    title: `Đặt tên nhánh siêu ngắn: ${branchType}/${issueKey}-${shortSlug}`,
+  })
+  push({
+    id: 'compact',
+    label: 'Gọn (mặc định)',
+    branchName: `${branchType}/${issueKey}-${compactSlug}`,
+    title: `Đặt tên nhánh gọn mặc định: ${branchType}/${issueKey}-${compactSlug}`,
+  })
+
+  if (
+    context.parent &&
+    context.parent.key !== issueKey &&
+    !/epic/i.test(context.parent.issueType ?? '')
+  ) {
+    const parentSlug =
+      buildBranchSlug(context.parent.summary, {
+        issueKey: context.parent.key,
+        maxLength: 28,
+        maxWords: 5,
+      }) || 'story'
+    const parentBranch = `${branchType}/${context.parent.key}-${parentSlug}`
+    push({
+      id: 'parent',
+      label: `Chung US ${context.parent.key}`,
+      branchName: parentBranch,
+      title: `Dùng chung 1 nhánh theo US cha ${context.parent.key} để tránh phình nhánh Git khi nhiều Sub-task chung repo: ${parentBranch}`,
+    })
+  }
+
+  return options
+}
+
+/** Áp preset tên nhánh lên 1 repo mà vẫn giữ nguyên `commitPrefix` của Sub-task hiện tại. */
+export function applyBranchPreset(repo: RepoForm, preset: Pick<BranchPresetOption, 'branchName'>): RepoForm {
+  return {
+    ...repo,
+    branchName: preset.branchName,
+    branchType: branchTypeOf(preset.branchName, repo.branchType),
+  }
 }
 
 export type RepoRowStatus = {

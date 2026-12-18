@@ -231,6 +231,7 @@ export type SubtaskCreateMeta = {
   parentKey: string
   parentSummary: string
   parentIssueType: string
+  dailyTargetHours?: number
   subtaskIssueTypes: SubtaskIssueTypeOption[]
   defaultIssueTypeId: string | null
   inheritedComponents: string[]
@@ -274,6 +275,69 @@ export type BulkCreateSubtasksResult = {
   createdCount: number
   failedCount: number
   results: BulkSubtaskItemResult[]
+}
+
+export type MergeSubtaskPreviewSource = {
+  key: string
+  summary: string
+  status: string
+  statusCategory: string | null
+  issueType: string
+  url: string
+  descriptionMarkdown: string
+  originalEstimate: string | null
+  originalEstimateSeconds: number | null
+  timeSpentSeconds: number
+  worklogCount: number
+  attachmentCount: number
+  components: string[]
+  priority: string | null
+  labels: string[]
+  canEdit: boolean
+  canTransition: boolean
+  transitions: JiraTransition[]
+  suggestedCloseTransitionId: string | null
+}
+
+export type MergeExistingSubtasksPreviewResponse = {
+  parentKey: string
+  dailyTargetHours?: number
+  defaultTargetKey: string | null
+  sources: MergeSubtaskPreviewSource[]
+  suggestedSummary: string
+  suggestedDescription: string
+  totalOriginalEstimate: string | null
+  totalOriginalEstimateSeconds?: number
+  exceedsOneDayLimit?: boolean
+  combinedComponents: string[]
+  combinedLabels: string[]
+  suggestedPriority: string | null
+  warnings: string[]
+}
+
+export type MergeSourceActionResult = {
+  key: string
+  url: string
+  transitioned: boolean
+  targetStatusName: string | null
+  commented: boolean
+  linked: boolean
+  warning: string | null
+  error: string | null
+}
+
+export type MergeExistingSubtasksResult = {
+  ok: boolean
+  parentKey: string
+  targetMode: 'existing' | 'new'
+  targetKey: string | null
+  targetUrl: string | null
+  targetCreated: boolean
+  updatedTarget: boolean
+  estimateApplied: string | null
+  estimateWarning: string | null
+  sourceResults: MergeSourceActionResult[]
+  warnings: string[]
 }
 
 export type SaveBreakdownPromptResult = {

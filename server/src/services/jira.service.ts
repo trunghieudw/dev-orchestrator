@@ -6,7 +6,7 @@ import { redactText } from '../utils/secret-guard'
 import { withActiveSubmission } from '../utils/active-submissions'
 import { buildMyTasksJql } from '../utils/jql'
 import { htmlToMarkdown } from '../utils/markdown'
-import { slugify } from '../utils/slugify'
+import { buildBranchSlug } from '../utils/slugify'
 import { jiraStartedLocalDate, localDateString } from '../utils/jira-time'
 import {
   countRemainingWorkDays,
@@ -47,6 +47,20 @@ import {
   type RawJiraIssueTypeMeta,
   type SubtaskCreateMeta,
 } from '../utils/us-breakdown'
+import {
+  buildMergedSubtaskDescription,
+  buildMergedSubtaskSummary,
+  buildSourceMergeComment,
+  buildTargetMergeFields,
+  pickCloseMergeTransition,
+  pickRelateLinkTypeName,
+  sumSubtaskOriginalEstimateSeconds,
+  sumSubtaskOriginalEstimates,
+  type MergeExistingSubtasksPreviewResponse,
+  type MergeExistingSubtasksResult,
+  type MergeSourceActionResult,
+  type MergeSubtaskPreviewSource,
+} from '../utils/merge-subtasks'
 import { recordLocalMutation } from './jira-sync.service'
 
 const SEARCH_FIELDS = [
@@ -108,7 +122,14 @@ type JiraIssue = {
     parent?: { key?: string; fields?: { summary?: string; issuetype?: { name?: string } } }
     issuelinks?: JiraLink[]
     components?: Array<{ name?: string }>
-    timetracking?: { originalEstimate?: string; remainingEstimate?: string }
+    labels?: string[]
+    timetracking?: {
+      originalEstimate?: string
+      remainingEstimate?: string
+      originalEstimateSeconds?: number
+      timeSpentSeconds?: number
+    }
+    worklog?: { total?: number }
     attachment?: JiraAttachmentRaw[]
     subtasks?: JiraSubtaskRaw[]
   }
@@ -515,7 +536,7 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
   const summary = toSummary(issue)
   const parentSummary = parentIssue ? toSummary(parentIssue) : null
   const branchType: 'feature' | 'bugfix' = /bug/i.test(summary.issueType) ? 'bugfix' : 'feature'
-  const slug = slugify(summary.summary) || 'task'
+  const slug = buildBranchSlug(summary.summary, { issueKey: summary.key }) || 'task'
   const suggestedBranch = `${branchType}/${summary.key}-${slug}`
   const viaEpicLink = Boolean(epicFromLinks && parentSummary?.key === epicFromLinks)
   const folderKey = resolveFolderKey(
@@ -1019,14 +1040,19 @@ export async function transitionIssue(rawKey: string, transitionId: string): Pro
   recordLocalMutation(key, { status: null })
 }
 
-export async function setOriginalEstimate(rawKey: string, timeSpentSeconds: number): Promise<string> {
+export async function setOriginalEstimate(
+  rawKey: string,
+  timeSpentSeconds: number,
+  options?: { preserveRemainingEstimate?: string | null },
+): Promise<string> {
   const key = normalizeIssueKey(rawKey)
   const estimate = formatMinutesForJira(timeSpentSeconds)
+  const preserveRemaining = options?.preserveRemainingEstimate?.trim() || null
   const res = await jiraClient().put(`/rest/api/2/issue/${encodeURIComponent(key)}`, {
     fields: {
-      timetracking: {
-        originalEstimate: estimate,
-      },
+      timetracking: preserveRemaining
+        ? { originalEstimate: estimate, remainingEstimate: preserveRemaining }
+        : { originalEstimate: estimate },
     },
   })
   if (res.status >= 400) throw axiosFailure(res.status, res.data)
@@ -2148,12 +2174,17 @@ export type SubtaskMetaIo = {
   fetchCreateMetaSplitFields?: (projectKey: string, issueTypeId: string) => Promise<Record<string, RawCreateMetaField> | null>
   fetchCreateMetaLegacy?: (projectKey: string) => Promise<RawJiraIssueTypeMeta[] | null>
   fetchProjectFallback?: (projectKey: string) => Promise<{ issueTypes: RawJiraIssueTypeMeta[]; components: string[] } | null>
+  getDailyTargetHours?: () => Promise<number>
   buildIssueUrl?: (key: string) => string
 }
 
 export type BulkSubtasksIo = SubtaskMetaIo & {
   createIssue?: (fields: Record<string, unknown>) => Promise<{ status: number; data: unknown }>
-  setEstimate?: (issueKey: string, seconds: number) => Promise<string>
+  setEstimate?: (
+    issueKey: string,
+    seconds: number,
+    options?: { preserveRemainingEstimate?: string | null },
+  ) => Promise<string>
   recordMutation?: typeof recordLocalMutation
   runtimeSecrets?: () => string[]
 }
@@ -2274,9 +2305,21 @@ async function defaultFetchProjectFallback(
   }
 }
 
+async function defaultGetDailyTargetHours(): Promise<number> {
+  try {
+    const cfg = await readDailyConfig()
+    return Number.isFinite(cfg.dailyTargetHours) && cfg.dailyTargetHours > 0 ? cfg.dailyTargetHours : 9
+  } catch {
+    return 9
+  }
+}
+
 export async function getSubtaskCreateMeta(rawParentKey: string, io: SubtaskMetaIo = {}): Promise<SubtaskCreateMeta> {
   const parentKey = normalizeIssueKey(rawParentKey)
-  const parentIssue = await (io.getParentIssue ?? defaultGetParentForSubtasks)(parentKey)
+  const [parentIssue, dailyTargetHours] = await Promise.all([
+    (io.getParentIssue ?? defaultGetParentForSubtasks)(parentKey),
+    (io.getDailyTargetHours ?? defaultGetDailyTargetHours)().catch(() => 9),
+  ])
   const projectKey = (parentIssue.fields.project?.key ?? parentKey.split('-')[0] ?? '').trim().toUpperCase()
   const parentSummary = (parentIssue.fields.summary ?? '').trim()
   const parentIssueType = (parentIssue.fields.issuetype?.name ?? '').trim()
@@ -2290,6 +2333,7 @@ export async function getSubtaskCreateMeta(rawParentKey: string, io: SubtaskMeta
       parentKey,
       parentSummary,
       parentIssueType,
+      dailyTargetHours,
       subtaskIssueTypes: [],
       defaultIssueTypeId: null,
       inheritedComponents,
@@ -2358,6 +2402,7 @@ export async function getSubtaskCreateMeta(rawParentKey: string, io: SubtaskMeta
     parentKey,
     parentSummary,
     parentIssueType,
+    dailyTargetHours,
     subtaskIssueTypes,
     defaultIssueTypeId: defaultType?.id ?? null,
     inheritedComponents,
@@ -2543,6 +2588,478 @@ export async function createBulkSubtasks(
       createdCount,
       failedCount,
       results,
+    }
+  })
+}
+
+export type MergeExistingSubtasksIo = BulkSubtasksIo & {
+  fetchIssueDetail?: (key: string) => Promise<JiraIssue>
+  fetchIssueWorklogs?: (key: string) => Promise<WorklogEntry[]>
+  fetchIssuePermissions?: (key: string) => Promise<{ canEdit: boolean; canTransition: boolean }>
+  fetchTransitions?: (key: string) => Promise<JiraTransition[]>
+  updateIssue?: (key: string, fields: Record<string, unknown>) => Promise<{ status: number; data: unknown }>
+  transitionIssue?: (key: string, transitionId: string) => Promise<void>
+  addComment?: (key: string, body: string) => Promise<void>
+  linkIssues?: (inwardKey: string, outwardKey: string) => Promise<void>
+}
+
+async function defaultFetchSubtaskMergeDetail(key: string): Promise<JiraIssue> {
+  const res = await jiraClient().get<JiraIssue>(`/rest/api/2/issue/${encodeURIComponent(key)}`, {
+    params: {
+      fields: 'summary,description,status,issuetype,priority,parent,components,labels,timetracking,attachment,worklog',
+      expand: 'renderedFields',
+    },
+  })
+  if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  return res.data
+}
+
+async function defaultFetchIssueMergePermissions(key: string): Promise<{ canEdit: boolean; canTransition: boolean }> {
+  try {
+    const res = await jiraClient().get<{
+      permissions?: Record<string, { havePermission?: boolean } | undefined>
+    }>('/rest/api/2/mypermissions', {
+      params: { issueKey: key, permissions: 'EDIT_ISSUES,TRANSITION_ISSUES' },
+    })
+    if (res.status >= 400 || !res.data || typeof res.data !== 'object') {
+      return { canEdit: true, canTransition: true }
+    }
+    const perms = res.data.permissions ?? {}
+    return {
+      canEdit: perms.EDIT_ISSUES !== undefined ? Boolean(perms.EDIT_ISSUES?.havePermission) : true,
+      canTransition: perms.TRANSITION_ISSUES !== undefined ? Boolean(perms.TRANSITION_ISSUES?.havePermission) : true,
+    }
+  } catch {
+    return { canEdit: true, canTransition: true }
+  }
+}
+
+async function defaultLinkMergedIssues(inwardKey: string, outwardKey: string): Promise<void> {
+  const client = jiraClient()
+  let linkTypeName = 'Relates'
+  const typesRes = await client
+    .get<{ issueLinkTypes?: Array<{ name?: string; inward?: string; outward?: string }> }>('/rest/api/2/issueLinkType')
+    .catch(() => null)
+  if (typesRes && typesRes.status < 400 && Array.isArray(typesRes.data?.issueLinkTypes)) {
+    const picked = pickRelateLinkTypeName(typesRes.data.issueLinkTypes)
+    if (!picked) {
+      throw new ApiError(400, 'Jira chưa bật hoặc không có loại Issue Link nào khả dụng')
+    }
+    linkTypeName = picked
+  }
+  const res = await client.post('/rest/api/2/issueLink', {
+    type: { name: linkTypeName },
+    inwardIssue: { key: inwardKey },
+    outwardIssue: { key: outwardKey },
+  })
+  if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  recordLocalMutation(inwardKey, { touched: true })
+  recordLocalMutation(outwardKey, { touched: true })
+}
+
+export async function previewMergeExistingSubtasks(
+  rawParentKey: string,
+  rawKeys: readonly string[],
+  io: MergeExistingSubtasksIo = {},
+): Promise<MergeExistingSubtasksPreviewResponse> {
+  const parentKey = normalizeIssueKey(rawParentKey)
+  const uniqueKeys: string[] = []
+  const seen = new Set<string>()
+  for (const raw of rawKeys ?? []) {
+    const k = normalizeIssueKey(raw)
+    if (seen.has(k)) continue
+    seen.add(k)
+    uniqueKeys.push(k)
+  }
+  if (uniqueKeys.length < 2) {
+    throw new ApiError(400, 'Cần chọn ít nhất 2 Sub-task để gộp')
+  }
+  if (uniqueKeys.length > 20) {
+    throw new ApiError(400, 'Tối đa 20 Sub-task mỗi lượt gộp')
+  }
+
+  const runFetchDetail = io.fetchIssueDetail ?? defaultFetchSubtaskMergeDetail
+  const runFetchPerms = io.fetchIssuePermissions ?? defaultFetchIssueMergePermissions
+  const runFetchTransitions = io.fetchTransitions ?? getTransitions
+  const makeUrl = io.buildIssueUrl ?? issueUrl
+  const secrets = (io.runtimeSecrets ?? collectRuntimeSecretsList)()
+  const dailyTargetHours = await (io.getDailyTargetHours ?? defaultGetDailyTargetHours)().catch(() => 9)
+
+  const warnings: string[] = []
+  const sources = await mapPool(uniqueKeys, 4, async (key): Promise<MergeSubtaskPreviewSource> => {
+    const [issue, perms, transitions] = await Promise.all([
+      runFetchDetail(key),
+      runFetchPerms(key).catch(() => ({ canEdit: true, canTransition: true })),
+      runFetchTransitions(key).catch(() => [] as JiraTransition[]),
+    ])
+
+    const actualParent = issue.fields.parent?.key?.trim().toUpperCase() || null
+    if (actualParent && actualParent !== parentKey) {
+      throw new ApiError(400, `${key} thuộc parent ${actualParent}, không thuộc ${parentKey}`)
+    }
+
+    const worklogs = io.fetchIssueWorklogs
+      ? await io.fetchIssueWorklogs(key).catch(() => [])
+      : null
+    const worklogCount = worklogs !== null ? worklogs.length : typeof issue.fields.worklog?.total === 'number' ? issue.fields.worklog.total : 0
+    const timeSpentSeconds =
+      typeof issue.fields.timetracking?.timeSpentSeconds === 'number'
+        ? issue.fields.timetracking.timeSpentSeconds
+        : worklogs
+          ? worklogs.reduce((sum, w) => sum + w.timeSpentSeconds, 0)
+          : 0
+
+    const suggestedClose = pickCloseMergeTransition(transitions)
+
+    return {
+      key,
+      summary: (issue.fields.summary ?? '').trim(),
+      status: (issue.fields.status?.name ?? '').trim(),
+      statusCategory: issue.fields.status?.statusCategory?.key ?? null,
+      issueType: (issue.fields.issuetype?.name ?? 'Sub-task').trim() || 'Sub-task',
+      url: makeUrl(key),
+      descriptionMarkdown: descriptionMarkdown(issue),
+      originalEstimate: nullableText(issue.fields.timetracking?.originalEstimate),
+      originalEstimateSeconds: nullableSeconds(issue.fields.timetracking?.originalEstimateSeconds),
+      timeSpentSeconds,
+      worklogCount,
+      attachmentCount: Array.isArray(issue.fields.attachment) ? issue.fields.attachment.length : 0,
+      components: (issue.fields.components ?? []).map((c) => (c.name ?? '').trim()).filter(Boolean),
+      priority: nullableText(issue.fields.priority?.name),
+      labels: Array.isArray(issue.fields.labels)
+        ? issue.fields.labels.map((l) => String(l).trim()).filter(Boolean)
+        : [],
+      canEdit: perms.canEdit,
+      canTransition: perms.canTransition,
+      transitions,
+      suggestedCloseTransitionId: suggestedClose?.id ?? null,
+    }
+  })
+
+  // Prefer keeping the source that already has worklogs/attachments or is actively In Progress
+  const rankedTarget = [...sources].sort((a, b) => {
+    const score = (s: MergeSubtaskPreviewSource) =>
+      (s.timeSpentSeconds > 0 ? 100 : 0) +
+      (s.attachmentCount > 0 ? 50 : 0) +
+      (s.statusCategory === 'indeterminate' ? 20 : 0) +
+      (s.canEdit ? 5 : 0)
+    return score(b) - score(a)
+  })
+  const defaultTargetKey = rankedTarget[0]?.key ?? sources[0]?.key ?? null
+
+  for (const s of sources) {
+    if (s.worklogCount > 0 || s.timeSpentSeconds > 0) {
+      warnings.push(
+        `${s.key} đã có ${s.worklogCount || 1} worklog (${Math.round((s.timeSpentSeconds / 3600) * 10) / 10}h) — nên chọn ${s.key} làm Sub-task Đích (giữ lại) hoặc giữ nguyên trạng thái lịch sử.`,
+      )
+    }
+    if (s.attachmentCount > 0) {
+      warnings.push(`${s.key} đang có ${s.attachmentCount} file đính kèm — giữ trạng thái đóng giúp bảo toàn đính kèm trên Jira.`)
+    }
+    if (!s.canTransition) {
+      warnings.push(`Tài khoản hiện tại chưa có quyền chuyển trạng thái (TRANSITION_ISSUES) trên ${s.key}.`)
+    }
+  }
+
+  const combinedComponents = [...new Set(sources.flatMap((s) => s.components))]
+  const combinedLabels = [...new Set(sources.flatMap((s) => s.labels))]
+  const suggestedPriority = sources.find((s) => s.key === defaultTargetKey)?.priority ?? sources.find((s) => s.priority)?.priority ?? null
+  const totalOriginalEstimate = sumSubtaskOriginalEstimates(sources)
+  const totalOriginalEstimateSeconds = sumSubtaskOriginalEstimateSeconds(sources)
+  const exceedsOneDayLimit = totalOriginalEstimateSeconds > Math.round(dailyTargetHours * 3600)
+
+  if (exceedsOneDayLimit && totalOriginalEstimate) {
+    warnings.push(
+      `Tổng estimate sau khi gộp (${totalOriginalEstimate}) vượt quá 1 ngày làm việc được cấu hình (${dailyTargetHours}h) — khuyến nghị giữ lại tối thiểu 2 Sub-task.`,
+    )
+  }
+
+  return {
+    parentKey,
+    dailyTargetHours,
+    defaultTargetKey,
+    sources,
+    suggestedSummary: buildMergedSubtaskSummary(sources, defaultTargetKey),
+    suggestedDescription: buildMergedSubtaskDescription(sources, defaultTargetKey, secrets),
+    totalOriginalEstimate,
+    totalOriginalEstimateSeconds,
+    exceedsOneDayLimit,
+    combinedComponents,
+    combinedLabels,
+    suggestedPriority,
+    warnings: [...new Set(warnings)],
+  }
+}
+
+export type ExecuteMergeExistingSubtasksInput = {
+  targetMode: 'existing' | 'new'
+  targetKey?: string | null
+  sourceKeys: string[]
+  mergedSummary: string
+  mergedDescription?: string
+  mergedOriginalEstimate?: string | null
+  issueTypeId?: string | null
+  components?: string[]
+  priority?: string | null
+  labels?: string[]
+  assignee?: AssigneeTargetInput | null
+  closeSources?: boolean
+  sourceTransitions?: Record<string, string>
+  addCommentToSources?: boolean
+  linkSources?: boolean
+}
+
+export async function executeMergeExistingSubtasks(
+  rawParentKey: string,
+  input: ExecuteMergeExistingSubtasksInput,
+  io: MergeExistingSubtasksIo = {},
+): Promise<MergeExistingSubtasksResult> {
+  const parentKey = normalizeIssueKey(rawParentKey)
+  const sourceKeys = [...new Set((input.sourceKeys ?? []).map((k) => normalizeIssueKey(k)))]
+  const mergedSummary = input.mergedSummary?.trim() ?? ''
+  if (!mergedSummary) {
+    throw new ApiError(400, 'Tiêu đề Sub-task sau khi gộp không được để trống')
+  }
+
+  let existingTargetKey: string | null = null
+  if (input.targetMode === 'existing') {
+    if (!input.targetKey?.trim()) {
+      throw new ApiError(400, 'Cần chọn Sub-task Đích để giữ lại khi gộp')
+    }
+    existingTargetKey = normalizeIssueKey(input.targetKey)
+    if (sourceKeys.includes(existingTargetKey)) {
+      throw new ApiError(400, `Sub-task Đích ${existingTargetKey} không thể nằm trong danh sách Sub-task nguồn bị đóng`)
+    }
+    if (sourceKeys.length < 1) {
+      throw new ApiError(400, 'Cần ít nhất 1 Sub-task nguồn để gộp vào Sub-task Đích')
+    }
+  } else if (sourceKeys.length < 2) {
+    throw new ApiError(400, 'Khi tạo Sub-task mới để gộp, cần chọn ít nhất 2 Sub-task nguồn')
+  }
+
+  return withActiveSubmission(async () => {
+    const runUpdateIssue =
+      io.updateIssue ??
+      (async (key: string, fields: Record<string, unknown>) => {
+        const res = await jiraClient().put(`/rest/api/2/issue/${encodeURIComponent(key)}`, { fields })
+        return { status: res.status, data: res.data }
+      })
+    const runSetEstimate = io.setEstimate ?? setOriginalEstimate
+    const runGetTransitions = io.fetchTransitions ?? getTransitions
+    const runTransition = io.transitionIssue ?? transitionIssue
+    const runAddComment = io.addComment ?? addComment
+    const runLink = io.linkIssues ?? defaultLinkMergedIssues
+    const runRecordMutation = io.recordMutation ?? recordLocalMutation
+    const secrets = (io.runtimeSecrets ?? collectRuntimeSecretsList)()
+    const makeUrl = io.buildIssueUrl ?? issueUrl
+
+    const warnings: string[] = []
+    let targetKey = existingTargetKey
+    let targetUrl: string | null = targetKey ? makeUrl(targetKey) : null
+    let targetCreated = false
+    let updatedTarget = false
+    let estimateApplied: string | null = null
+    let estimateWarning: string | null = null
+
+    if (input.targetMode === 'new') {
+      const bulk = await createBulkSubtasks(
+        parentKey,
+        {
+          issueTypeId: input.issueTypeId,
+          inheritComponents: input.components === undefined,
+          inheritPriority: input.priority === undefined,
+          items: [
+            {
+              summary: mergedSummary,
+              description: input.mergedDescription ?? '',
+              originalEstimate: input.mergedOriginalEstimate,
+              components: input.components,
+              priority: input.priority,
+              labels: input.labels,
+              assignee: input.assignee,
+            },
+          ],
+        },
+        io,
+      )
+      const created = bulk.results[0]
+      if (!created?.ok || !created.key) {
+        throw new ApiError(400, created?.error || 'Không tạo được Sub-task mới để gộp')
+      }
+      targetKey = created.key
+      targetUrl = created.url ?? makeUrl(created.key)
+      targetCreated = true
+      updatedTarget = true
+      estimateApplied = created.estimateApplied ?? null
+      estimateWarning = created.estimateWarning ?? null
+      if (estimateWarning) warnings.push(estimateWarning)
+    } else if (targetKey) {
+      // Preserve existing remainingEstimate when target already has worklogs on Jira DC
+      let preserveRemainingEstimate: string | null = null
+      const targetDetail = io.fetchIssueDetail
+        ? await io.fetchIssueDetail(targetKey).catch(() => null)
+        : !io.updateIssue
+          ? await defaultFetchSubtaskMergeDetail(targetKey).catch(() => null)
+          : null
+      if (targetDetail) {
+        const spent = nullableSeconds(targetDetail.fields.timetracking?.timeSpentSeconds) ?? 0
+        const worklogCount = typeof targetDetail.fields.worklog?.total === 'number' ? targetDetail.fields.worklog.total : 0
+        const existingRemaining = nullableText(targetDetail.fields.timetracking?.remainingEstimate)
+        if ((spent > 0 || worklogCount > 0) && existingRemaining) {
+          preserveRemainingEstimate = existingRemaining
+        }
+      }
+
+      const built = buildTargetMergeFields({
+        summary: mergedSummary,
+        description: input.mergedDescription ?? '',
+        originalEstimate: input.mergedOriginalEstimate,
+        preserveRemainingEstimate,
+        components: input.components,
+        priority: input.priority,
+        labels: input.labels,
+        includeTimetracking: true,
+        runtimeSecrets: secrets,
+      })
+
+      let updateRes = await runUpdateIssue(targetKey, built.fields)
+      let deferredEstimate = false
+
+      if (
+        updateRes.status === 400 &&
+        built.normalizedEstimate &&
+        built.fields.timetracking &&
+        isTimetrackingScreenError(updateRes.data, '')
+      ) {
+        deferredEstimate = true
+        const retryFields = { ...built.fields }
+        delete retryFields.timetracking
+        updateRes = await runUpdateIssue(targetKey, retryFields)
+      }
+
+      if (updateRes.status >= 400) {
+        throw new ApiError(
+          updateRes.status >= 500 ? 502 : 400,
+          formatJiraCreateError(updateRes.status, updateRes.data, `Không cập nhật được ${targetKey}`),
+        )
+      }
+
+      updatedTarget = true
+      runRecordMutation(targetKey, { touched: true })
+
+      if (built.normalizedEstimate && !deferredEstimate) {
+        estimateApplied = built.normalizedEstimate
+      } else if (deferredEstimate && built.normalizedEstimate) {
+        const secs = jiraEstimateToSeconds(built.normalizedEstimate)
+        if (secs) {
+          try {
+            estimateApplied = await runSetEstimate(targetKey, secs, { preserveRemainingEstimate })
+          } catch (estErr) {
+            estimateWarning = `Đã cập nhật ${targetKey} nhưng chưa đặt được Original Estimate (${built.normalizedEstimate}): ${estErr instanceof Error ? estErr.message : String(estErr)}`
+            warnings.push(estimateWarning)
+          }
+        }
+      }
+    }
+
+    if (!targetKey) {
+      throw new ApiError(500, 'Không xác định được mã Sub-task Đích sau khi gộp')
+    }
+
+    // Only close / comment / link source Sub-tasks after Target create/update succeeded
+    const closeSources = input.closeSources !== false
+    const addCommentToSources = input.addCommentToSources !== false
+    const linkSources = input.linkSources !== false
+    const commentText = buildSourceMergeComment(targetKey, parentKey, secrets)
+    const sourceResults: MergeSourceActionResult[] = []
+
+    for (const sourceKey of sourceKeys) {
+      let commented = false
+      let transitioned = false
+      let targetStatusName: string | null = null
+      let linked = false
+      const itemWarnings: string[] = []
+      let itemError: string | null = null
+
+      if (addCommentToSources) {
+        try {
+          await runAddComment(sourceKey, commentText)
+          commented = true
+        } catch (err) {
+          itemWarnings.push(`Không gửi được comment: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+
+      if (closeSources) {
+        try {
+          let tid = input.sourceTransitions?.[sourceKey]?.trim() || ''
+          if (!tid) {
+            const available = await runGetTransitions(sourceKey)
+            const picked = pickCloseMergeTransition(available)
+            if (picked) {
+              tid = picked.id
+              targetStatusName = picked.toName ?? picked.name
+            } else {
+              itemError = `Không tìm thấy transition đóng phù hợp cho ${sourceKey}`
+            }
+          } else {
+            const available = await runGetTransitions(sourceKey).catch(() => [] as JiraTransition[])
+            const matched = available.find((t) => t.id === tid)
+            targetStatusName = matched?.toName ?? matched?.name ?? null
+          }
+
+          if (tid) {
+            await runTransition(sourceKey, tid)
+            transitioned = true
+          }
+        } catch (err) {
+          itemError = `Không chuyển trạng thái được: ${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+
+      if (linkSources) {
+        try {
+          await runLink(sourceKey, targetKey)
+          linked = true
+        } catch (err) {
+          const msg = `Chưa gắn issue link (${sourceKey} → ${targetKey}): ${err instanceof Error ? err.message : String(err)}`
+          itemWarnings.push(msg)
+          warnings.push(msg)
+        }
+      }
+
+      if (transitioned) {
+        runRecordMutation(sourceKey, { status: null })
+      } else if (commented || linked) {
+        runRecordMutation(sourceKey, { touched: true })
+      }
+
+      sourceResults.push({
+        key: sourceKey,
+        url: makeUrl(sourceKey),
+        transitioned,
+        targetStatusName,
+        commented,
+        linked,
+        warning: itemWarnings.length > 0 ? itemWarnings.join(' · ') : null,
+        error: itemError,
+      })
+    }
+
+    runRecordMutation(parentKey, { touched: true })
+
+    return {
+      ok: sourceResults.every((r) => !r.error),
+      parentKey,
+      targetMode: input.targetMode,
+      targetKey,
+      targetUrl,
+      targetCreated,
+      updatedTarget,
+      estimateApplied,
+      estimateWarning,
+      sourceResults,
+      warnings,
     }
   })
 }

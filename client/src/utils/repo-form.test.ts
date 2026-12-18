@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SuggestedRepo } from '../types'
 import {
+  applyBranchPreset,
   baseBranchOptions,
+  buildBranchPresets,
   isValidBaseRef,
   isValidTaskBranchName,
   latchExpandedRepos,
@@ -158,5 +160,114 @@ describe('latchExpandedRepos', () => {
     const current = { api: true }
     assert.equal(latchExpandedRepos(current, ['api']), current)
     assert.deepEqual(latchExpandedRepos(current, ['web']), { api: true, web: true })
+  })
+})
+
+describe('buildBranchPresets', () => {
+  it('generates short, compact, and shared parent US branch presets when opening a Sub-task', () => {
+    const presets = buildBranchPresets(
+      {
+        issue: {
+          key: 'ACME-1051',
+          summary: '[DEV][BE] Bổ sung chức năng kiểm tra và đồng bộ lại số lượng tồn kho theo lô cho màn hình nhập kho',
+          status: 'In Progress',
+          statusCategory: 'indeterminate',
+          issueType: 'Sub-task',
+          subtask: true,
+          priority: 'High',
+          parentKey: 'ACME-1042',
+          parentSummary: '[US] Quản lý đồng bộ phiếu tồn kho theo lô',
+          estimate: '4h',
+          updated: null,
+          components: [],
+          url: 'https://jira.example.com/browse/ACME-1051',
+          descriptionMarkdown: '',
+        },
+        parent: {
+          key: 'ACME-1042',
+          summary: '[US] Quản lý đồng bộ phiếu tồn kho theo lô',
+          status: 'In Progress',
+          statusCategory: 'indeterminate',
+          issueType: 'Story',
+          subtask: false,
+          priority: 'High',
+          parentKey: null,
+          parentSummary: null,
+          estimate: null,
+          updated: null,
+          components: [],
+          url: 'https://jira.example.com/browse/ACME-1042',
+          descriptionMarkdown: '',
+        },
+      },
+      'feature',
+    )
+
+    assert.equal(presets.some((p) => p.id === 'short'), true)
+    assert.equal(presets.some((p) => p.id === 'compact'), true)
+    const parentPreset = presets.find((p) => p.id === 'parent')
+    assert.ok(parentPreset)
+    assert.equal(parentPreset.branchName.startsWith('feature/ACME-1042-'), true)
+    assert.equal(presets.every((p) => isValidTaskBranchName(p.branchName)), true)
+    assert.ok(presets.find((p) => p.id === 'short')!.branchName.length < presets.find((p) => p.id === 'compact')!.branchName.length)
+
+    // Applying shared US parent branch MUST preserve the Sub-task's own commitPrefix for QA Handoff / Daily Report
+    const subRepo = toRepoForm(
+      suggested('api', {
+        branchName: 'feature/ACME-1051-bo-sung-kiem-tra',
+        commitPrefix: '[ACME-1051]',
+      }),
+      'feature',
+      null,
+    )
+    const updated = applyBranchPreset(subRepo, parentPreset)
+    assert.equal(updated.branchName, parentPreset.branchName)
+    assert.equal(updated.commitPrefix, '[ACME-1051]')
+  })
+
+  it('falls back safely without trailing hyphens when issue and parent summaries contain only tags/punctuation', () => {
+    const presets = buildBranchPresets(
+      {
+        issue: {
+          key: 'ERP-5931',
+          summary: '[DEV][BE] [ERP-5931] !!!',
+          status: 'To Do',
+          statusCategory: 'new',
+          issueType: 'Sub-task',
+          subtask: true,
+          priority: null,
+          parentKey: 'ERP-5928',
+          parentSummary: '[US] [ERP-5928]',
+          estimate: null,
+          updated: null,
+          components: [],
+          url: 'https://jira.example.com/browse/ERP-5931',
+          descriptionMarkdown: '',
+        },
+        parent: {
+          key: 'ERP-5928',
+          summary: '[US] [ERP-5928]',
+          status: 'In Progress',
+          statusCategory: 'indeterminate',
+          issueType: 'Story',
+          subtask: false,
+          priority: null,
+          parentKey: null,
+          parentSummary: null,
+          estimate: null,
+          updated: null,
+          components: [],
+          url: 'https://jira.example.com/browse/ERP-5928',
+          descriptionMarkdown: '',
+        },
+      },
+      'feature',
+    )
+
+    assert.ok(presets.length >= 2)
+    assert.equal(presets[0]!.branchName, 'feature/ERP-5931-task')
+    const parentPreset = presets.find((p) => p.id === 'parent')
+    assert.equal(parentPreset?.branchName, 'feature/ERP-5928-story')
+    assert.equal(presets.every((p) => isValidTaskBranchName(p.branchName) && !p.branchName.endsWith('-')), true)
   })
 })

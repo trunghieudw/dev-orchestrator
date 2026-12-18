@@ -471,8 +471,13 @@ export function buildUsBreakdownPrompt(options: {
   extraInstruction?: string
   inheritedComponents?: readonly string[]
   inheritedPriority?: string | null
+  dailyTargetHours?: number | null
 }): string {
   const { context, existingSubtasks, scopes, extraInstruction, inheritedComponents, inheritedPriority } = options
+  const maxDayHours =
+    typeof options.dailyTargetHours === 'number' && Number.isFinite(options.dailyTargetHours) && options.dailyTargetHours > 0
+      ? options.dailyTargetHours
+      : 9
   const issue = context.issue
   const activeScopes = scopes.length > 0 ? scopes : (['BE', 'FE'] as const)
   const scopePrefixList = activeScopes
@@ -542,7 +547,7 @@ export function buildUsBreakdownPrompt(options: {
     '## 5. Quy tắc phân rã bắt buộc',
     `1. **Phạm vi cần tách:** ${scopePrefixList || '`[BE]`, `[FE]`'}. Đặt prefix tương ứng ở đầu mỗi \`summary\` (ví dụ: \`[BE] Thêm endpoint ...\`, \`[FE] Cập nhật màn hình ...\`).`,
     '2. **Dựa trên code thật:** Quét mã nguồn trước khi trả lời; trong `description` của từng Sub-task hãy liệt kê cụ thể **file/module dự kiến sửa**, thay đổi kỹ thuật chính, và checklist kiểm thử/unit test.',
-    '3. **Kích thước vừa phải:** Chia mỗi Sub-task đủ gọn để 1 Dev triển khai & logwork trong khoảng `1h`–`8h` (ưu tiên `2h`–`6h`), không gộp chung BE + FE vào cùng 1 Sub-task nếu có thể tách độc lập.',
+    `3. **Giới hạn 1 ngày / Sub-task:** Mỗi Sub-task **không vượt quá 1 ngày làm việc được cấu hình (${maxDayHours}h)** (ưu tiên \`2h\`–\`6h\`). Nếu khối lượng công việc vượt quá \`${maxDayHours}h\`, bắt buộc **tách giữ tối thiểu 2 Sub-task** (không gộp quá ${maxDayHours}h vào 1 Sub-task).`,
     '4. **Định dạng estimate Jira:** Dùng chuỗi chuẩn Jira như `"2h"`, `"4h"`, `"1h 30m"`, `"45m"`.',
     '5. **Bảo mật (Zero-Leak):** Không đưa PAT, token, password, mật khẩu DB hay đường dẫn cá nhân vào kết quả.',
   )
@@ -582,6 +587,12 @@ export function buildUsBreakdownPrompt(options: {
   )
 
   return lines.join('\n')
+}
+
+export function exceedsOneDayEstimate(rawEstimate: string, dailyTargetHours = 9): boolean {
+  const hours = estimateTextToHours(rawEstimate)
+  const limit = Number.isFinite(dailyTargetHours) && dailyTargetHours > 0 ? dailyTargetHours : 9
+  return hours > limit + 1e-6
 }
 
 /**
@@ -644,6 +655,205 @@ export function evaluateBreakdownSyncPoll(
     return options.manual ? { action: 'show_error', error: parsed.error } : { action: 'retry_silent' }
   }
   return { action: 'loaded', items: parsed.items, warnings: parsed.warnings }
+}
+
+/** Convert total minutes into clean Jira duration syntax (`2h`, `1h 30m`, `45m`). */
+export function minutesToEstimateText(totalMinutes: number): string {
+  const safe = Math.round(totalMinutes)
+  if (!Number.isFinite(safe) || safe <= 0) return ''
+  const hours = Math.floor(safe / 60)
+  const mins = safe % 60
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`
+  if (hours > 0) return `${hours}h`
+  return `${mins}m`
+}
+
+/** Sum multiple Jira estimate strings accurately (e.g. `2h` + `1h 30m` -> `3h 30m`). */
+export function sumEstimateStrings(values: readonly string[]): string {
+  const totalMinutes = values.reduce((sum, raw) => sum + Math.round(estimateTextToHours(raw) * 60), 0)
+  return totalMinutes > 0 ? minutesToEstimateText(totalMinutes) : ''
+}
+
+/**
+ * Split one Jira estimate into two clean halves rounded to 15-minute increments
+ * so the two halves add back up to the original estimate (e.g. `4h` -> `2h` + `2h`,
+ * `3h` -> `1h 30m` + `1h 30m`, `45m` -> `30m` + `15m`, `15m` -> `15m` + `15m`).
+ */
+export function splitEstimateString(raw: string): [string, string] {
+  const totalMinutes = Math.round(estimateTextToHours(raw) * 60)
+  if (totalMinutes <= 0) return ['', '']
+  if (totalMinutes <= 15) return [minutesToEstimateText(totalMinutes), minutesToEstimateText(totalMinutes)]
+  const firstHalf = Math.max(15, Math.ceil(totalMinutes / 2 / 15) * 15)
+  const secondHalf = Math.max(15, totalMinutes - firstHalf)
+  return [minutesToEstimateText(firstHalf), minutesToEstimateText(secondHalf)]
+}
+
+function stripLeadingScopeBracket(summary: string): string {
+  return summary.replace(/^\[(?:BE|FE|DB|QA|DEV\]\[BE|DEV\]\[FE)\]\s*/i, '').trim()
+}
+
+function stripPartSuffix(summary: string): string {
+  return summary.replace(/\s*\(Phần\s*\d+\)\s*$/i, '').trim()
+}
+
+/**
+ * Merge 2+ selected pending draft rows into a single Sub-task row at the position of
+ * the first selected row, combining descriptions and summing `originalEstimate`.
+ */
+export function mergeBreakdownDraftRows(
+  rows: readonly BreakdownDraftRow[],
+  selectedIds: readonly string[],
+  existingSubtasks: readonly ExistingSubtaskSummary[] = [],
+): { rows: BreakdownDraftRow[]; mergedId: string | null } {
+  const idSet = new Set(selectedIds)
+  const targets = rows.filter((row) => idSet.has(row.id) && !row.createdKey)
+  if (targets.length < 2) {
+    return { rows: [...rows], mergedId: null }
+  }
+
+  const first = targets[0]!
+  const uniqueScopes = [...new Set(targets.map((row) => row.scope))]
+  const mergedScope: BreakdownScope = uniqueScopes.length === 1 ? uniqueScopes[0]! : first.scope
+
+  const cleanTitles = targets.map((row) => stripLeadingScopeBracket(row.summary)).filter(Boolean)
+  let rawMergedTitle = cleanTitles[0] || first.summary.trim()
+  if (cleanTitles.length === 2) {
+    const combined = `${cleanTitles[0]} & ${cleanTitles[1]}`
+    rawMergedTitle = combined.length <= 110 ? combined : `${cleanTitles[0]} (+1 đầu việc)`
+  } else if (cleanTitles.length > 2) {
+    rawMergedTitle = `${cleanTitles[0]} (+${cleanTitles.length - 1} đầu việc)`
+  }
+  const mergedSummary = applyScopePrefix(rawMergedTitle, mergedScope, mergedScope !== 'OTHER')
+
+  const mergedDescSections = targets.map((row, idx) => {
+    const header = `### ${idx + 1}. ${row.summary.trim() || `Phần ${idx + 1}`}`
+    const estMeta = row.originalEstimate.trim() ? ` (${row.originalEstimate.trim()})` : ''
+    const body = row.description.trim()
+    return body ? `${header}${estMeta}\n${body}` : `${header}${estMeta}`
+  })
+  const mergedDescription = mergedDescSections.join('\n\n')
+  const mergedEstimate = sumEstimateStrings(targets.map((row) => row.originalEstimate))
+  const mergedComponents = [...new Set(targets.flatMap((row) => row.components))]
+  const mergedLabels = [...new Set(targets.flatMap((row) => row.labels))]
+  const mergedPriority = targets.find((row) => row.priority.trim())?.priority ?? ''
+  const mergedAssignee = targets.find((row) => row.assignee !== null)?.assignee ?? null
+
+  const mergedId = `merged-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const mergedRow: BreakdownDraftRow = {
+    id: mergedId,
+    selected: true,
+    scope: mergedScope,
+    summary: mergedSummary,
+    description: mergedDescription,
+    originalEstimate: mergedEstimate,
+    priority: mergedPriority,
+    components: mergedComponents,
+    labels: mergedLabels,
+    assignee: mergedAssignee,
+    duplicateOf: findPotentialDuplicateSubtask(mergedSummary, existingSubtasks),
+    secretWarnings: scanDraftRowSecrets(mergedSummary, mergedDescription),
+    error: null,
+  }
+
+  const nextRows: BreakdownDraftRow[] = []
+  let inserted = false
+  for (const row of rows) {
+    if (idSet.has(row.id) && !row.createdKey) {
+      if (!inserted) {
+        nextRows.push(mergedRow)
+        inserted = true
+      }
+      continue
+    }
+    nextRows.push(row)
+  }
+
+  return { rows: nextRows, mergedId }
+}
+
+function splitDescriptionSmart(description: string): [string, string] {
+  const trimmed = description.trim()
+  if (!trimmed) return ['', '']
+
+  const lines = trimmed.replace(/\r\n/g, '\n').split('\n')
+  const bulletIndices: number[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*(?:[-*•]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/.test(lines[i]!)) {
+      bulletIndices.push(i)
+    }
+  }
+
+  if (bulletIndices.length >= 2) {
+    const firstBulletIdx = bulletIndices[0]!
+    const splitAtBullet = Math.ceil(bulletIndices.length / 2)
+    const splitLineIdx = bulletIndices[splitAtBullet]!
+    const prefix = lines.slice(0, firstBulletIdx).join('\n').trim()
+    const firstPart = lines.slice(firstBulletIdx, splitLineIdx).join('\n').trim()
+    const secondPart = lines.slice(splitLineIdx).join('\n').trim()
+    return [
+      prefix ? `${prefix}\n${firstPart}` : firstPart,
+      prefix ? `${prefix}\n${secondPart}` : secondPart,
+    ]
+  }
+
+  const paragraphs = trimmed.split(/\n{2,}/).filter((p) => p.trim().length > 0)
+  if (paragraphs.length >= 2) {
+    const mid = Math.ceil(paragraphs.length / 2)
+    return [paragraphs.slice(0, mid).join('\n\n'), paragraphs.slice(mid).join('\n\n')]
+  }
+
+  return [trimmed, trimmed]
+}
+
+/**
+ * Split 1 pending draft row into 2 adjacent editable rows, halving `originalEstimate`
+ * cleanly and splitting checklist/paragraph descriptions when possible.
+ */
+export function splitBreakdownDraftRow(
+  rows: readonly BreakdownDraftRow[],
+  targetId: string,
+  existingSubtasks: readonly ExistingSubtaskSummary[] = [],
+): { rows: BreakdownDraftRow[]; splitIds: [string, string] | null } {
+  const idx = rows.findIndex((row) => row.id === targetId && !row.createdKey)
+  if (idx < 0) {
+    return { rows: [...rows], splitIds: null }
+  }
+
+  const target = rows[idx]!
+  const baseSummary = stripPartSuffix(target.summary)
+  const summary1 = baseSummary ? `${baseSummary} (Phần 1)` : applyScopePrefix('Phần 1', target.scope, target.scope !== 'OTHER')
+  const summary2 = baseSummary ? `${baseSummary} (Phần 2)` : applyScopePrefix('Phần 2', target.scope, target.scope !== 'OTHER')
+  const [est1, est2] = splitEstimateString(target.originalEstimate)
+  const [desc1, desc2] = splitDescriptionSmart(target.description)
+
+  const id1 = `split-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const id2 = `split-b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+
+  const row1: BreakdownDraftRow = {
+    ...target,
+    id: id1,
+    selected: true,
+    summary: summary1,
+    description: desc1,
+    originalEstimate: est1,
+    duplicateOf: findPotentialDuplicateSubtask(summary1, existingSubtasks),
+    secretWarnings: scanDraftRowSecrets(summary1, desc1),
+    error: null,
+  }
+  const row2: BreakdownDraftRow = {
+    ...target,
+    id: id2,
+    selected: true,
+    summary: summary2,
+    description: desc2,
+    originalEstimate: est2,
+    duplicateOf: findPotentialDuplicateSubtask(summary2, existingSubtasks),
+    secretWarnings: scanDraftRowSecrets(summary2, desc2),
+    error: null,
+  }
+
+  const nextRows = [...rows.slice(0, idx), row1, row2, ...rows.slice(idx + 1)]
+  return { rows: nextRows, splitIds: [id1, id2] }
 }
 
 export function buildSampleBreakdownJson(parentKey: string, scopes: readonly BreakdownScope[]): string {

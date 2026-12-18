@@ -44,6 +44,8 @@ import type {
   LeaderStandupDigestResponse,
   LogWorkBody,
   LogWorkResult,
+  MergeExistingSubtasksPreviewResponse,
+  MergeExistingSubtasksResult,
   MorningReportResponse,
   NoteAttachmentUploadResult,
   NoteCategory,
@@ -148,6 +150,42 @@ export function createBulkSubtasks(
   },
 ): Promise<BulkCreateSubtasksResult> {
   return request(`/api/jira/tasks/${encodeURIComponent(parentKey)}/subtasks/bulk`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function previewMergeExistingSubtasks(
+  parentKey: string,
+  keys: string[],
+): Promise<MergeExistingSubtasksPreviewResponse> {
+  return request(`/api/jira/tasks/${encodeURIComponent(parentKey)}/subtasks/merge-preview`, {
+    method: 'POST',
+    body: JSON.stringify({ keys }),
+  })
+}
+
+export function executeMergeExistingSubtasks(
+  parentKey: string,
+  body: {
+    targetMode: 'existing' | 'new'
+    targetKey?: string | null
+    sourceKeys: string[]
+    mergedSummary: string
+    mergedDescription?: string
+    mergedOriginalEstimate?: string | null
+    issueTypeId?: string | null
+    components?: string[]
+    priority?: string | null
+    labels?: string[]
+    assignee?: AssigneeTarget | null
+    closeSources?: boolean
+    sourceTransitions?: Record<string, string>
+    addCommentToSources?: boolean
+    linkSources?: boolean
+  },
+): Promise<MergeExistingSubtasksResult> {
+  return request(`/api/jira/tasks/${encodeURIComponent(parentKey)}/subtasks/merge`, {
     method: 'POST',
     body: JSON.stringify(body),
   })
