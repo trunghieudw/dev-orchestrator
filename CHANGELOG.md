@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-18
+
+### Added
+
+- **US Sub-task Breakdown & 2-Way `.ai/tasks/` Auto-Sync:**
+  - Added a dedicated **`Phân rã US`** (`Alt+5`) tab in Task Workspace (auto-shown whenever opening a `US (Story)` or `Epic`) plus quick-jump **`Phân rã US → Tạo Sub-task`** buttons on US warning banners across Workspace & `WorklogPanel`.
+  - **2-Way `.ai/tasks/` Sync & Auto-Create:** Clicking **`Đồng bộ .ai/tasks/<folderKey>`** writes `<US-KEY>-breakdown-prompt.md` (including US specs, Confluence docs, local repos, and existing Jira Sub-tasks so nothing is duplicated), copies a short 1-line command for external AI Coding Agents, and watches for `<US-KEY>-breakdown-subtasks.json` (`GET /api/task-pack/breakdown-sync`). When the AI Agent writes the JSON output, Dev Orchestrator automatically parses, filters duplicates, masks secrets via Secret Guard, creates Sub-tasks on Jira, and writes a SHA-256 receipt (`<US-KEY>-breakdown-applied.json` via `POST /api/task-pack/breakdown-sync/applied`) to prevent double-creation.
+  - **Jira DC Bulk Sub-task API:** Added `GET /api/jira/tasks/:key/subtask-meta` (Jira DC 9+ split `createmeta` with legacy/project fallbacks, `CREATE_ISSUES` permission check, and required custom field warnings) and `POST /api/jira/tasks/:key/subtasks/bulk` with inherited `Components` & `Priority`, `timetracking` create-screen fallback, `withActiveSubmission`, `recordLocalMutation`, and full stateful Demo Mode support.
+
 ## [1.2.6] - 2026-12-18
 
 ### Added
