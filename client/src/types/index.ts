@@ -206,9 +206,106 @@ export type TaskAttachment = {
   thumbnailUrl: string
 }
 
+export type ExistingSubtaskSummary = {
+  key: string
+  summary: string
+  status: string
+  statusCategory: string | null
+  issueType: string
+  url: string
+}
+
+export type SubtaskIssueTypeOption = {
+  id: string
+  name: string
+  description?: string | null
+}
+
+export type RequiredCustomFieldWarning = {
+  key: string
+  name: string
+}
+
+export type SubtaskCreateMeta = {
+  projectKey: string
+  parentKey: string
+  parentSummary: string
+  parentIssueType: string
+  subtaskIssueTypes: SubtaskIssueTypeOption[]
+  defaultIssueTypeId: string | null
+  inheritedComponents: string[]
+  inheritedPriority: string | null
+  availableComponents: string[]
+  availablePriorities: string[]
+  supportsTimetracking: boolean
+  requiredCustomFields: RequiredCustomFieldWarning[]
+  canCreate: boolean
+  warning: string | null
+  existingSubtasks: ExistingSubtaskSummary[]
+}
+
+export type BulkSubtaskItemPayload = {
+  summary: string
+  description?: string
+  scope?: string | null
+  originalEstimate?: string | null
+  priority?: string | null
+  components?: string[]
+  labels?: string[]
+  assignee?: AssigneeTarget | null
+}
+
+export type BulkSubtaskItemResult = {
+  index: number
+  ok: boolean
+  key?: string
+  url?: string
+  summary: string
+  estimateApplied?: string | null
+  estimateWarning?: string | null
+  error?: string | null
+}
+
+export type BulkCreateSubtasksResult = {
+  parentKey: string
+  projectKey: string
+  issueTypeId: string
+  total: number
+  createdCount: number
+  failedCount: number
+  results: BulkSubtaskItemResult[]
+}
+
+export type SaveBreakdownPromptResult = {
+  ok: true
+  folderKey: string
+  issueKey: string
+  promptPath: string
+  resultPath: string
+  agentCommand: string
+  secretsRedacted: boolean
+}
+
+export type BreakdownSyncState = {
+  folderKey: string
+  issueKey: string
+  promptPath: string
+  resultPath: string
+  promptExists: boolean
+  exists: boolean
+  rawText: string | null
+  updatedAt: string | null
+  contentHash: string | null
+  alreadyApplied: boolean
+  appliedAt: string | null
+  appliedKeys: string[]
+  error: string | null
+}
+
 export type TaskContext = {
   issue: TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }
   parent: (TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }) | null
+  subtasks?: ExistingSubtaskSummary[]
   folderKey: string
   branchType: 'feature' | 'bugfix'
   suggestedBranch: string
