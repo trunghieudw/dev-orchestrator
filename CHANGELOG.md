@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-18
+
+### Added
+
+- **Execution Assistant & Daily QoL (`DO-042` → `DO-047`):**
+  - **Context-Aware Co-Pilot Engine (`note-assistant.ts`):** 100% local, zero-chat (`0ms` external calls) engine returning up to 3 prioritized 1-click action cards (Breadcrumb WIP recovery, Checklist → QA Handoff / Task Pack via Secret Guard, End-of-day Logwork 9h queue aggregation).
+  - **Slash Action Commands & Smart Intake:** Added `/log`, `/qa`, `/pack`, and `/find` in `DevNotesPage` & `FloatingNoteAssistant`, plus `onPaste` Smart Intake (BA multi-line checklist `- [ ]` conversion, Java/.NET/Node/SQL stacktrace → *Debug / Root Cause* template, and instant Secret Guard masking).
+  - **Overview Execution Assistant Widget (`DO-044`):** Draggable/toggleable dashboard widget using `DevNotesIcon` (`active`/`dragging`/`hasAlert`) with 3 drop zones and local persistence.
+  - **`ShutdownCheckModal` 1-Click Fix (`DO-046`):** In-place 1-click actions to stop all running timers (`POST /api/shutdown/stop-timers`), create quick WIP Snapshot + Breadcrumb Note for dirty repos, defer pending reminders to `09:00` next workday (`POST /api/shutdown/defer-reminders`), and jump directly to Daily Logwork 9h.
+  - **Clipboard Image Paste & Reverse Backlinks (`DO-047`):** `Ctrl+V` screenshot upload (`POST`/`GET /api/notes/attachments` stored in `<homeDir>/data/notes/attachments/` with MIME/magic-bytes validation and `X-Content-Type-Options: nosniff`) across `DevNotesPage`, `FloatingNoteAssistant`, and `QuickCaptureWindowShell`, plus reverse `[[KEY-123]]` Backlinks in `TaskNotesBox`.
+- **Workspace Issue Type Visibility, US Filter & Logwork Guard:**
+  - Added `issueTypeMeta()` & `matchesIssueTypeFilter()` in `client/src/semantic.ts` to display `US (Story)`, `Sub-task`, `Task`, `Bug`, and `Epic` badges across `TaskInbox`, Workspace headers, and `WorklogPanel`.
+  - Added a persistent `TaskInbox` issue-type filter + 1-click **`Ẩn US`** toggle to hide `US / Epic` items, plus an amber guardrail banner in `WorklogPanel` when opening a `US (Story)` or `Epic` to prevent accidental logwork on parent issues.
+
 ## [1.2.5] - 2026-12-14
 
 ### Added
