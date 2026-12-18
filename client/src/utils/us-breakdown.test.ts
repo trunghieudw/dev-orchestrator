@@ -6,6 +6,7 @@ import {
   buildUsBreakdownPrompt,
   estimateTextToHours,
   evaluateBreakdownSyncPoll,
+  exceedsOneDayEstimate,
   findPotentialDuplicateSubtask,
   inferDefaultScopesFromContext,
   mergeBreakdownDraftRows,
@@ -366,5 +367,19 @@ describe('client us-breakdown utilities', () => {
     const splitEmpty = splitBreakdownDraftRow(tinyParsed.items, tinyParsed.items[1]!.id)
     assert.equal(splitEmpty.rows[1]!.originalEstimate, '')
     assert.equal(splitEmpty.rows[2]!.originalEstimate, '')
+
+    // 1-day configured limit rule (exceedsOneDayEstimate & prompt instruction)
+    assert.equal(exceedsOneDayEstimate('8h', 9), false)
+    assert.equal(exceedsOneDayEstimate('9h', 9), false)
+    assert.equal(exceedsOneDayEstimate('9h 30m', 9), true)
+    assert.equal(exceedsOneDayEstimate('8h 30m', 8), true)
+    const prompt8h = buildUsBreakdownPrompt({
+      context: sampleContext(),
+      existingSubtasks: [],
+      scopes: ['BE'],
+      dailyTargetHours: 8,
+    })
+    assert.match(prompt8h, /8h/)
+    assert.match(prompt8h, /tối thiểu 2 Sub-task/)
   })
 })

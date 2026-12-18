@@ -49,6 +49,7 @@ import {
   buildUsBreakdownPrompt,
   estimateTextToHours,
   evaluateBreakdownSyncPoll,
+  exceedsOneDayEstimate,
   findPotentialDuplicateSubtask,
   formatHoursCompact,
   inferDefaultScopesFromContext,
@@ -62,6 +63,8 @@ import {
   type BreakdownDraftRow,
   type BreakdownScope,
 } from '../utils/us-breakdown'
+import { isSubtaskAlreadyClosed } from '../utils/merge-subtasks'
+import { MergeExistingSubtasksCard } from './MergeExistingSubtasksCard'
 import { SelectDropdown } from './SelectDropdown'
 import { StatusBadge } from './StatusBadge'
 
@@ -128,6 +131,8 @@ export function UsBreakdownPanel({
 
   const [submitting, setSubmitting] = useState(false)
   const [lastBatchSummary, setLastBatchSummary] = useState<{ created: number; failed: number } | null>(null)
+  const [selectedExistingKeys, setSelectedExistingKeys] = useState<string[]>([])
+  const [mergePreviewKeys, setMergePreviewKeys] = useState<string[] | null>(null)
 
   const mountedKeyRef = useRef(parentKey)
   const baselineHashRef = useRef<string | null>(null)
@@ -187,6 +192,8 @@ export function UsBreakdownPanel({
     return meta?.inheritedPriority ?? context.issue.priority ?? null
   }, [context.issue.priority, meta?.inheritedPriority])
 
+  const dailyTargetHours = meta?.dailyTargetHours && meta.dailyTargetHours > 0 ? meta.dailyTargetHours : 9
+
   const promptText = useMemo(() => {
     return buildUsBreakdownPrompt({
       context,
@@ -195,8 +202,9 @@ export function UsBreakdownPanel({
       extraInstruction,
       inheritedComponents: inheritComponents ? inheritedComponents : [],
       inheritedPriority: inheritPriority ? inheritedPriority : null,
+      dailyTargetHours,
     })
-  }, [context, existingSubtasks, extraInstruction, inheritComponents, inheritPriority, inheritedComponents, inheritedPriority, scopes])
+  }, [context, dailyTargetHours, existingSubtasks, extraInstruction, inheritComponents, inheritPriority, inheritedComponents, inheritedPriority, scopes])
 
   const batchDefaultAssignee = useMemo<AssigneeTarget | null>(() => {
     if (assigneeMode === 'me') return defaultAssigneeFromCurrentUser(currentUser)
@@ -628,9 +636,17 @@ export function UsBreakdownPanel({
     if (selectedIds.length < 2) return
     const merged = mergeBreakdownDraftRows(rows, selectedIds, existingSubtasks)
     if (!merged.mergedId) return
+    const mergedRow = merged.rows.find((row) => row.id === merged.mergedId)
     setRows(merged.rows)
     setExpandedRowIds((current) => ({ ...current, [merged.mergedId!]: true }))
-    onNotify(`Đã gộp ${selectedIds.length} dòng thành 1 Sub-task (tự ghép mô tả & cộng dồn estimate)`, 'ok')
+    if (mergedRow && exceedsOneDayEstimate(mergedRow.originalEstimate, dailyTargetHours)) {
+      onNotify(
+        `Đã gộp ${selectedIds.length} dòng (${mergedRow.originalEstimate}), lưu ý tổng > 1 ngày (${dailyTargetHours}h) — nên giữ 2 Sub-task`,
+        'err',
+      )
+    } else {
+      onNotify(`Đã gộp ${selectedIds.length} dòng thành 1 Sub-task (tự ghép mô tả & cộng dồn estimate)`, 'ok')
+    }
   }
 
   function handleSplitRow(rowId: string) {
@@ -743,13 +759,32 @@ export function UsBreakdownPanel({
 
           {/* Existing subtasks list */}
           <div className="inset space-y-2 p-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11.5px] font-medium text-[var(--muted)]">
                 Sub-task đã có trên {parentKey} (<span className="tabular-nums">{existingSubtasks.length}</span>)
               </span>
-              <span className="text-[11px] text-[var(--faint)]">
-                Tự đưa vào Prompt & tự lọc trùng khi đồng bộ
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedExistingKeys.length >= 2 ? (
+                  <button
+                    type="button"
+                    disabled={mergePreviewKeys !== null}
+                    onClick={() => setMergePreviewKeys(selectedExistingKeys)}
+                    className="btn btn-xs btn-primary"
+                    title="Gộp các Sub-task đã chọn vào 1 Sub-task Đích và đóng các task dư trên Jira"
+                  >
+                    <Merge size={12} strokeWidth={1.5} />
+                    <span>Gộp {selectedExistingKeys.length} Sub-task đã có</span>
+                  </button>
+                ) : existingSubtasks.length >= 2 ? (
+                  <span className="text-[11px] text-[var(--faint)]">
+                    Tick từ 2 Sub-task để gộp lại · tự lọc trùng khi đồng bộ
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-[var(--faint)]">
+                    Tự đưa vào Prompt & tự lọc trùng khi đồng bộ
+                  </span>
+                )}
+              </div>
             </div>
             {existingSubtasks.length === 0 ? (
               <p className="text-[12px] text-[var(--faint)]">
@@ -757,47 +792,85 @@ export function UsBreakdownPanel({
               </p>
             ) : (
               <div className="space-y-1.5">
-                {existingSubtasks.map((sub) => (
-                  <div
-                    key={sub.key}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px]"
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenTask(sub.key)}
-                        className="shrink-0 font-mono text-[11.5px] font-semibold text-[#1D8BF1] hover:underline"
-                        title={`Mở ${sub.key} trong Task Workspace`}
-                      >
-                        {sub.key}
-                      </button>
-                      <span className="min-w-0 truncate text-[var(--text)]" title={sub.summary}>
-                        {sub.summary}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {sub.status ? (
-                        <StatusBadge tone={jiraStatusTone(sub.status, sub.statusCategory)} surface="white">
-                          {sub.status}
-                        </StatusBadge>
-                      ) : null}
-                      {toSafeHttpUrl(sub.url) ? (
-                        <a
-                          href={toSafeHttpUrl(sub.url)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="icon-btn icon-btn-sm"
-                          title={`Mở ${sub.key} trên Jira`}
+                {existingSubtasks.map((sub) => {
+                  const checked = selectedExistingKeys.includes(sub.key)
+                  const closed = isSubtaskAlreadyClosed(sub)
+                  return (
+                    <div
+                      key={sub.key}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] ${closed ? 'opacity-65' : ''}`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        {existingSubtasks.length >= 2 ? (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={mergePreviewKeys !== null || closed}
+                            onChange={(event) => {
+                              if (closed) return
+                              const next = event.target.checked
+                              setSelectedExistingKeys((cur) =>
+                                next ? [...new Set([...cur, sub.key])] : cur.filter((k) => k !== sub.key),
+                              )
+                            }}
+                            title={closed ? `${sub.key} đã đóng (${sub.status}) — không thể chọn gộp lại` : `Chọn ${sub.key} để gộp`}
+                            aria-label={`Chọn ${sub.key} để gộp`}
+                            className="h-3.5 w-3.5 shrink-0 rounded accent-[#111111]"
+                          />
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => onOpenTask(sub.key)}
+                          className="shrink-0 font-mono text-[11.5px] font-semibold text-[#1D8BF1] hover:underline"
+                          title={`Mở ${sub.key} trong Task Workspace`}
                         >
-                          <ExternalLink size={11} strokeWidth={1.5} />
-                        </a>
-                      ) : null}
+                          {sub.key}
+                        </button>
+                        <span className="min-w-0 truncate text-[var(--text)]" title={sub.summary}>
+                          {sub.summary}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {sub.status ? (
+                          <StatusBadge tone={jiraStatusTone(sub.status, sub.statusCategory)} surface="white">
+                            {sub.status}
+                          </StatusBadge>
+                        ) : null}
+                        {toSafeHttpUrl(sub.url) ? (
+                          <a
+                            href={toSafeHttpUrl(sub.url)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="icon-btn icon-btn-sm"
+                            title={`Mở ${sub.key} trên Jira`}
+                          >
+                            <ExternalLink size={11} strokeWidth={1.5} />
+                          </a>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>
+          {mergePreviewKeys && mergePreviewKeys.length >= 2 ? (
+            <MergeExistingSubtasksCard
+              parentKey={parentKey}
+              selectedKeys={mergePreviewKeys}
+              defaultIssueTypeId={issueTypeId || meta?.defaultIssueTypeId || null}
+              subtaskIssueTypes={meta?.subtaskIssueTypes ?? []}
+              defaultAssignee={batchDefaultAssignee}
+              onClose={() => setMergePreviewKeys(null)}
+              onOpenTask={onOpenTask}
+              onNotify={onNotify}
+              onMerged={() => {
+                setSelectedExistingKeys([])
+                void loadMeta()
+                onSubtasksCreated()
+              }}
+            />
+          ) : null}
         </section>
 
         {/* Step 1: Sync Prompt to .ai/tasks/ & Watch for Auto-Create */}
@@ -1386,6 +1459,15 @@ export function UsBreakdownPanel({
                           <AlertTriangle size={12} strokeWidth={1.6} className="shrink-0" />
                           <span>
                             Gần trùng với <strong>{row.duplicateOf.key}</strong> ({row.duplicateOf.summary})
+                          </span>
+                        </div>
+                      ) : null}
+
+                      {exceedsOneDayEstimate(row.originalEstimate, dailyTargetHours) && !isCreated ? (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px] text-[#92400E] dark:text-amber-300">
+                          <AlertTriangle size={12} strokeWidth={1.6} className="shrink-0" />
+                          <span>
+                            Estimate ({row.originalEstimate}) vượt 1 ngày cấu hình ({dailyTargetHours}h) — nên bấm <strong>Tách đôi</strong> để giữ tối thiểu 2 Sub-task.
                           </span>
                         </div>
                       ) : null}

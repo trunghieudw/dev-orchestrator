@@ -25,6 +25,7 @@ export type SubtaskCreateMeta = {
   parentKey: string
   parentSummary: string
   parentIssueType: string
+  dailyTargetHours: number
   subtaskIssueTypes: SubtaskIssueTypeOption[]
   defaultIssueTypeId: string | null
   inheritedComponents: string[]

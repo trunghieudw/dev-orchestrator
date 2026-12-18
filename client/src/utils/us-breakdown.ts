@@ -471,8 +471,13 @@ export function buildUsBreakdownPrompt(options: {
   extraInstruction?: string
   inheritedComponents?: readonly string[]
   inheritedPriority?: string | null
+  dailyTargetHours?: number | null
 }): string {
   const { context, existingSubtasks, scopes, extraInstruction, inheritedComponents, inheritedPriority } = options
+  const maxDayHours =
+    typeof options.dailyTargetHours === 'number' && Number.isFinite(options.dailyTargetHours) && options.dailyTargetHours > 0
+      ? options.dailyTargetHours
+      : 9
   const issue = context.issue
   const activeScopes = scopes.length > 0 ? scopes : (['BE', 'FE'] as const)
   const scopePrefixList = activeScopes
@@ -542,7 +547,7 @@ export function buildUsBreakdownPrompt(options: {
     '## 5. Quy tắc phân rã bắt buộc',
     `1. **Phạm vi cần tách:** ${scopePrefixList || '`[BE]`, `[FE]`'}. Đặt prefix tương ứng ở đầu mỗi \`summary\` (ví dụ: \`[BE] Thêm endpoint ...\`, \`[FE] Cập nhật màn hình ...\`).`,
     '2. **Dựa trên code thật:** Quét mã nguồn trước khi trả lời; trong `description` của từng Sub-task hãy liệt kê cụ thể **file/module dự kiến sửa**, thay đổi kỹ thuật chính, và checklist kiểm thử/unit test.',
-    '3. **Kích thước vừa phải:** Chia mỗi Sub-task đủ gọn để 1 Dev triển khai & logwork trong khoảng `1h`–`8h` (ưu tiên `2h`–`6h`), không gộp chung BE + FE vào cùng 1 Sub-task nếu có thể tách độc lập.',
+    `3. **Giới hạn 1 ngày / Sub-task:** Mỗi Sub-task **không vượt quá 1 ngày làm việc được cấu hình (${maxDayHours}h)** (ưu tiên \`2h\`–\`6h\`). Nếu khối lượng công việc vượt quá \`${maxDayHours}h\`, bắt buộc **tách giữ tối thiểu 2 Sub-task** (không gộp quá ${maxDayHours}h vào 1 Sub-task).`,
     '4. **Định dạng estimate Jira:** Dùng chuỗi chuẩn Jira như `"2h"`, `"4h"`, `"1h 30m"`, `"45m"`.',
     '5. **Bảo mật (Zero-Leak):** Không đưa PAT, token, password, mật khẩu DB hay đường dẫn cá nhân vào kết quả.',
   )
@@ -582,6 +587,12 @@ export function buildUsBreakdownPrompt(options: {
   )
 
   return lines.join('\n')
+}
+
+export function exceedsOneDayEstimate(rawEstimate: string, dailyTargetHours = 9): boolean {
+  const hours = estimateTextToHours(rawEstimate)
+  const limit = Number.isFinite(dailyTargetHours) && dailyTargetHours > 0 ? dailyTargetHours : 9
+  return hours > limit + 1e-6
 }
 
 /**

@@ -368,6 +368,61 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(syncAfterApplied.alreadyApplied, true)
       assert.deepEqual(syncAfterApplied.appliedKeys, [createdSubtaskKey])
 
+      // Merge Existing Sub-tasks Demo Mode: preview & merge ACME-1051 + createdSubtaskKey -> keep ACME-1051, close createdSubtaskKey
+      const mergePreviewRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtasks/merge-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keys: ['ACME-1051', createdSubtaskKey] }),
+      })
+      assert.equal(mergePreviewRes.status, 200)
+      const mergePreviewJson = (await mergePreviewRes.json()) as {
+        defaultTargetKey: string
+        totalOriginalEstimate: string
+        sources: Array<{ key: string }>
+      }
+      assert.equal(mergePreviewJson.defaultTargetKey, 'ACME-1051')
+      assert.equal(mergePreviewJson.sources.length, 2)
+      assert.equal(mergePreviewJson.totalOriginalEstimate, '9h')
+
+      const mergeExecRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtasks/merge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetMode: 'existing',
+          targetKey: 'ACME-1051',
+          sourceKeys: [createdSubtaskKey],
+          mergedSummary: '[DEV] Consolidated receipt approval & idempotency check',
+          mergedDescription: 'Merged description',
+          mergedOriginalEstimate: '9h',
+          closeSources: true,
+          addCommentToSources: true,
+          linkSources: true,
+        }),
+      })
+      assert.equal(mergeExecRes.status, 200)
+      const mergeExecJson = (await mergeExecRes.json()) as {
+        ok: boolean
+        targetKey: string
+        sourceResults: Array<{ key: string; transitioned: boolean; targetStatusName: string }>
+      }
+      assert.equal(mergeExecJson.ok, true)
+      assert.equal(mergeExecJson.targetKey, 'ACME-1051')
+      assert.equal(mergeExecJson.sourceResults[0]?.transitioned, true)
+      assert.equal(mergeExecJson.sourceResults[0]?.targetStatusName, 'Cancelled')
+
+      // Parent context reflects merged summary on ACME-1051 and Cancelled status on createdSubtaskKey
+      const parentCtxAfterMerge = (await (await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/context`)).json()) as {
+        subtasks: Array<{ key: string; summary: string; status: string }>
+      }
+      assert.equal(
+        parentCtxAfterMerge.subtasks.find((s) => s.key === 'ACME-1051')?.summary,
+        '[DEV] Consolidated receipt approval & idempotency check',
+      )
+      assert.equal(
+        parentCtxAfterMerge.subtasks.find((s) => s.key === createdSubtaskKey)?.status,
+        'Cancelled',
+      )
+
       // Unmatched mutating requests MUST still be blocked with 403 and NEVER touch disk storage
       const blockedMutation = await fetch(`${baseUrl}/api/daily-logwork/submit`, {
         method: 'POST',
