@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getConfig, normalizeIssueKey } from '../config'
@@ -574,5 +575,256 @@ export async function appendNoteToTaskPack(
     existed: true,
     appendedMarkdown: entryMarkdown,
     secretsRedacted,
+  }
+}
+
+export type SaveBreakdownPromptResult = {
+  ok: true
+  folderKey: string
+  issueKey: string
+  promptPath: string
+  resultPath: string
+  agentCommand: string
+  secretsRedacted: boolean
+}
+
+export type BreakdownAppliedRecord = {
+  contentHash: string
+  appliedAt: string
+  createdKeys: string[]
+}
+
+export type BreakdownSyncState = {
+  folderKey: string
+  issueKey: string
+  promptPath: string
+  resultPath: string
+  promptExists: boolean
+  exists: boolean
+  rawText: string | null
+  updatedAt: string | null
+  contentHash: string | null
+  alreadyApplied: boolean
+  appliedAt: string | null
+  appliedKeys: string[]
+  error: string | null
+}
+
+const MAX_BREAKDOWN_RESULT_BYTES = 512 * 1024
+
+function breakdownPaths(folderKey: string, issueKey: string, rootOverride?: string) {
+  const { dir } = packDir(folderKey, rootOverride)
+  return {
+    dir,
+    promptPath: path.join(dir, `${issueKey}-breakdown-prompt.md`),
+    resultPath: path.join(dir, `${issueKey}-breakdown-subtasks.json`),
+    appliedPath: path.join(dir, `${issueKey}-breakdown-applied.json`),
+  }
+}
+
+function sha256Text(content: string): string {
+  return crypto.createHash('sha256').update(content.trim(), 'utf8').digest('hex')
+}
+
+function readAppliedRecords(appliedPath: string): BreakdownAppliedRecord[] {
+  if (!fs.existsSync(appliedPath)) return []
+  try {
+    const raw = fs.readFileSync(appliedPath, 'utf8')
+    const parsed = JSON.parse(raw) as { appliedHashes?: unknown }
+    if (!Array.isArray(parsed?.appliedHashes)) return []
+    return parsed.appliedHashes
+      .filter((entry): entry is BreakdownAppliedRecord => {
+        if (!entry || typeof entry !== 'object') return false
+        const rec = entry as Record<string, unknown>
+        return typeof rec.contentHash === 'string' && rec.contentHash.length > 0
+      })
+      .map((entry) => ({
+        contentHash: entry.contentHash.toLowerCase(),
+        appliedAt: typeof entry.appliedAt === 'string' ? entry.appliedAt : '',
+        createdKeys: Array.isArray(entry.createdKeys)
+          ? entry.createdKeys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+          : [],
+      }))
+  } catch {
+    return []
+  }
+}
+
+export function buildBreakdownAgentCommand(promptPath: string, resultPath: string): string {
+  const cleanPrompt = promptPath.replace(/\\/g, '/')
+  const cleanResult = resultPath.replace(/\\/g, '/')
+  return `Đọc yêu cầu phân rã trong "${cleanPrompt}", quét codebase thực tế và ghi kết quả JSON Sub-task hợp lệ vào "${cleanResult}".`
+}
+
+export async function saveBreakdownPromptFile(
+  input: { folderKey: string; issueKey?: string; promptMarkdown: string },
+  io: TaskPackIo = {},
+): Promise<SaveBreakdownPromptResult> {
+  const folderKey = safeKey(input.folderKey, 'folderKey')
+  const issueKey = safeKey(input.issueKey || folderKey, 'issueKey')
+  const rawPrompt = input.promptMarkdown.trim()
+  if (!rawPrompt) {
+    throw new ApiError(400, 'Nội dung prompt phân rã US không được để trống')
+  }
+  const runtimeSecrets = collectRuntimeSecretsList()
+  const safePrompt = redactText(rawPrompt, { runtimeSecrets, includeEmailsAndPaths: false })
+  const secretsRedacted = safePrompt !== rawPrompt
+  const { promptPath, resultPath } = breakdownPaths(folderKey, issueKey, io.tasksRootOverride)
+  await writeTextAtomic(promptPath, `${formatTaskPackStamp()}\n\n${safePrompt}\n`)
+  return {
+    ok: true,
+    folderKey,
+    issueKey,
+    promptPath,
+    resultPath,
+    agentCommand: buildBreakdownAgentCommand(promptPath, resultPath),
+    secretsRedacted,
+  }
+}
+
+export function readBreakdownSyncState(
+  input: { folderKey: string; issueKey?: string },
+  io: TaskPackIo = {},
+): BreakdownSyncState {
+  const folderKey = safeKey(input.folderKey, 'folderKey')
+  const issueKey = safeKey(input.issueKey || folderKey, 'issueKey')
+  const { promptPath, resultPath, appliedPath } = breakdownPaths(folderKey, issueKey, io.tasksRootOverride)
+  const promptExists = fs.existsSync(promptPath)
+
+  if (!fs.existsSync(resultPath)) {
+    return {
+      folderKey,
+      issueKey,
+      promptPath,
+      resultPath,
+      promptExists,
+      exists: false,
+      rawText: null,
+      updatedAt: null,
+      contentHash: null,
+      alreadyApplied: false,
+      appliedAt: null,
+      appliedKeys: [],
+      error: null,
+    }
+  }
+
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(resultPath)
+  } catch (error) {
+    return {
+      folderKey,
+      issueKey,
+      promptPath,
+      resultPath,
+      promptExists,
+      exists: false,
+      rawText: null,
+      updatedAt: null,
+      contentHash: null,
+      alreadyApplied: false,
+      appliedAt: null,
+      appliedKeys: [],
+      error: error instanceof Error ? error.message : 'Không đọc được thông tin file kết quả phân rã',
+    }
+  }
+
+  if (!stat.isFile()) {
+    return {
+      folderKey,
+      issueKey,
+      promptPath,
+      resultPath,
+      promptExists,
+      exists: false,
+      rawText: null,
+      updatedAt: null,
+      contentHash: null,
+      alreadyApplied: false,
+      appliedAt: null,
+      appliedKeys: [],
+      error: 'Đường dẫn file kết quả không phải tệp hợp lệ',
+    }
+  }
+
+  if (stat.size > MAX_BREAKDOWN_RESULT_BYTES) {
+    return {
+      folderKey,
+      issueKey,
+      promptPath,
+      resultPath,
+      promptExists,
+      exists: true,
+      rawText: null,
+      updatedAt: stat.mtime.toISOString(),
+      contentHash: null,
+      alreadyApplied: false,
+      appliedAt: null,
+      appliedKeys: [],
+      error: 'File kết quả JSON vượt quá giới hạn 512 KB',
+    }
+  }
+
+  const rawText = fs.readFileSync(resultPath, 'utf8')
+  const trimmed = rawText.trim()
+  const contentHash = trimmed ? sha256Text(trimmed) : null
+  const appliedList = readAppliedRecords(appliedPath)
+  const matchedApplied = contentHash ? appliedList.find((item) => item.contentHash === contentHash) ?? null : null
+
+  return {
+    folderKey,
+    issueKey,
+    promptPath,
+    resultPath,
+    promptExists,
+    exists: true,
+    rawText,
+    updatedAt: stat.mtime.toISOString(),
+    contentHash,
+    alreadyApplied: Boolean(matchedApplied),
+    appliedAt: matchedApplied?.appliedAt || null,
+    appliedKeys: matchedApplied?.createdKeys ?? [],
+    error: null,
+  }
+}
+
+export async function markBreakdownSyncApplied(
+  input: {
+    folderKey: string
+    issueKey?: string
+    contentHash: string
+    createdKeys: string[]
+  },
+  io: TaskPackIo = {},
+): Promise<{ ok: true; folderKey: string; issueKey: string; contentHash: string; appliedAt: string; createdKeys: string[] }> {
+  const folderKey = safeKey(input.folderKey, 'folderKey')
+  const issueKey = safeKey(input.issueKey || folderKey, 'issueKey')
+  const contentHash = input.contentHash.trim().toLowerCase()
+  if (!/^[a-f0-9]{64}$/.test(contentHash)) {
+    throw new ApiError(400, 'contentHash không hợp lệ')
+  }
+  const createdKeys = [...new Set(input.createdKeys.map((k) => k.trim().toUpperCase()).filter(Boolean))]
+  const { appliedPath } = breakdownPaths(folderKey, issueKey, io.tasksRootOverride)
+  const appliedAt = new Date().toISOString()
+
+  const existing = readAppliedRecords(appliedPath).filter((item) => item.contentHash !== contentHash)
+  const nextList: BreakdownAppliedRecord[] = [
+    { contentHash, appliedAt, createdKeys },
+    ...existing,
+  ].slice(0, 20)
+
+  await writeTextAtomic(
+    appliedPath,
+    `${JSON.stringify({ issueKey, appliedHashes: nextList }, null, 2)}\n`,
+  )
+
+  return {
+    ok: true,
+    folderKey,
+    issueKey,
+    contentHash,
+    appliedAt,
+    createdKeys,
   }
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Archive, Bell, Copy, ExternalLink, GitCompareArrows, Loader2, Pause, Play, RefreshCw, X } from 'lucide-react'
+import { AlertTriangle, Archive, Bell, Copy, ExternalLink, GitCompareArrows, ListTree, Loader2, Pause, Play, RefreshCw, X } from 'lucide-react'
 import {
   ackNoteReminder,
   clearJiraNotifications,
@@ -53,6 +53,7 @@ import { TaskInbox, type InboxMode } from './components/TaskInbox'
 import { TaskNotesBox } from './components/TaskNotesBox'
 import { TaskPackBuilder } from './components/TaskPackBuilder'
 import { UpdateChangelogModal } from './components/UpdateChangelogModal'
+import { UsBreakdownPanel } from './components/UsBreakdownPanel'
 import { WelcomeOnboardingView } from './components/WelcomeOnboardingView'
 import { WorklogPanel } from './components/WorklogPanel'
 import { BANNER_PRIORITY, bannerChipLabel, selectBanners } from './banner-budget'
@@ -103,7 +104,7 @@ function AppContent() {
   const [contextLoading, setContextLoading] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [gitModal, setGitModal] = useState<GitModal | null>(null)
-  const [pane, setPane] = useState<'audit' | 'pack' | 'api' | 'log'>('pack')
+  const [pane, setPane] = useState<'audit' | 'breakdown' | 'pack' | 'api' | 'log'>('pack')
   const [inboxMode, setInboxMode] = useState<InboxMode>('active')
   const [doneRange, setDoneRange] = useState<AuditRange>('7d')
   const [doneItems, setDoneItems] = useState<TaskAuditSummary[]>([])
@@ -344,6 +345,9 @@ function AppContent() {
 
       const cached = contextCacheRef.current.get(key) ?? null
       setContext(cached)
+      if (!options?.forAudit && cached && !issueTypeMeta(cached.issue.issueType, cached.issue.subtask).isParentContainer) {
+        setPane((current) => (current === 'breakdown' ? 'pack' : current))
+      }
       setContextLoading(!cached)
 
       try {
@@ -353,6 +357,8 @@ function AppContent() {
         if (openTaskSeqRef.current !== reqId) return
         setContext(data)
         if (!options?.forAudit) {
+          const isParent = issueTypeMeta(data.issue.issueType, data.issue.subtask).isParentContainer
+          setPane((current) => (current === 'breakdown' && !isParent ? 'pack' : current))
           setIssues((current) => (current.some((issue) => issue.key === data.issue.key) ? current : [data.issue, ...current]))
         }
       } catch (error) {
@@ -766,13 +772,20 @@ function AppContent() {
           } else if (event.key === '4' && (inboxMode === 'done' || doneItems.some((item) => item.key === selectedKey))) {
             event.preventDefault()
             setPane('audit')
+          } else if (
+            event.key === '5' &&
+            context?.issue.key === selectedKey &&
+            issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+          ) {
+            event.preventDefault()
+            setPane('breakdown')
           }
         }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [doneItems, inboxMode, selectedKey, setupChecking, triggerOpenAssistant, view, welcomeOpen])
+  }, [context, doneItems, inboxMode, selectedKey, setupChecking, triggerOpenAssistant, view, welcomeOpen])
 
   useEffect(() => {
     const due = scheduler?.dueNotes ?? []
@@ -1429,12 +1442,46 @@ function AppContent() {
                         ...(inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key)
                           ? [{ id: 'audit' as const, label: 'Soát nhanh', title: 'Phím tắt: Alt+4' }]
                           : []),
+                        ...(issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+                          ? [
+                              {
+                                id: 'breakdown' as const,
+                                label:
+                                  (context.subtasks?.length ?? 0) > 0
+                                    ? `Phân rã US (${context.subtasks?.length})`
+                                    : 'Phân rã US',
+                                title: 'Phím tắt: Alt+5',
+                              },
+                            ]
+                          : []),
                         { id: 'pack' as const, label: 'Task Pack & Git', title: 'Phím tắt: Alt+1' },
                         { id: 'api' as const, label: 'API Test & Postman', title: 'Phím tắt: Alt+2' },
                         { id: 'log' as const, label: 'Logwork & Handoff', title: 'Phím tắt: Alt+3' },
                       ]}
                     />
                   </header>
+                  {issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer &&
+                  pane !== 'breakdown' &&
+                  pane !== 'log' ? (
+                    <div className="mx-4 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <AlertTriangle size={14} strokeWidth={1.6} className="shrink-0 text-[#D97706] dark:text-amber-400" />
+                        <span>
+                          <strong>{context.issue.key}</strong> là{' '}
+                          <strong>{issueTypeMeta(context.issue.issueType, context.issue.subtask).label}</strong> — nên tách thành{' '}
+                          <strong>Sub-task</strong> con để triển khai và logwork chuẩn.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPane('breakdown')}
+                        className="btn btn-xs shrink-0"
+                      >
+                        <ListTree size={12} strokeWidth={1.5} />
+                        <span>Phân rã US → Tạo Sub-task</span>
+                      </button>
+                    </div>
+                  ) : null}
                   <TaskNotesBox
                     issueKey={context.issue.key}
                     onNotify={notify}
@@ -1443,7 +1490,23 @@ function AppContent() {
                       setView('notes')
                     }}
                   />
-                  {pane === 'pack' ? (
+                  {pane === 'breakdown' ? (
+                    <UsBreakdownPanel
+                      key={context.issue.key}
+                      context={context}
+                      currentUser={currentUser}
+                      onNotify={notify}
+                      onCopy={(text, message) => void copyText(text, message)}
+                      onOpenTask={(key) => {
+                        setPane('pack')
+                        void openTask(key)
+                      }}
+                      onSubtasksCreated={() => {
+                        void refreshInbox()
+                        void refreshOpenContext()
+                      }}
+                    />
+                  ) : pane === 'pack' ? (
                     <TaskPackBuilder
                       key={context.issue.key}
                       context={context}
@@ -1488,6 +1551,11 @@ function AppContent() {
                       }}
                       onConflictChecked={(res) => setLastConflicts(res)}
                       onOpenConflictModal={() => setConflictOpen(true)}
+                      onOpenBreakdown={
+                        issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+                          ? () => setPane('breakdown')
+                          : undefined
+                      }
                       injectedNote={injectedWorklogNote}
                       submitPrimary={primaryAction(context.issue.status, context.issue.statusCategory) !== 'pack'}
                     />

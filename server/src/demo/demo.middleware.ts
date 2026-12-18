@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import type express from 'express'
 import { createEventStreamHandler } from '../routes/sync.route'
 import { EventHub } from '../services/event-hub'
@@ -20,6 +21,7 @@ import { isNoteReminderPendingToday, type NoteView } from '../services/notes.ser
 import type { WipSnapshot } from '../services/wip-snapshot.service'
 import { formatJiraDcTimestamp } from '../utils/jira-time'
 import { nextWorkDayIso } from '../utils/jira-sprint'
+import { normalizeJiraEstimate, type BulkSubtaskItemInput, type BulkSubtaskItemResult } from '../utils/us-breakdown'
 
 function demoJiraSyncStatus(): JiraSyncStatus {
   const config = defaultJiraSyncConfig()
@@ -86,6 +88,27 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
   let demoTimersStopped = false
   let demoRemindersDeferred = false
   const demoAttachments = new Map<string, { mimeType: AllowedAttachmentMime; buffer: Buffer }>()
+  type DemoCreatedSubtask = {
+    key: string
+    summary: string
+    description: string
+    status: string
+    statusCategory: string | null
+    issueType: string
+    subtask: true
+    priority: string | null
+    parentKey: string
+    parentSummary: string
+    estimate: string | null
+    updated: string
+    components: string[]
+    url: string
+  }
+  const demoCreatedSubtasks: DemoCreatedSubtask[] = []
+  let demoNextSubtaskNum = 1060
+  const demoBreakdownPrompts = new Set<string>()
+  const demoBreakdownResults = new Map<string, { rawText: string; updatedAt: string; contentHash: string }>()
+  const demoBreakdownApplied = new Map<string, Array<{ contentHash: string; appliedAt: string; createdKeys: string[] }>>()
 
   return (req, res, next) => {
     // Chỉ hoạt động khi DEV_ORCHESTRATOR_DEMO_MODE=true; giữ tường rào bảo vệ hai lớp.
@@ -193,9 +216,10 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     }
 
     if (method === 'GET' && p === '/jira/my-tasks') {
+      const mergedIssues = [...demoCreatedSubtasks, ...fx.activeIssues]
       res.json({
-        issues: fx.activeIssues,
-        total: fx.activeIssues.length,
+        issues: mergedIssues,
+        total: mergedIssues.length,
         jql: 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC',
       })
       return
@@ -208,7 +232,183 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
         return
       }
-      res.json(fx.taskContextByKey(decoded.toUpperCase()))
+      const upperKey = decoded.toUpperCase()
+      const createdMatch = demoCreatedSubtasks.find((item) => item.key === upperKey)
+      if (createdMatch) {
+        const parentBase = fx.taskContextByKey(createdMatch.parentKey)
+        res.json({
+          ...parentBase,
+          issue: {
+            ...createdMatch,
+            descriptionMarkdown: createdMatch.description || 'Sub-task tạo từ US Breakdown (Demo Mode).',
+            attachments: [],
+          },
+          parent: parentBase.issue,
+          subtasks: [],
+          folderKey: createdMatch.parentKey,
+        })
+        return
+      }
+      const baseCtx = fx.taskContextByKey(upperKey)
+      const extraChildren = demoCreatedSubtasks
+        .filter((item) => item.parentKey === baseCtx.issue.key)
+        .map((item) => ({
+          key: item.key,
+          summary: item.summary,
+          status: item.status,
+          statusCategory: item.statusCategory,
+          issueType: item.issueType,
+          url: item.url,
+        }))
+      res.json({
+        ...baseCtx,
+        subtasks: [...baseCtx.subtasks, ...extraChildren],
+      })
+      return
+    }
+
+    const subtaskMetaMatch = p.match(/^\/jira\/tasks\/([^/]+)\/subtask-meta$/)
+    if (method === 'GET' && subtaskMetaMatch) {
+      const decoded = safeDecode(subtaskMetaMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const upperKey = decoded.toUpperCase()
+      const createdSelf = demoCreatedSubtasks.find((item) => item.key === upperKey)
+      const targetIssue = createdSelf ?? fx.activeIssues.find((item) => item.key === upperKey) ?? fx.activeIssues[0]!
+      const existingSubtasks = [
+        ...fx.activeIssues
+          .filter((item) => item.subtask && item.parentKey === targetIssue.key)
+          .map((item) => ({
+            key: item.key,
+            summary: item.summary,
+            status: item.status,
+            statusCategory: item.statusCategory,
+            issueType: item.issueType,
+            url: item.url,
+          })),
+        ...demoCreatedSubtasks
+          .filter((item) => item.parentKey === targetIssue.key)
+          .map((item) => ({
+            key: item.key,
+            summary: item.summary,
+            status: item.status,
+            statusCategory: item.statusCategory,
+            issueType: item.issueType,
+            url: item.url,
+          })),
+      ]
+      const isAlreadySubtask = Boolean(targetIssue.subtask)
+      res.json({
+        projectKey: targetIssue.key.split('-')[0] || 'ACME',
+        parentKey: targetIssue.key,
+        parentSummary: targetIssue.summary,
+        parentIssueType: targetIssue.issueType,
+        subtaskIssueTypes: isAlreadySubtask
+          ? []
+          : [
+              { id: '10003', name: 'Sub-task', description: 'Sub-task triển khai kỹ thuật chuẩn' },
+              { id: '10004', name: 'Technical Sub-task', description: 'Sub-task hạ tầng / database / migration' },
+            ],
+        defaultIssueTypeId: isAlreadySubtask ? null : '10003',
+        inheritedComponents: targetIssue.components ?? [],
+        inheritedPriority: targetIssue.priority ?? 'Medium',
+        availableComponents: [...new Set(['Inventory', 'API', 'Admin Web', 'Reporting', ...(targetIssue.components ?? [])])],
+        availablePriorities: ['Highest', 'High', 'Medium', 'Low'],
+        supportsTimetracking: true,
+        requiredCustomFields: [],
+        canCreate: !isAlreadySubtask,
+        warning: isAlreadySubtask
+          ? `${targetIssue.key} vốn đã là Sub-task — Jira không cho phép tạo Sub-task lồng bên trong Sub-task.`
+          : null,
+        existingSubtasks,
+      })
+      return
+    }
+
+    const bulkSubtasksMatch = p.match(/^\/jira\/tasks\/([^/]+)\/subtasks\/bulk$/)
+    if (method === 'POST' && bulkSubtasksMatch) {
+      const decoded = safeDecode(bulkSubtasksMatch[1]!)
+      if (!decoded) {
+        res.status(400).json({ error: 'Mã task không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const parentKey = decoded.toUpperCase()
+      const parentIssue = fx.activeIssues.find((item) => item.key === parentKey) ?? fx.activeIssues[0]!
+      const body = (req.body ?? {}) as {
+        issueTypeId?: string | null
+        inheritComponents?: boolean
+        inheritPriority?: boolean
+        items?: BulkSubtaskItemInput[]
+      }
+      const items = Array.isArray(body.items) ? body.items : []
+      if (items.length === 0) {
+        res.status(400).json({ error: 'Cần ít nhất 1 Sub-task để tạo trên Jira', detail: null, status: 400 })
+        return
+      }
+      const issueTypeId = body.issueTypeId?.trim() || '10003'
+      const issueTypeName = issueTypeId === '10004' ? 'Technical Sub-task' : 'Sub-task'
+      const projectKey = parentIssue.key.split('-')[0] || 'ACME'
+      const results: BulkSubtaskItemResult[] = []
+      let createdCount = 0
+      let failedCount = 0
+
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx]!
+        const safeSummary = redactText((item.summary ?? '').trim(), { includeEmailsAndPaths: false }).trim()
+        if (!safeSummary) {
+          failedCount += 1
+          results.push({ index: idx, ok: false, summary: '', error: 'Tiêu đề Sub-task không được để trống' })
+          continue
+        }
+        const safeDesc = redactText((item.description ?? '').trim(), { includeEmailsAndPaths: false }).trim()
+        const normalizedEst = normalizeJiraEstimate(item.originalEstimate)
+        const key = `${projectKey}-${demoNextSubtaskNum++}`
+        const url = `https://jira.acme.local/browse/${key}`
+        demoCreatedSubtasks.unshift({
+          key,
+          summary: safeSummary,
+          description: safeDesc,
+          status: 'To Do',
+          statusCategory: 'new',
+          issueType: issueTypeName,
+          subtask: true,
+          priority: item.priority ?? (body.inheritPriority !== false ? parentIssue.priority : 'Medium'),
+          parentKey: parentIssue.key,
+          parentSummary: parentIssue.summary,
+          estimate: normalizedEst,
+          updated: new Date().toISOString(),
+          components:
+            item.components !== undefined
+              ? item.components
+              : body.inheritComponents !== false
+                ? [...(parentIssue.components ?? [])]
+                : [],
+          url,
+        })
+        createdCount += 1
+        results.push({
+          index: idx,
+          ok: true,
+          key,
+          url,
+          summary: safeSummary,
+          estimateApplied: normalizedEst,
+          estimateWarning: null,
+          error: null,
+        })
+      }
+
+      res.json({
+        parentKey: parentIssue.key,
+        projectKey,
+        issueTypeId,
+        total: items.length,
+        createdCount,
+        failedCount,
+        results,
+      })
       return
     }
 
@@ -872,6 +1072,101 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         appendedMarkdown,
         secretsRedacted: safeTitle !== (body.title ?? '').trim() || safeBody !== (body.body ?? '').trim(),
       })
+      return
+    }
+
+    if (method === 'POST' && p === '/task-pack/save-breakdown-prompt') {
+      const body = (req.body ?? {}) as { folderKey?: string; issueKey?: string; promptMarkdown?: string }
+      const rawPrompt = (body.promptMarkdown ?? '').trim()
+      const safePrompt = redactText(rawPrompt, { includeEmailsAndPaths: false })
+      const folderKey = (body.folderKey || 'ACME-1042').toUpperCase()
+      const issueKey = (body.issueKey || folderKey).toUpperCase()
+      const syncKey = `${folderKey}:${issueKey}`
+      demoBreakdownPrompts.add(syncKey)
+      const promptPath = `C:/Workspace/.ai/tasks/${folderKey}/${issueKey}-breakdown-prompt.md`
+      const resultPath = `C:/Workspace/.ai/tasks/${folderKey}/${issueKey}-breakdown-subtasks.json`
+      res.json({
+        ok: true,
+        folderKey,
+        issueKey,
+        promptPath,
+        resultPath,
+        agentCommand: `Đọc yêu cầu phân rã trong "${promptPath}", quét codebase thực tế và ghi kết quả JSON Sub-task hợp lệ vào "${resultPath}".`,
+        secretsRedacted: safePrompt !== rawPrompt,
+      })
+      return
+    }
+
+    if (method === 'GET' && p === '/task-pack/breakdown-sync') {
+      const folderKey = (typeof req.query.folderKey === 'string' && req.query.folderKey.trim()
+        ? req.query.folderKey.trim()
+        : 'ACME-1042'
+      ).toUpperCase()
+      const issueKey = (typeof req.query.issueKey === 'string' && req.query.issueKey.trim()
+        ? req.query.issueKey.trim()
+        : folderKey
+      ).toUpperCase()
+      const syncKey = `${folderKey}:${issueKey}`
+      const promptPath = `C:/Workspace/.ai/tasks/${folderKey}/${issueKey}-breakdown-prompt.md`
+      const resultPath = `C:/Workspace/.ai/tasks/${folderKey}/${issueKey}-breakdown-subtasks.json`
+      const stored = demoBreakdownResults.get(syncKey) ?? null
+      const appliedList = demoBreakdownApplied.get(syncKey) ?? []
+      const matched = stored ? appliedList.find((item) => item.contentHash === stored.contentHash) ?? null : null
+      res.json({
+        folderKey,
+        issueKey,
+        promptPath,
+        resultPath,
+        promptExists: demoBreakdownPrompts.has(syncKey),
+        exists: Boolean(stored),
+        rawText: stored?.rawText ?? null,
+        updatedAt: stored?.updatedAt ?? null,
+        contentHash: stored?.contentHash ?? null,
+        alreadyApplied: Boolean(matched),
+        appliedAt: matched?.appliedAt ?? null,
+        appliedKeys: matched?.createdKeys ?? [],
+        error: null,
+      })
+      return
+    }
+
+    if (method === 'POST' && p === '/task-pack/breakdown-sync/applied') {
+      const body = (req.body ?? {}) as {
+        folderKey?: string
+        issueKey?: string
+        contentHash?: string
+        createdKeys?: string[]
+      }
+      const folderKey = (body.folderKey || 'ACME-1042').toUpperCase()
+      const issueKey = (body.issueKey || folderKey).toUpperCase()
+      const contentHash = (body.contentHash || '').trim().toLowerCase()
+      if (!/^[a-f0-9]{64}$/.test(contentHash)) {
+        res.status(400).json({ error: 'contentHash không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      const syncKey = `${folderKey}:${issueKey}`
+      const appliedAt = new Date().toISOString()
+      const createdKeys = Array.isArray(body.createdKeys) ? body.createdKeys.map((k) => String(k).toUpperCase()) : []
+      const prev = (demoBreakdownApplied.get(syncKey) ?? []).filter((item) => item.contentHash !== contentHash)
+      demoBreakdownApplied.set(syncKey, [{ contentHash, appliedAt, createdKeys }, ...prev].slice(0, 20))
+      res.json({ ok: true, folderKey, issueKey, contentHash, appliedAt, createdKeys })
+      return
+    }
+
+    if (method === 'POST' && p === '/task-pack/breakdown-sync/demo-seed') {
+      const body = (req.body ?? {}) as { folderKey?: string; issueKey?: string; rawText?: string }
+      const folderKey = (body.folderKey || 'ACME-1042').toUpperCase()
+      const issueKey = (body.issueKey || folderKey).toUpperCase()
+      const rawText = (body.rawText || '').trim()
+      if (!rawText) {
+        res.status(400).json({ error: 'Thiếu nội dung JSON mô phỏng', detail: null, status: 400 })
+        return
+      }
+      const syncKey = `${folderKey}:${issueKey}`
+      const contentHash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex')
+      const updatedAt = new Date().toISOString()
+      demoBreakdownResults.set(syncKey, { rawText, updatedAt, contentHash })
+      res.json({ ok: true, folderKey, issueKey, contentHash, updatedAt })
       return
     }
 

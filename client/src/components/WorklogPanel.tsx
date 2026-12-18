@@ -1,4 +1,4 @@
-import { AlertTriangle, AudioLines, Check, ClipboardCheck, Copy, ExternalLink, GitCompareArrows, Loader2, Logs, Pause, Pencil, Play, RotateCcw, Search, Send, Trash2, UserCheck, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, Check, ClipboardCheck, Copy, ExternalLink, GitCompareArrows, ListTree, Loader2, Logs, Pause, Pencil, Play, RotateCcw, Search, Send, Trash2, UserCheck, X } from 'lucide-react'
 import { DevNotesIcon } from './DevNotesIcon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNotesContext } from '../contexts/NotesContext'
@@ -57,6 +57,7 @@ type Props = {
   onLogged: () => void
   onConflictChecked?: (result: ConflictCheckResponse) => void
   onOpenConflictModal?: () => void
+  onOpenBreakdown?: () => void
   injectedNote?: { issueKey: string; text: string; target: 'worklog' | 'qa'; nonce: number } | null
   submitPrimary?: boolean
 }
@@ -148,7 +149,7 @@ function toAssigneeTarget(user: WorklogAuthor): AssigneeTarget {
   }
 }
 
-export function WorklogPanel({ taskKey, summary, issueUrl, issueType, subtask, currentUser, timer, onNotify, onTimersChange, onLogged, onConflictChecked, onOpenConflictModal, injectedNote, submitPrimary = true }: Props) {
+export function WorklogPanel({ taskKey, summary, issueUrl, issueType, subtask, currentUser, timer, onNotify, onTimersChange, onLogged, onConflictChecked, onOpenConflictModal, onOpenBreakdown, injectedNote, submitPrimary = true }: Props) {
   const { activeNotes } = useNotesContext()
   const taskNotes = useMemo(
     () => activeNotes.filter((n) => n.linkedIssueKey === taskKey && n.status !== 'done'),
@@ -678,13 +679,25 @@ export function WorklogPanel({ taskKey, summary, issueUrl, issueType, subtask, c
             ) : null}
           </div>
           {resolvedTypeMeta?.isParentContainer ? (
-            <div className="flex items-start gap-2 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E]">
-              <AlertTriangle size={15} strokeWidth={1.6} className="mt-0.5 shrink-0 text-[#D97706]" />
-              <span>
-                <strong>Lưu ý loại issue:</strong> <strong>{taskKey}</strong> là{' '}
-                <strong>{resolvedTypeMeta.label}</strong> — thông thường chỉ làm và logwork trên{' '}
-                <strong>Sub-task / Task / Bug</strong>. Kiểm tra lại trước khi bấm Logwork.
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <AlertTriangle size={15} strokeWidth={1.6} className="mt-0.5 shrink-0 text-[#D97706] dark:text-amber-400" />
+                <span>
+                  <strong>Lưu ý loại issue:</strong> <strong>{taskKey}</strong> là{' '}
+                  <strong>{resolvedTypeMeta.label}</strong> — thông thường chỉ làm và logwork trên{' '}
+                  <strong>Sub-task / Task / Bug</strong>. Kiểm tra lại trước khi bấm Logwork.
+                </span>
+              </div>
+              {onOpenBreakdown ? (
+                <button
+                  type="button"
+                  onClick={onOpenBreakdown}
+                  className="btn btn-xs shrink-0"
+                >
+                  <ListTree size={12} strokeWidth={1.5} />
+                  <span>Phân rã US → Tạo Sub-task</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
           <label className="label">

@@ -7,6 +7,9 @@ import type {
   AssigneeTarget,
   AuditRange,
   AuthMeta,
+  BreakdownSyncState,
+  BulkCreateSubtasksResult,
+  BulkSubtaskItemPayload,
   ConflictCheckResponse,
   DailyConfig,
   DailyHistoryRun,
@@ -48,6 +51,7 @@ import type {
   PackResult,
   PickAndStartResult,
   QaHandoffReport,
+  SaveBreakdownPromptResult,
   SchedulerStatus,
   SetupRepoConfig,
   SetupRepoValidation,
@@ -59,6 +63,7 @@ import type {
   ShutdownStopTimersResult,
   SprintReport,
   StandupSummary,
+  SubtaskCreateMeta,
   SwaggerDiscoveryResponse,
   TaskApiSuite,
   TaskAuditDetail,
@@ -127,6 +132,57 @@ export function getMyTasks(query?: { key?: string; q?: string }): Promise<{ issu
 
 export function getTaskContext(key: string): Promise<TaskContext> {
   return request(`/api/jira/tasks/${encodeURIComponent(key)}/context`)
+}
+
+export function getSubtaskCreateMeta(key: string): Promise<SubtaskCreateMeta> {
+  return request(`/api/jira/tasks/${encodeURIComponent(key)}/subtask-meta`)
+}
+
+export function createBulkSubtasks(
+  parentKey: string,
+  body: {
+    issueTypeId?: string | null
+    inheritComponents?: boolean
+    inheritPriority?: boolean
+    items: BulkSubtaskItemPayload[]
+  },
+): Promise<BulkCreateSubtasksResult> {
+  return request(`/api/jira/tasks/${encodeURIComponent(parentKey)}/subtasks/bulk`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function saveBreakdownPromptFile(body: {
+  folderKey: string
+  issueKey?: string
+  promptMarkdown: string
+}): Promise<SaveBreakdownPromptResult> {
+  return request('/api/task-pack/save-breakdown-prompt', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getBreakdownSyncState(query: {
+  folderKey: string
+  issueKey?: string
+}): Promise<BreakdownSyncState> {
+  const params = new URLSearchParams({ folderKey: query.folderKey })
+  if (query.issueKey) params.set('issueKey', query.issueKey)
+  return request(`/api/task-pack/breakdown-sync?${params.toString()}`)
+}
+
+export function markBreakdownSyncApplied(body: {
+  folderKey: string
+  issueKey?: string
+  contentHash: string
+  createdKeys: string[]
+}): Promise<{ ok: true; folderKey: string; issueKey: string; contentHash: string; appliedAt: string; createdKeys: string[] }> {
+  return request('/api/task-pack/breakdown-sync/applied', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 export function previewConfluence(url: string): Promise<{ pageId: string; title: string; markdown: string; url: string }> {

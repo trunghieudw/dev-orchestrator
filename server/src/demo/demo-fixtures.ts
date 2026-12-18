@@ -1167,6 +1167,16 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
 
   const taskContextByKey = (key: string) => {
     const found = activeIssues.find((item) => item.key === key) ?? activeIssues[0]!
+    const subtasks = activeIssues
+      .filter((item) => item.subtask && item.parentKey === found.key)
+      .map((item) => ({
+        key: item.key,
+        summary: item.summary,
+        status: item.status,
+        statusCategory: item.statusCategory,
+        issueType: item.issueType,
+        url: item.url,
+      }))
     return {
       issue: {
         ...found,
@@ -1197,6 +1207,7 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
         descriptionMarkdown: 'Core warehouse inbound receipt overhaul for Q4.',
         attachments: [],
       },
+      subtasks,
       folderKey: found.parentKey || found.key,
       branchType: found.issueType === 'Bug' ? 'bugfix' : 'feature',
       suggestedBranch: `${found.issueType === 'Bug' ? 'bugfix' : 'feature'}/${found.key.toLowerCase()}-inventory-receipt`,

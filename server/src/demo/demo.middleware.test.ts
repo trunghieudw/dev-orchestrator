@@ -276,6 +276,98 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(shutdownAfter.runningTimers.length, 0)
       assert.equal(shutdownAfter.pendingReminders.length, 0)
 
+      // US Breakdown Demo Mode: subtask-meta, bulk creation with secret guard, and Inbox/Context reflection
+      const metaRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtask-meta`)
+      assert.equal(metaRes.status, 200)
+      const metaJson = (await metaRes.json()) as {
+        canCreate: boolean
+        defaultIssueTypeId: string
+        inheritedComponents: string[]
+        existingSubtasks: Array<{ key: string }>
+      }
+      assert.equal(metaJson.canCreate, true)
+      assert.equal(metaJson.defaultIssueTypeId, '10003')
+      assert.ok(metaJson.inheritedComponents.includes('Inventory'))
+      assert.equal(metaJson.existingSubtasks.some((s) => s.key === 'ACME-1051'), true)
+
+      const bulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtasks/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inheritComponents: true,
+          inheritPriority: true,
+          items: [
+            {
+              summary: '[BE] Add idempotency repository check',
+              description: 'Do not leak Bearer demo-subtask-secret-777',
+              originalEstimate: '3h',
+            },
+          ],
+        }),
+      })
+      assert.equal(bulkRes.status, 200)
+      const bulkJson = (await bulkRes.json()) as {
+        createdCount: number
+        results: Array<{ ok: boolean; key?: string }>
+      }
+      assert.equal(bulkJson.createdCount, 1)
+      const createdSubtaskKey = bulkJson.results[0]?.key
+      assert.ok(createdSubtaskKey)
+
+      const ctxAfterRes = await fetch(`${baseUrl}/api/jira/tasks/${createdSubtaskKey}/context`)
+      assert.equal(ctxAfterRes.status, 200)
+      const ctxAfter = (await ctxAfterRes.json()) as { issue: { key: string; descriptionMarkdown: string } }
+      assert.equal(ctxAfter.issue.key, createdSubtaskKey)
+      assert.equal(ctxAfter.issue.descriptionMarkdown.includes('demo-subtask-secret-777'), false)
+
+      const savePromptRes = await fetch(`${baseUrl}/api/task-pack/save-breakdown-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderKey: 'ACME-1040', issueKey: 'ACME-1042', promptMarkdown: '# Prompt ACME-1042' }),
+      })
+      assert.equal(savePromptRes.status, 200)
+      const savePromptJson = (await savePromptRes.json()) as { promptPath: string; resultPath: string; agentCommand: string }
+      assert.match(savePromptJson.promptPath, /ACME-1042-breakdown-prompt\.md$/)
+      assert.match(savePromptJson.resultPath, /ACME-1042-breakdown-subtasks\.json$/)
+      assert.ok(savePromptJson.agentCommand.includes('ACME-1042-breakdown-subtasks.json'))
+
+      const seedSyncRes = await fetch(`${baseUrl}/api/task-pack/breakdown-sync/demo-seed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folderKey: 'ACME-1040',
+          issueKey: 'ACME-1042',
+          rawText: JSON.stringify({ subtasks: [{ scope: 'BE', summary: '[BE] Synced task', originalEstimate: '2h' }] }),
+        }),
+      })
+      assert.equal(seedSyncRes.status, 200)
+      const seedSyncJson = (await seedSyncRes.json()) as { contentHash: string }
+      assert.equal(seedSyncJson.contentHash.length, 64)
+
+      const syncReadRes = await fetch(`${baseUrl}/api/task-pack/breakdown-sync?folderKey=ACME-1040&issueKey=ACME-1042`)
+      assert.equal(syncReadRes.status, 200)
+      const syncRead = (await syncReadRes.json()) as { exists: boolean; alreadyApplied: boolean; contentHash: string }
+      assert.equal(syncRead.exists, true)
+      assert.equal(syncRead.alreadyApplied, false)
+
+      const markAppliedRes = await fetch(`${baseUrl}/api/task-pack/breakdown-sync/applied`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folderKey: 'ACME-1040',
+          issueKey: 'ACME-1042',
+          contentHash: syncRead.contentHash,
+          createdKeys: [createdSubtaskKey],
+        }),
+      })
+      assert.equal(markAppliedRes.status, 200)
+
+      const syncAfterApplied = (await (
+        await fetch(`${baseUrl}/api/task-pack/breakdown-sync?folderKey=ACME-1040&issueKey=ACME-1042`)
+      ).json()) as { alreadyApplied: boolean; appliedKeys: string[] }
+      assert.equal(syncAfterApplied.alreadyApplied, true)
+      assert.deepEqual(syncAfterApplied.appliedKeys, [createdSubtaskKey])
+
       // Unmatched mutating requests MUST still be blocked with 403 and NEVER touch disk storage
       const blockedMutation = await fetch(`${baseUrl}/api/daily-logwork/submit`, {
         method: 'POST',
