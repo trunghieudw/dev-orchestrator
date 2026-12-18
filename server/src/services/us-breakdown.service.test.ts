@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
+import { getActiveSubmissionsCount } from '../utils/active-submissions'
 import { createBulkSubtasks, getSubtaskCreateMeta } from './jira.service'
 import { markBreakdownSyncApplied, readBreakdownSyncState, saveBreakdownPromptFile } from './taskpack.service'
 
@@ -71,7 +72,10 @@ describe('US Breakdown service (getSubtaskCreateMeta & createBulkSubtasks)', () 
     const createCalls: Array<Record<string, unknown>> = []
     const estimateCalls: Array<{ key: string; seconds: number }> = []
     const recordedKeys: string[] = []
+    const observedActiveCounts: number[] = []
     let seq = 1060
+
+    assert.equal(getActiveSubmissionsCount(), 0)
 
     const result = await createBulkSubtasks(
       'ACME-1042',
@@ -123,6 +127,7 @@ describe('US Breakdown service (getSubtaskCreateMeta & createBulkSubtasks)', () 
           return `${Math.round(seconds / 3600)}h`
         },
         createIssue: async (fields) => {
+          observedActiveCounts.push(getActiveSubmissionsCount())
           createCalls.push(fields)
           if (String(fields.summary).includes('Broken item')) {
             return { status: 400, data: { errors: { customfield_999: 'Custom field required' } } }
@@ -159,8 +164,11 @@ describe('US Breakdown service (getSubtaskCreateMeta & createBulkSubtasks)', () 
       { key: 'ACME-1060', seconds: 10800 },
       { key: 'ACME-1061', seconds: 7200 },
     ])
-    // Recorded created keys + parent US mutation
+    // Recorded created keys + parent US mutation & held activeSubmissions lock during creation (ADR-003)
     assert.deepEqual(recordedKeys, ['ACME-1060', 'ACME-1061', 'ACME-1042'])
+    assert.ok(observedActiveCounts.length >= 3)
+    assert.equal(observedActiveCounts.every((count) => count >= 1), true)
+    assert.equal(getActiveSubmissionsCount(), 0)
   })
 
   it('saves US-keyed breakdown-prompt.md, reads breakdown-subtasks.json, and tracks applied contentHash idempotently', async () => {

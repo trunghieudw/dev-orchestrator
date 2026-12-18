@@ -709,6 +709,11 @@ export function readBreakdownSyncState(
     }
   }
 
+  const isTransientFsError = (error: unknown): boolean => {
+    const code = (error as { code?: unknown } | null)?.code
+    return code === 'ENOENT' || code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'EAGAIN'
+  }
+
   let stat: fs.Stats
   try {
     stat = fs.statSync(resultPath)
@@ -726,7 +731,11 @@ export function readBreakdownSyncState(
       alreadyApplied: false,
       appliedAt: null,
       appliedKeys: [],
-      error: error instanceof Error ? error.message : 'Không đọc được thông tin file kết quả phân rã',
+      error: isTransientFsError(error)
+        ? null
+        : error instanceof Error
+          ? error.message
+          : 'Không đọc được thông tin file kết quả phân rã',
     }
   }
 
@@ -766,7 +775,30 @@ export function readBreakdownSyncState(
     }
   }
 
-  const rawText = fs.readFileSync(resultPath, 'utf8')
+  let rawText: string
+  try {
+    rawText = fs.readFileSync(resultPath, 'utf8')
+  } catch (error) {
+    return {
+      folderKey,
+      issueKey,
+      promptPath,
+      resultPath,
+      promptExists,
+      exists: false,
+      rawText: null,
+      updatedAt: null,
+      contentHash: null,
+      alreadyApplied: false,
+      appliedAt: null,
+      appliedKeys: [],
+      error: isTransientFsError(error)
+        ? null
+        : error instanceof Error
+          ? error.message
+          : 'Không đọc được nội dung file kết quả phân rã',
+    }
+  }
   const trimmed = rawText.trim()
   const contentHash = trimmed ? sha256Text(trimmed) : null
   const appliedList = readAppliedRecords(appliedPath)

@@ -5,10 +5,12 @@ import {
   applyScopePrefix,
   buildUsBreakdownPrompt,
   estimateTextToHours,
+  evaluateBreakdownSyncPoll,
   findPotentialDuplicateSubtask,
   inferDefaultScopesFromContext,
   parseBreakdownAgentOutput,
   redactDraftRowSecrets,
+  shouldMarkSyncHashApplied,
   shouldTriggerAutoCreateFromSync,
 } from './us-breakdown'
 
@@ -185,6 +187,27 @@ describe('client us-breakdown utilities', () => {
       }),
       false,
     )
+  })
+
+  it('silently retries half-written JSON during background polling and only locks applied hash on full success', () => {
+    const truncatedHalfWrittenJson = '{ "parentKey": "ACME-1042", "subtasks": [ { "scope": "BE", "summary": "[BE] Half'
+
+    // Background poll (manual=false) -> retry silently, never show red error or stop watcher
+    const bgDecision = evaluateBreakdownSyncPoll(truncatedHalfWrittenJson, { manual: false })
+    assert.equal(bgDecision.action, 'retry_silent')
+
+    // Manual button click (manual=true) -> surface helpful parse error
+    const manualDecision = evaluateBreakdownSyncPoll(truncatedHalfWrittenJson, { manual: true })
+    assert.equal(manualDecision.action, 'show_error')
+
+    // Partial success (3/5 OK, 2 failed) MUST NOT lock the hash
+    assert.equal(shouldMarkSyncHashApplied({ createdCount: 3, failedCount: 2, remainingPendingCount: 2 }), false)
+    // Partial batch where user unchecked 1 row -> still pending rows left -> do NOT lock hash yet
+    assert.equal(shouldMarkSyncHashApplied({ createdCount: 2, failedCount: 0, remainingPendingCount: 1 }), false)
+    // All rows failed -> do NOT lock hash
+    assert.equal(shouldMarkSyncHashApplied({ createdCount: 0, failedCount: 2, remainingPendingCount: 2 }), false)
+    // Complete success (0 failed, 0 pending left) -> lock hash cleanly
+    assert.equal(shouldMarkSyncHashApplied({ createdCount: 2, failedCount: 0, remainingPendingCount: 0 }), true)
   })
 
   it('parses fenced JSON from mixed AI prose, normalizes prefix/estimates, detects duplicates & secrets', () => {

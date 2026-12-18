@@ -46,12 +46,14 @@ import {
   buildSampleBreakdownJson,
   buildUsBreakdownPrompt,
   estimateTextToHours,
+  evaluateBreakdownSyncPoll,
   findPotentialDuplicateSubtask,
   formatHoursCompact,
   inferDefaultScopesFromContext,
   parseBreakdownAgentOutput,
   redactDraftRowSecrets,
   scanDraftRowSecrets,
+  shouldMarkSyncHashApplied,
   shouldTriggerAutoCreateFromSync,
   type BreakdownDraftRow,
   type BreakdownScope,
@@ -129,6 +131,8 @@ export function UsBreakdownPanel({
   const activeSyncHashRef = useRef<string | null>(null)
   const processedHashesRef = useRef<Set<string>>(new Set())
   const submittingRef = useRef(false)
+  const rowsRef = useRef<BreakdownDraftRow[]>(rows)
+  rowsRef.current = rows
 
   const loadMeta = useCallback(async () => {
     setMetaLoading(true)
@@ -242,7 +246,7 @@ export function UsBreakdownPanel({
           result.results.map((item) => [targetIds[item.index]!, item]),
         )
 
-        setRows((current) =>
+        const applyResultsToRows = (current: BreakdownDraftRow[]): BreakdownDraftRow[] =>
           current.map((row) => {
             const matched = resultByRowId.get(row.id)
             if (!matched) return row
@@ -262,26 +266,50 @@ export function UsBreakdownPanel({
               selected: true,
               error: matched.error ?? 'Tạo Sub-task thất bại',
             }
-          }),
-        )
+          })
+
+        const projectedRows = applyResultsToRows(rowsRef.current)
+        setRows(applyResultsToRows)
 
         const createdKeys = result.results
           .filter((item) => item.ok && item.key)
           .map((item) => item.key!)
+        const allCreatedKeys = [
+          ...new Set(
+            projectedRows
+              .map((row) => row.createdKey)
+              .filter((key): key is string => Boolean(key)),
+          ),
+        ]
+        const remainingPendingAfter = projectedRows.filter(
+          (row) => !row.createdKey && row.duplicateOf === null && row.summary.trim().length > 0,
+        ).length
 
         const hashToMark = options?.sourceContentHash ?? activeSyncHashRef.current
-        if (hashToMark && createdKeys.length > 0) {
+        if (
+          hashToMark &&
+          shouldMarkSyncHashApplied({
+            createdCount: result.createdCount,
+            failedCount: result.failedCount,
+            remainingPendingCount: remainingPendingAfter,
+          })
+        ) {
           processedHashesRef.current.add(hashToMark)
           void markBreakdownSyncApplied({
             folderKey,
             issueKey: parentKey,
             contentHash: hashToMark,
-            createdKeys,
+            createdKeys: allCreatedKeys.length > 0 ? allCreatedKeys : createdKeys,
           })
             .then(() => {
               setSyncState((prev) =>
                 prev && prev.contentHash === hashToMark
-                  ? { ...prev, alreadyApplied: true, appliedKeys: createdKeys, appliedAt: new Date().toISOString() }
+                  ? {
+                      ...prev,
+                      alreadyApplied: true,
+                      appliedKeys: allCreatedKeys.length > 0 ? allCreatedKeys : createdKeys,
+                      appliedAt: new Date().toISOString(),
+                    }
                   : prev,
               )
             })
@@ -300,13 +328,15 @@ export function UsBreakdownPanel({
             setAutoCreateStatus(`Đã tự động đồng bộ & tạo xong ${result.createdCount} Sub-task (${createdKeys.join(', ')}) cho ${parentKey}.`)
             onNotify(`Tự động tạo thành công ${result.createdCount} Sub-task cho ${parentKey}`, 'ok')
           } else {
-            setAutoCreateStatus(`Đã tự động tạo ${result.createdCount}/${result.total} Sub-task (${result.failedCount} dòng lỗi — xem chi tiết bên dưới).`)
-            onNotify(`Tự động tạo ${result.createdCount}/${result.total} Sub-task (${result.failedCount} lỗi)`, 'err')
+            setAutoCreateStatus(
+              `Đã tự động tạo ${result.createdCount}/${result.total} Sub-task (còn ${result.failedCount} dòng lỗi — chưa khóa hash, bạn có thể sửa rồi bấm "Thử lại ${result.failedCount} dòng lỗi").`,
+            )
+            onNotify(`Tự động tạo ${result.createdCount}/${result.total} Sub-task (${result.failedCount} lỗi — có thể bấm thử lại)`, 'err')
           }
         } else if (result.failedCount === 0) {
           onNotify(`Đã tạo thành công ${result.createdCount} Sub-task cho ${parentKey}`, 'ok')
         } else if (result.createdCount > 0) {
-          onNotify(`Đã tạo ${result.createdCount}/${result.total} Sub-task (${result.failedCount} dòng lỗi — kiểm tra chi tiết từng dòng)`, 'err')
+          onNotify(`Đã tạo ${result.createdCount}/${result.total} Sub-task (${result.failedCount} dòng lỗi — sửa rồi bấm Thử lại các dòng lỗi)`, 'err')
         } else {
           onNotify(`Không tạo được Sub-task nào (${result.failedCount} lỗi)`, 'err')
         }
@@ -358,25 +388,31 @@ export function UsBreakdownPanel({
         const isNewContent = state.contentHash !== lastLoadedHashRef.current
         if (!isNewContent && !options?.manual) return
 
-        // Parse file content into preview table
-        setRawInput(state.rawText)
-        setParseError(null)
-        setParseWarnings([])
-        const parsed = parseBreakdownAgentOutput(state.rawText, {
+        // Evaluate JSON BEFORE mutating UI state so half-written files during background poll retry silently
+        const decision = evaluateBreakdownSyncPoll(state.rawText, {
+          manual: Boolean(options?.manual),
           existingSubtasks,
           applyPrefix: true,
         })
 
-        if (!parsed.ok) {
-          setParseError(`File trong .ai/tasks/ chưa phải JSON hợp lệ: ${parsed.error}`)
-          if (options?.manual) onNotify(parsed.error, 'err')
+        if (decision.action === 'retry_silent') {
           return
         }
 
+        if (decision.action === 'show_error') {
+          setRawInput(state.rawText)
+          setParseError(`File trong .ai/tasks/ chưa phải JSON hợp lệ: ${decision.error}`)
+          onNotify(decision.error, 'err')
+          return
+        }
+
+        setRawInput(state.rawText)
+        setParseError(null)
+        setParseWarnings(decision.warnings)
         lastLoadedHashRef.current = state.contentHash
         activeSyncHashRef.current = state.contentHash
-        setRows(parsed.items)
-        setParseWarnings(parsed.warnings)
+        rowsRef.current = decision.items
+        setRows(decision.items)
 
         const shouldAuto =
           Boolean(options?.allowAutoCreate) &&
@@ -389,7 +425,7 @@ export function UsBreakdownPanel({
 
         if (shouldAuto) {
           processedHashesRef.current.add(state.contentHash)
-          const actionable = parsed.items.filter((row) => row.selected && row.summary.trim().length > 0)
+          const actionable = decision.items.filter((row) => row.selected && row.summary.trim().length > 0)
           if (actionable.length === 0) {
             setWatchingSync(false)
             setAutoCreateStatus('Đã đọc file từ .ai/tasks/ nhưng toàn bộ Sub-task đều trùng với Sub-task đã có trên Jira.')
@@ -403,16 +439,16 @@ export function UsBreakdownPanel({
         if (options?.manual) {
           if (state.alreadyApplied) {
             onNotify(
-              `Đã nạp ${parsed.items.length} Sub-task từ .ai/tasks/ (file này đã tạo trước đó: ${state.appliedKeys.join(', ')})`,
+              `Đã nạp ${decision.items.length} Sub-task từ .ai/tasks/ (file này đã tạo trước đó: ${state.appliedKeys.join(', ')})`,
               'ok',
             )
           } else {
-            onNotify(`Đã đồng bộ ${parsed.items.length} Sub-task từ .ai/tasks/${folderKey}`, 'ok')
+            onNotify(`Đã đồng bộ ${decision.items.length} Sub-task từ .ai/tasks/${folderKey}`, 'ok')
           }
         } else if (watchingSync && !autoCreateEnabled && state.contentHash !== baselineHashRef.current) {
           setWatchingSync(false)
-          setAutoCreateStatus(`Đã tự động nạp ${parsed.items.length} Sub-task từ .ai/tasks/ — hãy kiểm tra rồi bấm "Tạo Sub-task trên Jira".`)
-          onNotify(`Đã nhận file kết quả từ AI Agent (${parsed.items.length} Sub-task)`, 'ok')
+          setAutoCreateStatus(`Đã tự động nạp ${decision.items.length} Sub-task từ .ai/tasks/ — hãy kiểm tra rồi bấm "Tạo Sub-task trên Jira".`)
+          onNotify(`Đã nhận file kết quả từ AI Agent (${decision.items.length} Sub-task)`, 'ok')
         }
       } catch (error) {
         if (options?.manual) onNotify(errorText(error), 'err')
@@ -582,6 +618,10 @@ export function UsBreakdownPanel({
   }
 
   const pendingRows = useMemo(() => rows.filter((row) => !row.createdKey), [rows])
+  const failedRows = useMemo(
+    () => pendingRows.filter((row) => Boolean(row.error) && row.summary.trim().length > 0),
+    [pendingRows],
+  )
   const selectedPendingRows = useMemo(
     () => pendingRows.filter((row) => row.selected && row.summary.trim().length > 0),
     [pendingRows],
@@ -1399,28 +1439,41 @@ export function UsBreakdownPanel({
             <span>Chọn ít nhất 1 Sub-task để tạo lên Jira</span>
           )}
         </div>
-        <button
-          type="button"
-          disabled={
-            submitting ||
-            selectedPendingRows.length === 0 ||
-            Boolean(meta && !meta.canCreate)
-          }
-          onClick={() => void executeBulkCreate(selectedPendingRows, { isAuto: false })}
-          className="btn btn-primary"
-        >
-          {submitting ? (
-            <>
-              <Loader2 size={14} className="animate-spin" />
-              <span>Đang tạo Sub-task...</span>
-            </>
-          ) : (
-            <>
-              <ListTree size={14} strokeWidth={1.5} />
-              <span>Tạo {selectedPendingRows.length > 0 ? `${selectedPendingRows.length} ` : ''}Sub-task trên Jira</span>
-            </>
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {failedRows.length > 0 ? (
+            <button
+              type="button"
+              disabled={submitting || Boolean(meta && !meta.canCreate)}
+              onClick={() => void executeBulkCreate(failedRows, { isAuto: false })}
+              className="btn"
+            >
+              <RefreshCw size={13} strokeWidth={1.5} />
+              <span>Thử lại {failedRows.length} dòng lỗi</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={
+              submitting ||
+              selectedPendingRows.length === 0 ||
+              Boolean(meta && !meta.canCreate)
+            }
+            onClick={() => void executeBulkCreate(selectedPendingRows, { isAuto: false })}
+            className="btn btn-primary"
+          >
+            {submitting ? (
+              <>
+                <Loader2 size={14} className="animate-spin" />
+                <span>Đang tạo Sub-task...</span>
+              </>
+            ) : (
+              <>
+                <ListTree size={14} strokeWidth={1.5} />
+                <span>Tạo {selectedPendingRows.length > 0 ? `${selectedPendingRows.length} ` : ''}Sub-task trên Jira</span>
+              </>
+            )}
+          </button>
+        </div>
       </footer>
     </div>
   )
