@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.10] - 2026-12-21
+
+### Fixed
+
+- **Onboarding / Workspace Setup Scroll & Collapsible Repos (`ConnectWizard` + `MagicWandIntro` + `StorageGuardScreen`):**
+  - Replaced `min-h-screen justify-center` with `scroll-stable h-full overflow-y-auto` + `my-auto` content wrappers on root screens rendered outside `AppLayout` (`#root` uses `height: 100%; overflow: hidden;`), fixing the bug where long repository/workspace lists in Step 3 (`Bước 3: Đường dẫn Workspace & Git Repos`) could not scroll down to the bottom actions.
+  - Added per-repo collapse/expand toggles (displaying repo name, truncated path, and validation status chip when collapsed) plus bulk **`Thu gọn tất cả` / `Mở rộng tất cả`** controls in `ConnectWizard` Step 3.
+  - Ensured clicking **`Thêm repo`** keeps existing collapsed cards untouched, auto-expands the newly appended repo card, and smoothly scrolls it into view (`scrollIntoView`).
+
 ## [1.2.9] - 2026-12-18
 
 ### Added

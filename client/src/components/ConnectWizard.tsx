@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,7 +17,13 @@ import {
   Trash2,
 } from 'lucide-react'
 import { errorText, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../api/client'
-import { isValidBaseRef } from '../utils/repo-form'
+import {
+  areAllRepoDraftsCollapsed,
+  isValidBaseRef,
+  pruneCollapsedRepoDrafts,
+  setAllRepoDraftsCollapsed,
+  toggleRepoDraftCollapsed,
+} from '../utils/repo-form'
 import type { SetupRepoConfig, SetupRepoValidation, SetupStatus } from '../types'
 import { toSafeHttpUrl } from '../utils/safe-url'
 
@@ -157,11 +163,31 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
   const [aiTasksRoot, setAiTasksRoot] = useState(status.aiTasksRoot)
   const [defaultBaseBranch, setDefaultBaseBranch] = useState(status.defaultBaseBranch)
   const [repos, setRepos] = useState<RepoDraft[]>(() => toRepoDrafts(status.repos))
+  const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({})
   const [repoChecks, setRepoChecks] = useState<Record<string, SetupRepoValidation>>({})
   const [checkingIndex, setCheckingIndex] = useState<number | null>(null)
 
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const repoCardRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const pendingScrollKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const container = scrollContainerRef.current
+    if (container) container.scrollTop = 0
+  }, [step])
+
+  useEffect(() => {
+    const pendingKey = pendingScrollKeyRef.current
+    if (!pendingKey) return
+    const targetCard = repoCardRefs.current[pendingKey]
+    if (!targetCard) return
+    pendingScrollKeyRef.current = null
+    if (typeof targetCard.scrollIntoView === 'function') {
+      targetCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [repos])
 
   async function runJiraTest() {
     setJiraTesting(true)
@@ -239,15 +265,32 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
 
   function addRepo() {
     const nextIndex = repos.length + 1
-    setRepos((current) => [
-      ...current,
-      { clientKey: nextRepoDraftKey(), id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]', baseBranch: '' },
-    ])
+    const clientKey = nextRepoDraftKey()
+    pendingScrollKeyRef.current = clientKey
+    const next = [
+      ...repos,
+      { clientKey, id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]', baseBranch: '' },
+    ]
+    setRepos(next)
+    setCollapsedRepos((prev) =>
+      pruneCollapsedRepoDrafts(
+        prev,
+        next.map((item) => item.clientKey),
+        clientKey,
+      ),
+    )
   }
 
   function removeRepo(index: number) {
     if (repos.length <= 1) return
-    setRepos((current) => current.filter((_, idx) => idx !== index))
+    const next = repos.filter((_, idx) => idx !== index)
+    setRepos(next)
+    setCollapsedRepos((prev) =>
+      pruneCollapsedRepoDrafts(
+        prev,
+        next.map((item) => item.clientKey),
+      ),
+    )
   }
 
   async function finishSetup(skipWorkspaceEdits = false) {
@@ -315,8 +358,11 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
   const confluenceProfileUrl = `${confluenceBaseUrl.trim().replace(/\/+$/, '') || 'https://confluence.example.com'}/users/viewmyprofile.action`
 
   return (
-    <div className="flex min-h-screen w-full flex-col items-center justify-center bg-white px-4 py-8 text-[#111111]">
-      <div className="w-full max-w-[560px]">
+    <div
+      ref={scrollContainerRef}
+      className="scroll-stable flex h-full w-full flex-col items-center overflow-y-auto bg-white px-4 py-8 text-[#111111]"
+    >
+      <div className="my-auto w-full max-w-[560px] pb-4">
         <div className="mb-5 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -619,107 +665,175 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
               </div>
 
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium text-[#3F3F46]">Danh sách Git Repos</span>
-                  <button type="button" onClick={addRepo} className="btn btn-xs btn-soft">
-                    <Plus size={13} strokeWidth={1.5} />
-                    <span>Thêm repo</span>
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-medium text-[#3F3F46]">
+                    Danh sách Git Repos ({repos.length})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {repos.length >= 2 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedRepos(
+                            setAllRepoDraftsCollapsed(
+                              repos,
+                              !areAllRepoDraftsCollapsed(repos, collapsedRepos),
+                            ),
+                          )
+                        }
+                        className="btn btn-xs btn-ghost"
+                      >
+                        {areAllRepoDraftsCollapsed(repos, collapsedRepos) ? 'Mở rộng tất cả' : 'Thu gọn tất cả'}
+                      </button>
+                    ) : null}
+                    <button type="button" onClick={addRepo} className="btn btn-xs btn-soft">
+                      <Plus size={13} strokeWidth={1.5} />
+                      <span>Thêm repo</span>
+                    </button>
+                  </div>
                 </div>
 
                 {repos.map((repo, index) => {
                   const check = repoChecks[repo.clientKey]
+                  const collapsed = Boolean(collapsedRepos[repo.clientKey])
+                  const displayTitle = repo.name.trim() || repo.id.trim() || `Repo #${index + 1}`
                   return (
-                    <div key={repo.clientKey} className="space-y-2 rounded-[12px] border border-[#EBEBEB] bg-white p-3">
-                      <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                        <input
-                          value={repo.id}
-                          onChange={(event) => updateRepo(index, { id: event.target.value })}
-                          placeholder="ID (vd: be)"
-                          aria-label="Repo ID"
-                          className="field text-[12px]"
-                        />
-                        <input
-                          value={repo.name}
-                          onChange={(event) => updateRepo(index, { name: event.target.value })}
-                          placeholder="Tên repo"
-                          aria-label="Tên repo"
-                          className="field text-[12px]"
-                        />
+                    <div
+                      key={repo.clientKey}
+                      ref={(el) => {
+                        if (el) repoCardRefs.current[repo.clientKey] = el
+                        else delete repoCardRefs.current[repo.clientKey]
+                      }}
+                      className="rounded-[12px] border border-[#EBEBEB] bg-white p-3"
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCollapsedRepos((prev) => toggleRepoDraftCollapsed(prev, repo.clientKey))}
+                          aria-expanded={!collapsed}
+                          title={collapsed ? `Mở rộng ${displayTitle}` : `Thu gọn ${displayTitle}`}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <ChevronDown
+                            size={14}
+                            strokeWidth={1.5}
+                            className={`shrink-0 text-[#71717A] transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                          />
+                          <span className="truncate text-[12.5px] font-medium text-[#18181B]">
+                            {displayTitle}
+                          </span>
+                          {collapsed ? (
+                            <span className="min-w-0 truncate font-mono text-[11px] text-[#71717A]">
+                              {repo.path.trim() || 'Chưa nhập đường dẫn'}
+                            </span>
+                          ) : null}
+                          {collapsed && check ? (
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                                check.isGitRepo
+                                  ? 'border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                                  : 'border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+                              }`}
+                            >
+                              {check.isGitRepo ? check.currentBranch ?? 'OK' : 'Lỗi'}
+                            </span>
+                          ) : null}
+                        </button>
                         <button
                           type="button"
                           disabled={repos.length <= 1}
                           onClick={() => removeRepo(index)}
                           title="Xóa repo"
                           aria-label={`Xóa repo ${repo.name || repo.id || index + 1}`}
-                          className="icon-btn icon-btn-sm text-[#71717A] hover:text-[#B91C1C]"
+                          className="icon-btn icon-btn-sm shrink-0 text-[#71717A] hover:text-[#B91C1C]"
                         >
                           <Trash2 size={14} strokeWidth={1.5} />
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={repo.path}
-                          onChange={(event) => updateRepo(index, { path: event.target.value })}
-                          placeholder="C:/workspace/your-repo"
-                          className="field flex-1 font-mono text-[12px]"
-                        />
-                        <button
-                          type="button"
-                          disabled={checkingIndex === index}
-                          onClick={() => void checkRepo(index)}
-                          className="btn btn-xs shrink-0"
-                        >
-                          {checkingIndex === index ? <Loader2 size={12} className="animate-spin" /> : <FolderGit2 size={13} strokeWidth={1.5} />}
-                          <span>Kiểm tra</span>
-                        </button>
-                      </div>
+                      {!collapsed ? (
+                        <div className="mt-2.5 space-y-2">
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <input
+                              value={repo.id}
+                              onChange={(event) => updateRepo(index, { id: event.target.value })}
+                              placeholder="ID (vd: be)"
+                              aria-label="Repo ID"
+                              className="field text-[12px]"
+                            />
+                            <input
+                              value={repo.name}
+                              onChange={(event) => updateRepo(index, { name: event.target.value })}
+                              placeholder="Tên repo"
+                              aria-label="Tên repo"
+                              className="field text-[12px]"
+                            />
+                          </div>
 
-                      <input
-                        value={repo.keywordsText}
-                        onChange={(event) => updateRepo(index, { keywordsText: event.target.value })}
-                        placeholder="Từ khóa tự chọn: [BE], [DEV][BE], [FS]"
-                        className="field text-[11.5px] text-[#52525B]"
-                      />
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={repo.path}
+                              onChange={(event) => updateRepo(index, { path: event.target.value })}
+                              placeholder="C:/workspace/your-repo"
+                              className="field flex-1 font-mono text-[12px]"
+                            />
+                            <button
+                              type="button"
+                              disabled={checkingIndex === index}
+                              onClick={() => void checkRepo(index)}
+                              className="btn btn-xs shrink-0"
+                            >
+                              {checkingIndex === index ? <Loader2 size={12} className="animate-spin" /> : <FolderGit2 size={13} strokeWidth={1.5} />}
+                              <span>Kiểm tra</span>
+                            </button>
+                          </div>
 
-                      <label className="flex items-center gap-2 text-[11.5px] text-[#52525B]">
-                        <span className="shrink-0">Nhánh gốc</span>
-                        <input
-                          value={repo.baseBranch}
-                          onChange={(event) => updateRepo(index, { baseBranch: event.target.value })}
-                          list={`wizard-base-options-${repo.clientKey}`}
-                          placeholder={`${defaultBaseBranch.trim() || 'origin/staging'} (nhánh gốc chung)`}
-                          aria-label={`Nhánh gốc của repo ${repo.name || repo.id || index + 1}`}
-                          spellCheck={false}
-                          autoComplete="off"
-                          className={`field flex-1 font-mono text-[12px] ${
-                            repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? 'field-bad' : ''
-                          }`}
-                        />
-                        <datalist id={`wizard-base-options-${repo.clientKey}`}>
-                          {(check?.remoteBranches ?? []).map((ref) => (
-                            <option key={ref} value={ref} />
-                          ))}
-                        </datalist>
-                      </label>
+                          <input
+                            value={repo.keywordsText}
+                            onChange={(event) => updateRepo(index, { keywordsText: event.target.value })}
+                            placeholder="Từ khóa tự chọn: [BE], [DEV][BE], [FS]"
+                            className="field text-[11.5px] text-[#52525B]"
+                          />
 
-                      {check ? (
-                        check.isGitRepo ? (
-                          <p className="inline-flex items-center gap-1.5 rounded-full border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-0.5 text-[11.5px] font-medium text-[#166534]">
-                            <GitBranch size={12} strokeWidth={1.5} />
-                            <span>
-                              Hợp lệ · nhánh {check.currentBranch ?? 'HEAD'}
-                              {check.remoteBranches && check.remoteBranches.length > 0
-                                ? ` · ${check.remoteBranches.length} nhánh origin để chọn làm nhánh gốc`
-                                : ''}
-                            </span>
-                          </p>
-                        ) : (
-                          <p className="inline-flex items-center gap-1.5 rounded-full border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#B91C1C]">
-                            <span>{check.message || 'Đường dẫn không phải Git repo'}</span>
-                          </p>
-                        )
+                          <label className="flex items-center gap-2 text-[11.5px] text-[#52525B]">
+                            <span className="shrink-0">Nhánh gốc</span>
+                            <input
+                              value={repo.baseBranch}
+                              onChange={(event) => updateRepo(index, { baseBranch: event.target.value })}
+                              list={`wizard-base-options-${repo.clientKey}`}
+                              placeholder={`${defaultBaseBranch.trim() || 'origin/staging'} (nhánh gốc chung)`}
+                              aria-label={`Nhánh gốc của repo ${repo.name || repo.id || index + 1}`}
+                              spellCheck={false}
+                              autoComplete="off"
+                              className={`field flex-1 font-mono text-[12px] ${
+                                repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()) ? 'field-bad' : ''
+                              }`}
+                            />
+                            <datalist id={`wizard-base-options-${repo.clientKey}`}>
+                              {(check?.remoteBranches ?? []).map((ref) => (
+                                <option key={ref} value={ref} />
+                              ))}
+                            </datalist>
+                          </label>
+
+                          {check ? (
+                            check.isGitRepo ? (
+                              <p className="inline-flex items-center gap-1.5 rounded-full border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-0.5 text-[11.5px] font-medium text-[#166534]">
+                                <GitBranch size={12} strokeWidth={1.5} />
+                                <span>
+                                  Hợp lệ · nhánh {check.currentBranch ?? 'HEAD'}
+                                  {check.remoteBranches && check.remoteBranches.length > 0
+                                    ? ` · ${check.remoteBranches.length} nhánh origin để chọn làm nhánh gốc`
+                                    : ''}
+                                </span>
+                              </p>
+                            ) : (
+                              <p className="inline-flex items-center gap-1.5 rounded-full border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#B91C1C]">
+                                <span>{check.message || 'Đường dẫn không phải Git repo'}</span>
+                              </p>
+                            )
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                   )
