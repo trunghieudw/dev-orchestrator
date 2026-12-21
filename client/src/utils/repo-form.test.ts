@@ -3,14 +3,18 @@ import { describe, it } from 'node:test'
 import type { SuggestedRepo } from '../types'
 import {
   applyBranchPreset,
+  areAllRepoDraftsCollapsed,
   baseBranchOptions,
   buildBranchPresets,
   isValidBaseRef,
   isValidTaskBranchName,
   latchExpandedRepos,
   mergeRepoForms,
+  pruneCollapsedRepoDrafts,
   repoRowStatus,
+  setAllRepoDraftsCollapsed,
   toRepoForm,
+  toggleRepoDraftCollapsed,
   type RepoForm,
 } from './repo-form'
 
@@ -269,5 +273,32 @@ describe('buildBranchPresets', () => {
     const parentPreset = presets.find((p) => p.id === 'parent')
     assert.equal(parentPreset?.branchName, 'feature/ERP-5928-story')
     assert.equal(presets.every((p) => isValidTaskBranchName(p.branchName) && !p.branchName.endsWith('-')), true)
+  })
+})
+
+describe('ConnectWizard repo draft collapse helpers', () => {
+  it('toggles individual repo collapse state cleanly and handles collapse-all / expand-all', () => {
+    const drafts = [{ clientKey: 'k1' }, { clientKey: 'k2' }, { clientKey: 'k3' }]
+    assert.equal(areAllRepoDraftsCollapsed(drafts, {}), false)
+
+    const collapsedOne = toggleRepoDraftCollapsed({}, 'k1')
+    assert.deepEqual(collapsedOne, { k1: true })
+    assert.equal(areAllRepoDraftsCollapsed(drafts, collapsedOne), false)
+
+    const collapsedAll = setAllRepoDraftsCollapsed(drafts, true)
+    assert.deepEqual(collapsedAll, { k1: true, k2: true, k3: true })
+    assert.equal(areAllRepoDraftsCollapsed(drafts, collapsedAll), true)
+
+    const reopenedOne = toggleRepoDraftCollapsed(collapsedAll, 'k2')
+    assert.equal(Boolean(reopenedOne.k2), false)
+    assert.equal(areAllRepoDraftsCollapsed(drafts, reopenedOne), false)
+
+    assert.deepEqual(setAllRepoDraftsCollapsed(drafts, false), {})
+  })
+
+  it('keeps newly added repo expanded while preserving existing collapsed items and pruning deleted keys', () => {
+    const collapsed = { k1: true, k2: true, deletedKey: true }
+    const next = pruneCollapsedRepoDrafts(collapsed, ['k1', 'k2', 'kNew'], 'kNew')
+    assert.deepEqual(next, { k1: true, k2: true })
   })
 })

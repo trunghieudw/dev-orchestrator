@@ -117,8 +117,8 @@ export function StorageGuardScreen({ guard, about, desktop, onNotify }: Props) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#FFFFFF] px-6 py-10 text-[#111111] dark:bg-[#09090B] dark:text-[#FAFAFA]">
-      <div className="panel-enter w-full max-w-[580px] rounded-[18px] border border-[#E4E4E7] bg-white p-6 shadow-sm dark:border-[#27272A] dark:bg-[#18181B]">
+    <div className="scroll-stable flex h-full w-full flex-col items-center overflow-y-auto bg-[#FFFFFF] px-6 py-10 text-[#111111] dark:bg-[#09090B] dark:text-[#FAFAFA]">
+      <div className="panel-enter my-auto w-full max-w-[580px] rounded-[18px] border border-[#E4E4E7] bg-white p-6 shadow-sm dark:border-[#27272A] dark:bg-[#18181B]">
         <div className="flex items-start gap-3.5">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] border border-[#FECACA] bg-[#FEF2F2] text-[#EF4444] dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-400">
             <ShieldAlert size={22} strokeWidth={1.5} />

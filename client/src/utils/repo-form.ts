@@ -222,3 +222,50 @@ export function latchExpandedRepos(current: Record<string, boolean>, forcedIds: 
   for (const id of missing) next[id] = true
   return next
 }
+
+/** Bật/tắt trạng thái thu gọn cho 1 repo draft trong ConnectWizard theo `clientKey`. */
+export function toggleRepoDraftCollapsed(
+  current: Record<string, boolean>,
+  clientKey: string,
+): Record<string, boolean> {
+  if (current[clientKey]) {
+    const { [clientKey]: _removed, ...rest } = current
+    return rest
+  }
+  return { ...current, [clientKey]: true }
+}
+
+/** Thu gọn hoặc mở rộng toàn bộ danh sách repo draft trong ConnectWizard. */
+export function setAllRepoDraftsCollapsed(
+  repos: ReadonlyArray<{ clientKey: string }>,
+  collapsed: boolean,
+): Record<string, boolean> {
+  if (!collapsed) return {}
+  const next: Record<string, boolean> = {}
+  for (const repo of repos) next[repo.clientKey] = true
+  return next
+}
+
+/** Kiểm tra xem toàn bộ repo draft hiện tại có đang được thu gọn hay không (chỉ true khi có ít nhất 1 repo). */
+export function areAllRepoDraftsCollapsed(
+  repos: ReadonlyArray<{ clientKey: string }>,
+  collapsedMap: Record<string, boolean>,
+): boolean {
+  return repos.length > 0 && repos.every((repo) => Boolean(collapsedMap[repo.clientKey]))
+}
+
+/** Loại bỏ các key repo đã bị xóa và đảm bảo repo mới (`expandKey`) luôn ở trạng thái mở rộng. */
+export function pruneCollapsedRepoDrafts(
+  current: Record<string, boolean>,
+  remainingKeys: ReadonlyArray<string>,
+  expandKey?: string,
+): Record<string, boolean> {
+  const valid = new Set(remainingKeys)
+  const next: Record<string, boolean> = {}
+  for (const [key, isCollapsed] of Object.entries(current)) {
+    if (!isCollapsed) continue
+    if (key === expandKey) continue
+    if (valid.has(key)) next[key] = true
+  }
+  return next
+}

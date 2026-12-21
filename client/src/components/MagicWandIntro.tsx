@@ -61,7 +61,7 @@ export function MagicWandIntro({ hasConfigured, onStartConnect, onEnterApp }: Pr
     <div
       key={playKey}
       data-skipped={skipped ? 'true' : 'false'}
-      className="magic-intro-root relative flex min-h-screen w-full flex-col items-center justify-center overflow-hidden bg-white px-6 py-10 text-[#111111]"
+      className="magic-intro-root scroll-stable relative flex h-full w-full flex-col items-center overflow-y-auto overflow-x-hidden bg-white px-6 py-10 text-[#111111]"
     >
       <div className="magic-dot-grid pointer-events-none fixed inset-0" aria-hidden="true" />
       <div
@@ -79,7 +79,7 @@ export function MagicWandIntro({ hasConfigured, onStartConnect, onEnterApp }: Pr
         </div>
       ) : null}
 
-      <div className="relative z-10 flex w-full max-w-[680px] flex-col items-center text-center">
+      <div className="relative z-10 my-auto flex w-full max-w-[680px] flex-col items-center text-center">
         <div className="pointer-events-none relative mb-2 h-24 w-48" aria-hidden="true">
           <span className="magic-ripple-inner absolute left-1/2 top-[62%] h-36 w-36 rounded-full border border-[#1D8BF1]/45" />
           <span className="magic-ripple-outer absolute left-1/2 top-[62%] h-52 w-52 rounded-full border border-[#1D8BF1]/30" />
