@@ -33,7 +33,9 @@ import {
   isValidBaseRef,
   latchExpandedRepos,
   mergeRepoForms,
+  repoRowKey,
   repoRowStatus,
+  updateRepoFormAt,
   withBranchType,
   type RepoForm,
 } from '../utils/repo-form'
@@ -671,14 +673,22 @@ export function TaskPackBuilder({
     else resetToServer()
   }
 
-  const repoRows = repos.map((repo) => {
-    const live = healthRepos.find((item) => item.id === repo.id)
-    return { repo, live, status: repoRowStatus(repo, live?.dirty ?? false) }
+  const repoRows = repos.map((repo, index) => {
+    const live =
+      healthRepos.find((item) => item.id === repo.id && item.path === repo.path) ??
+      healthRepos.find((item) => item.id === repo.id)
+    return {
+      repo,
+      live,
+      status: repoRowStatus(repo, live?.dirty ?? false),
+      rowKey: repoRowKey(repo, index),
+      index,
+    }
   })
   // Dòng repo có lỗi, hoặc bẩn mà chưa xác nhận, thì tự mở và giữ mở cho đến khi user tự thu gọn.
   const forcedRepoKey = repoRows
     .filter((row) => row.status.forceExpand)
-    .map((row) => row.repo.id)
+    .map((row) => row.rowKey)
     .join('\n')
   useEffect(() => {
     if (!forcedRepoKey) return
@@ -1124,20 +1134,22 @@ export function TaskPackBuilder({
           </label>
           <p className="meta">Sub-task thuộc Epic thì folderKey là key Epic. Có thể sửa trước khi xuất.</p>
           <ul className="space-y-2">
-            {repoRows.map(({ repo, live, status }) => {
+            {repoRows.map(({ repo, live, status, rowKey, index }) => {
               const dirty = status.dirty
-              const expanded = Boolean(expandedRepos[repo.id]) || status.forceExpand
-              const detailId = `repo-detail-${repo.id}`
+              const expanded = Boolean(expandedRepos[rowKey]) || status.forceExpand
+              const detailId = `repo-detail-${rowKey}`
               const summary = `${status.baseLabel} → ${repo.branchName.trim() || '—'}`
               return (
-                <li key={repo.id} className="inset p-2">
+                <li key={rowKey} className="inset p-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <label className="flex min-w-0 max-w-[35%] shrink-0 items-center gap-2 text-sm font-medium">
                       <input
                         type="checkbox"
                         checked={repo.selected}
                         onChange={(event) =>
-                          setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, selected: event.target.checked } : item)))
+                          setRepos((current) =>
+                            updateRepoFormAt(current, index, (item) => ({ ...item, selected: event.target.checked })),
+                          )
                         }
                       />
                       <GitFork size={16} strokeWidth={1.5} className="shrink-0 text-[#52525B]" />
@@ -1179,7 +1191,7 @@ export function TaskPackBuilder({
                             : 'Sửa nhánh, commit prefix, nhánh gốc'
                       }
                       disabled={status.forceExpand}
-                      onClick={() => setExpandedRepos((current) => ({ ...current, [repo.id]: !expanded }))}
+                      onClick={() => setExpandedRepos((current) => ({ ...current, [rowKey]: !expanded }))}
                     >
                       <ChevronDown
                         className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`}
@@ -1199,7 +1211,7 @@ export function TaskPackBuilder({
                             checked={repo.allowDirty}
                             onChange={(event) =>
                               setRepos((current) =>
-                                current.map((item) => (item.id === repo.id ? { ...item, allowDirty: event.target.checked } : item)),
+                                updateRepoFormAt(current, index, (item) => ({ ...item, allowDirty: event.target.checked })),
                               )
                             }
                           />
@@ -1214,11 +1226,11 @@ export function TaskPackBuilder({
                           onChange={(val) => {
                             const branchType = val as BranchType
                             setRepos((current) =>
-                              current.map((item) =>
-                                item.id === repo.id
-                                  ? { ...item, branchType, branchName: withBranchType(item.branchName, branchType) }
-                                  : item,
-                              ),
+                              updateRepoFormAt(current, index, (item) => ({
+                                ...item,
+                                branchType,
+                                branchName: withBranchType(item.branchName, branchType),
+                              })),
                             )
                           }}
                           variant="field"
@@ -1233,11 +1245,11 @@ export function TaskPackBuilder({
                           value={repo.branchName}
                           onChange={(event) =>
                             setRepos((current) =>
-                              current.map((item) =>
-                                item.id === repo.id
-                                  ? { ...item, branchName: event.target.value, branchType: branchTypeOf(event.target.value, item.branchType) }
-                                  : item,
-                              ),
+                              updateRepoFormAt(current, index, (item) => ({
+                                ...item,
+                                branchName: event.target.value,
+                                branchType: branchTypeOf(event.target.value, item.branchType),
+                              })),
                             )
                           }
                           className={`field font-mono text-xs ${status.invalidBranch ? 'field-bad' : ''}`}
@@ -1245,7 +1257,9 @@ export function TaskPackBuilder({
                         <input
                           value={repo.commitPrefix}
                           onChange={(event) =>
-                            setRepos((current) => current.map((item) => (item.id === repo.id ? { ...item, commitPrefix: event.target.value } : item)))
+                            setRepos((current) =>
+                              updateRepoFormAt(current, index, (item) => ({ ...item, commitPrefix: event.target.value })),
+                            )
                           }
                           className="field font-mono text-xs"
                           title="Commit prefix"
@@ -1270,9 +1284,7 @@ export function TaskPackBuilder({
                                   title={preset.title}
                                   onClick={() =>
                                     setRepos((current) =>
-                                      current.map((item) =>
-                                        item.id === repo.id ? applyBranchPreset(item, preset) : item,
-                                      ),
+                                      updateRepoFormAt(current, index, (item) => applyBranchPreset(item, preset)),
                                     )
                                   }
                                   className={`btn btn-xs ${active ? 'btn-soft' : 'btn-ghost'}`}
@@ -1293,16 +1305,16 @@ export function TaskPackBuilder({
                         )
                       })()}
                       <div className="mt-2 grid items-center gap-2 md:grid-cols-[120px_1fr_auto]">
-                        <label htmlFor={`base-branch-${repo.id}`} className="meta">
+                        <label htmlFor={`base-branch-${rowKey}`} className="meta">
                           Tạo từ nhánh gốc
                         </label>
                         <input
-                          id={`base-branch-${repo.id}`}
-                          list={`base-branch-options-${repo.id}`}
+                          id={`base-branch-${rowKey}`}
+                          list={`base-branch-options-${rowKey}`}
                           value={repo.baseBranch}
                           onChange={(event) =>
                             setRepos((current) =>
-                              current.map((item) => (item.id === repo.id ? { ...item, baseBranch: event.target.value } : item)),
+                              updateRepoFormAt(current, index, (item) => ({ ...item, baseBranch: event.target.value })),
                             )
                           }
                           placeholder={repo.defaultBaseBranch || 'origin/develop'}
@@ -1310,7 +1322,7 @@ export function TaskPackBuilder({
                           autoComplete="off"
                           className={`field font-mono text-xs ${status.invalidBase ? 'field-bad' : ''}`}
                         />
-                        <datalist id={`base-branch-options-${repo.id}`}>
+                        <datalist id={`base-branch-options-${rowKey}`}>
                           {baseBranchOptions(repo).map((ref) => (
                             <option key={ref} value={ref} />
                           ))}
@@ -1322,7 +1334,10 @@ export function TaskPackBuilder({
                             title={`Dùng lại nhánh gốc của repo: ${repo.defaultBaseBranch}`}
                             onClick={() =>
                               setRepos((current) =>
-                                current.map((item) => (item.id === repo.id ? { ...item, baseBranch: item.defaultBaseBranch } : item)),
+                                updateRepoFormAt(current, index, (item) => ({
+                                  ...item,
+                                  baseBranch: item.defaultBaseBranch,
+                                })),
                               )
                             }
                           >

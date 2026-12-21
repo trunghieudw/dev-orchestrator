@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.11] - 2026-12-21
+
+### Fixed
+
+- **Duplicate Repo Selection in Task Pack & Git Config (`TaskPackBuilder` + `ConnectWizard` + `config.ts`):**
+  - Fixed the bug where checking a single repository checkbox in `Cấu hình Task Pack & Git` toggled two repositories simultaneously whenever two configured repos shared the same `id` (e.g., `repo-2` generated after deleting an earlier entry in `ConnectWizard`).
+  - Added `nextUniqueRepoId()` and `findDuplicateRepoIds()` to `ConnectWizard` (skipping colliding IDs on `Thêm repo`, highlighting duplicates inline, and blocking duplicate saves on both client and server `/api/setup/save`).
+  - Added `deduplicateWorkspaceRepos()` in `migrateWorkspaceConfig()` (`server/src/config.ts`) to automatically repair existing `workspace.config.json` files with duplicate repo IDs on startup (`-2`, `-3` suffix).
+  - Updated `TaskPackBuilder` to key and update every repo row by unique `rowKey` / row `index` (`updateRepoFormAt`) instead of matching solely by `repo.id`.
+
 ## [1.2.10] - 2026-12-21
 
 ### Fixed

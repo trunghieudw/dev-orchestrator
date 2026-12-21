@@ -1,18 +1,18 @@
 # Project Status
 
-This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.10`**) and what remains planned for upcoming releases.
+This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.11`**) and what remains planned for upcoming releases.
 
 ---
 
-## Verified & Shipped on `main` (`v1.2.10` Stable — Latest)
+## Verified & Shipped on `main` (`v1.2.11` Stable — Latest)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**509/509 tests passing across 136 suites**: 300 server + 165 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**513/513 tests passing across 136 suites**: 302 server + 167 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
 
 | Area | Status | Notes |
 |---|---|---|
-| **Core Architecture** | Shipped | Single-Server Mode on `127.0.0.1`, JSON `404` for unknown `/api/*`, `%USERPROFILE%\.dev-orchestrator\` user-home storage (`schemaVersion: 2`), non-destructive auto-migration, Downgrade Storage Guard (`409 SCHEMA_VERSION_TOO_NEW` + in-app 1-click update & install-over), Diagnostics Bundle with multi-layer secret redaction |
-| **Build Stamp & Onboarding** | Shipped | MIT `LICENSE`, `scripts/generate-build-info.mjs`, `GET /api/about`, 3-step `ConnectWizard` (`scroll-stable` root scroll + collapsible Git Repo cards + smooth scroll to newly added repo), hot-reload `.env` & `workspace.config.json`, `desktop-version-floor.json` SemVer guard |
-| **Task Pack, Git & API Test** | Shipped | Jira + Parent + Confluence `export_view` → Markdown, attachments + `Ctrl+V` images, safe branch creation (`feature\|bugfix\|hotfix`), Pre-Push `git merge-tree` conflict check, Swagger diff matching, Postman v2.1 import/export, Quick Task Audit |
+| **Core Architecture** | Shipped | Single-Server Mode on `127.0.0.1`, JSON `404` for unknown `/api/*`, `%USERPROFILE%\.dev-orchestrator\` user-home storage (`schemaVersion: 2`), non-destructive auto-migration (incl. `deduplicateWorkspaceRepos()` on `workspace.config.json`), Downgrade Storage Guard (`409 SCHEMA_VERSION_TOO_NEW` + in-app 1-click update & install-over), Diagnostics Bundle with multi-layer secret redaction |
+| **Build Stamp & Onboarding** | Shipped | MIT `LICENSE`, `scripts/generate-build-info.mjs`, `GET /api/about`, 3-step `ConnectWizard` (`scroll-stable` root scroll + collapsible Git Repo cards + collision-free repo ID validation), hot-reload `.env` & `workspace.config.json`, `desktop-version-floor.json` SemVer guard |
+| **Task Pack, Git & API Test** | Shipped | Jira + Parent + Confluence `export_view` → Markdown, attachments + `Ctrl+V` images, safe branch creation (`feature\|bugfix\|hotfix`), row-isolated `TaskPackBuilder` repo selection (`rowKey` / `updateRepoFormAt`), Pre-Push `git merge-tree` conflict check, Swagger diff matching, Postman v2.1 import/export, Quick Task Audit |
 | **Daily Report, Logwork 9h & Handoff** | Shipped | Morning report & triage, 9h allocator + batch submit/undo, `PUT /worklog/:id` + inline QA handoff & assignee search, `activeSubmissions` guard, unified `ensureJiraDcTimestamp` (`DO-026`), 52-week Activity Heatmap, End-of-Day Shutdown Check, WIP Snapshots |
 | **Polish, Showcase & Docs (`v1.1.0`: `DO-007`, `DO-009`, `DO-026`)** | Shipped | Refreshed 4 clean `ACME-1042` showcase screenshots + `social-preview.png`, verified doc links (`README.md`, `install-guide.md`, `documentation-map.md`), 10 standardized GitHub Topics, consolidated `+0700` worklog timestamp normalization & round-trip test |
 | **Leader Execution Cockpit (`v1.2.0` Phase 1–3: `DO-010` → `DO-018`)** | Shipped | `/rest/api/2/mypermissions?projectKey=<KEY>` 3-tier capability detection, Team Hub, BA Triage Queue, Capacity Radar, Team Logwork 9h Compliance, Bottleneck & Stale Radar, `Needs Leader Action` filter, Standup/EOD Digest 1-click, Scope Creep & Sprint Health Bar, external QA handoff tracking (`WAS IN` + fallback) & open-sprint toggle |

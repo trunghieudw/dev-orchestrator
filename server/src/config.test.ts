@@ -5,7 +5,9 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import {
   WORKSPACE_SCHEMA_VERSION,
+  deduplicateWorkspaceRepos,
   ensureUserHomeInitialized,
+  findDuplicateRepoId,
   loadConfig,
   resolveAppHomeDir,
   workspaceSchema,
@@ -141,5 +143,59 @@ describe('config user-home relocation & schemaVersion', () => {
     ensureUserHomeInitialized(homeDir, legacyRepo, { migrateLegacy: true })
     const keptEnv = await fs.readFile(path.join(homeDir, '.env'), 'utf8')
     assert.equal(keptEnv, 'PORT=9999\n')
+  })
+
+  it('auto-heals duplicate repo ids on load and detects duplicates cleanly', async () => {
+    assert.equal(
+      findDuplicateRepoId([
+        { id: 'be' },
+        { id: 'fe' },
+        { id: ' BE ' },
+      ]),
+      'BE',
+    )
+    assert.equal(findDuplicateRepoId([{ id: 'be' }, { id: 'fe' }]), null)
+
+    const deduped = deduplicateWorkspaceRepos([
+      { id: 'repo-2', name: 'svc-a', path: '/tmp/a', matchKeywords: ['[BE]'] },
+      { id: 'repo-2', name: 'svc-b', path: '/tmp/b', matchKeywords: ['[FE]'] },
+      { id: 'REPO-2', name: 'svc-c', path: '/tmp/c', matchKeywords: ['[FS]'] },
+    ])
+    assert.equal(deduped.changed, true)
+    assert.deepEqual(
+      deduped.repos.map((r) => r.id),
+      ['repo-2', 'repo-2-2', 'REPO-2-3'],
+    )
+
+    const dupHome = path.join(tmpRoot, 'dup-home')
+    await fs.mkdir(dupHome, { recursive: true })
+    await fs.writeFile(
+      path.join(dupHome, 'workspace.config.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        jiraBaseUrl: 'https://jira.custom.test',
+        confluenceBaseUrl: 'https://conf.custom.test',
+        aiTasksRoot: '/tmp/tasks',
+        defaultBaseBranch: 'origin/staging',
+        repos: [
+          { id: 'be', name: 'svc-1', path: '/tmp/svc-1', matchKeywords: ['[BE]'] },
+          { id: 'be', name: 'svc-2', path: '/tmp/svc-2', matchKeywords: ['[BE]'] },
+        ],
+      }),
+      'utf8',
+    )
+
+    const loaded = loadConfig({ homeDir: dupHome, overrideEnv: true, migrateLegacy: false })
+    assert.deepEqual(
+      loaded.repos.map((r) => r.id),
+      ['be', 'be-2'],
+    )
+    const persisted = JSON.parse(await fs.readFile(path.join(dupHome, 'workspace.config.json'), 'utf8')) as {
+      repos: Array<{ id: string }>
+    }
+    assert.deepEqual(
+      persisted.repos.map((r) => r.id),
+      ['be', 'be-2'],
+    )
   })
 })

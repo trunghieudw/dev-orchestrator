@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { repoBaseBranchSchema } from '../config'
+import { findDuplicateRepoId, repoBaseBranchSchema } from '../config'
 import { getSetupStatus, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../services/setup.service'
 import { BASE_REF_ERROR, isValidBaseRef } from '../utils/git-ref'
 
@@ -33,6 +33,16 @@ const saveSchema = z.object({
     .optional()
     .refine((value) => !value || isValidBaseRef(value), { message: BASE_REF_ERROR }),
   repos: z.array(repoItemSchema).min(1).optional(),
+}).superRefine((data, ctx) => {
+  if (!data.repos) return
+  const dup = findDuplicateRepoId(data.repos)
+  if (dup) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['repos'],
+      message: `Mã Repo ID "${dup}" bị trùng — mỗi Git repo cần một ID duy nhất.`,
+    })
+  }
 })
 
 const validateRepoSchema = z.object({

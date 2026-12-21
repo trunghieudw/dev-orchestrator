@@ -6,15 +6,19 @@ import {
   areAllRepoDraftsCollapsed,
   baseBranchOptions,
   buildBranchPresets,
+  findDuplicateRepoIds,
   isValidBaseRef,
   isValidTaskBranchName,
   latchExpandedRepos,
   mergeRepoForms,
+  nextUniqueRepoId,
   pruneCollapsedRepoDrafts,
+  repoRowKey,
   repoRowStatus,
   setAllRepoDraftsCollapsed,
   toRepoForm,
   toggleRepoDraftCollapsed,
+  updateRepoFormAt,
   type RepoForm,
 } from './repo-form'
 
@@ -300,5 +304,26 @@ describe('ConnectWizard repo draft collapse helpers', () => {
     const collapsed = { k1: true, k2: true, deletedKey: true }
     const next = pruneCollapsedRepoDrafts(collapsed, ['k1', 'k2', 'kNew'], 'kNew')
     assert.deepEqual(next, { k1: true, k2: true })
+  })
+
+  it('generates collision-free default repo IDs and flags duplicate IDs', () => {
+    assert.equal(nextUniqueRepoId([{ id: 'repo-2' }]), 'repo-3')
+    assert.equal(nextUniqueRepoId([{ id: 'be' }, { id: 'REPO-3' }]), 'repo-4')
+
+    const dups = findDuplicateRepoIds([{ id: 'be' }, { id: 'fe' }, { id: ' BE ' }])
+    assert.equal(dups.has('be'), true)
+    assert.equal(dups.has('fe'), false)
+  })
+
+  it('isolates TaskPackBuilder repo row updates by index even when legacy drafts share an ID', () => {
+    const forms: RepoForm[] = [
+      toRepoForm(suggested('dup', { path: '/work/a', selected: false }), 'feature', null),
+      toRepoForm(suggested('dup', { path: '/work/b', selected: false }), 'feature', null),
+    ]
+    assert.notEqual(repoRowKey(forms[0]!, 0), repoRowKey(forms[1]!, 1))
+
+    const updated = updateRepoFormAt(forms, 0, (item) => ({ ...item, selected: true }))
+    assert.equal(updated[0]!.selected, true)
+    assert.equal(updated[1]!.selected, false)
   })
 })

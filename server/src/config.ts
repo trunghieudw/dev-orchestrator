@@ -69,12 +69,50 @@ export const repoBaseBranchSchema = z
   .refine((value) => value === undefined || isValidBaseRef(value), { message: BASE_REF_ERROR })
 
 const repoSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  path: z.string().min(1),
-  matchKeywords: z.array(z.string().min(1)).min(1),
+  id: z.string().trim().min(1),
+  name: z.string().trim().min(1),
+  path: z.string().trim().min(1),
+  matchKeywords: z.array(z.string().trim().min(1)).min(1),
   baseBranch: repoBaseBranchSchema,
 })
+
+/** Trả về mã ID đầu tiên bị trùng (không phân biệt hoa/thường sau khi trim), hoặc `null` nếu hợp lệ. */
+export function findDuplicateRepoId(repos: ReadonlyArray<{ id: string }>): string | null {
+  const seen = new Set<string>()
+  for (const repo of repos) {
+    const trimmed = repo.id.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) return trimmed
+    seen.add(key)
+  }
+  return null
+}
+
+/**
+ * Đảm bảo mọi repo trong `workspace.config.json` có `id` duy nhất (so sánh không phân biệt hoa/thường),
+ * tự gắn hậu tố `-2`, `-3` cho bản trùng cũ để không bao giờ gây duplicate tick/state ở UI.
+ */
+export function deduplicateWorkspaceRepos(repos: RepoConfig[]): { repos: RepoConfig[]; changed: boolean } {
+  const seen = new Set<string>()
+  let changed = false
+  const nextRepos = repos.map((repo) => {
+    const rawId = repo.id.trim()
+    const baseKey = rawId.toLowerCase()
+    if (!seen.has(baseKey)) {
+      seen.add(baseKey)
+      if (rawId !== repo.id) changed = true
+      return rawId !== repo.id ? { ...repo, id: rawId } : repo
+    }
+    let suffix = 2
+    while (seen.has(`${baseKey}-${suffix}`)) suffix += 1
+    const uniqueId = `${rawId}-${suffix}`
+    seen.add(uniqueId.toLowerCase())
+    changed = true
+    return { ...repo, id: uniqueId }
+  })
+  return { repos: nextRepos, changed }
+}
 
 export const workspaceSchema = z.object({
   schemaVersion: z.number().int().positive().optional().default(WORKSPACE_SCHEMA_VERSION),
@@ -184,10 +222,12 @@ export function migrateWorkspaceConfig(raw: unknown): { config: WorkspaceConfig;
   const prevVersion = typeof rawRecord.schemaVersion === 'number' ? rawRecord.schemaVersion : 1
   const hadLeaderMode = rawRecord.leaderMode !== undefined && rawRecord.leaderMode !== null
   const parsed = workspaceSchema.parse(raw)
-  const migrated = prevVersion < WORKSPACE_SCHEMA_VERSION || !hadLeaderMode
+  const deduped = deduplicateWorkspaceRepos(parsed.repos)
+  const migrated = prevVersion < WORKSPACE_SCHEMA_VERSION || !hadLeaderMode || deduped.changed
   return {
     config: {
       ...parsed,
+      repos: deduped.repos,
       schemaVersion: WORKSPACE_SCHEMA_VERSION,
       leaderMode: parsed.leaderMode ?? defaultLeaderModeConfig(),
     },

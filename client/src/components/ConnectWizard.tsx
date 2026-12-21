@@ -19,7 +19,9 @@ import {
 import { errorText, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../api/client'
 import {
   areAllRepoDraftsCollapsed,
+  findDuplicateRepoIds,
   isValidBaseRef,
+  nextUniqueRepoId,
   pruneCollapsedRepoDrafts,
   setAllRepoDraftsCollapsed,
   toggleRepoDraftCollapsed,
@@ -264,12 +266,11 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
   }
 
   function addRepo() {
-    const nextIndex = repos.length + 1
     const clientKey = nextRepoDraftKey()
     pendingScrollKeyRef.current = clientKey
     const next = [
       ...repos,
-      { clientKey, id: `repo-${nextIndex}`, name: '', path: '', keywordsText: '[BE]', baseBranch: '' },
+      { clientKey, id: nextUniqueRepoId(repos), name: '', path: '', keywordsText: '[BE]', baseBranch: '' },
     ]
     setRepos(next)
     setCollapsedRepos((prev) =>
@@ -316,6 +317,21 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
           .filter((item) => item.id && item.path)
         if (nextRepos.length === 0) {
           setSaveError('Cần ít nhất 1 repo có ID và đường dẫn hợp lệ, hoặc bấm "Cấu hình sau".')
+          setSaving(false)
+          return
+        }
+        const dupIds = findDuplicateRepoIds(nextRepos)
+        if (dupIds.size > 0) {
+          const dupDisplay = nextRepos.find((item) => dupIds.has(item.id.trim().toLowerCase()))?.id ?? ''
+          setCollapsedRepos((prev) => {
+            const next = { ...prev }
+            for (const draft of repos) {
+              const norm = (draft.id.trim() || draft.name.trim()).toLowerCase()
+              if (dupIds.has(norm)) delete next[draft.clientKey]
+            }
+            return next
+          })
+          setSaveError(`Mã Repo ID "${dupDisplay}" đang bị trùng — mỗi repo cần một ID duy nhất (vd: be, fe, admin).`)
           setSaving(false)
           return
         }
@@ -693,82 +709,95 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                   </div>
                 </div>
 
-                {repos.map((repo, index) => {
-                  const check = repoChecks[repo.clientKey]
-                  const collapsed = Boolean(collapsedRepos[repo.clientKey])
-                  const displayTitle = repo.name.trim() || repo.id.trim() || `Repo #${index + 1}`
-                  return (
-                    <div
-                      key={repo.clientKey}
-                      ref={(el) => {
-                        if (el) repoCardRefs.current[repo.clientKey] = el
-                        else delete repoCardRefs.current[repo.clientKey]
-                      }}
-                      className="rounded-[12px] border border-[#EBEBEB] bg-white p-3"
-                    >
-                      <div className="flex min-w-0 items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCollapsedRepos((prev) => toggleRepoDraftCollapsed(prev, repo.clientKey))}
-                          aria-expanded={!collapsed}
-                          title={collapsed ? `Mở rộng ${displayTitle}` : `Thu gọn ${displayTitle}`}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        >
-                          <ChevronDown
-                            size={14}
-                            strokeWidth={1.5}
-                            className={`shrink-0 text-[#71717A] transition-transform ${collapsed ? '-rotate-90' : ''}`}
-                          />
-                          <span className="truncate text-[12.5px] font-medium text-[#18181B]">
-                            {displayTitle}
-                          </span>
-                          {collapsed ? (
-                            <span className="min-w-0 truncate font-mono text-[11px] text-[#71717A]">
-                              {repo.path.trim() || 'Chưa nhập đường dẫn'}
+                {(() => {
+                  const duplicateIds = findDuplicateRepoIds(repos)
+                  return repos.map((repo, index) => {
+                    const check = repoChecks[repo.clientKey]
+                    const collapsed = Boolean(collapsedRepos[repo.clientKey])
+                    const displayTitle = repo.name.trim() || repo.id.trim() || `Repo #${index + 1}`
+                    const isDupId = repo.id.trim() !== '' && duplicateIds.has(repo.id.trim().toLowerCase())
+                    return (
+                      <div
+                        key={repo.clientKey}
+                        ref={(el) => {
+                          if (el) repoCardRefs.current[repo.clientKey] = el
+                          else delete repoCardRefs.current[repo.clientKey]
+                        }}
+                        className="rounded-[12px] border border-[#EBEBEB] bg-white p-3"
+                      >
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setCollapsedRepos((prev) => toggleRepoDraftCollapsed(prev, repo.clientKey))}
+                            aria-expanded={!collapsed}
+                            title={collapsed ? `Mở rộng ${displayTitle}` : `Thu gọn ${displayTitle}`}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <ChevronDown
+                              size={14}
+                              strokeWidth={1.5}
+                              className={`shrink-0 text-[#71717A] transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                            />
+                            <span className="truncate text-[12.5px] font-medium text-[#18181B]">
+                              {displayTitle}
                             </span>
-                          ) : null}
-                          {collapsed && check ? (
-                            <span
-                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                                check.isGitRepo
-                                  ? 'border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
-                                  : 'border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
-                              }`}
-                            >
-                              {check.isGitRepo ? check.currentBranch ?? 'OK' : 'Lỗi'}
-                            </span>
-                          ) : null}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={repos.length <= 1}
-                          onClick={() => removeRepo(index)}
-                          title="Xóa repo"
-                          aria-label={`Xóa repo ${repo.name || repo.id || index + 1}`}
-                          className="icon-btn icon-btn-sm shrink-0 text-[#71717A] hover:text-[#B91C1C]"
-                        >
-                          <Trash2 size={14} strokeWidth={1.5} />
-                        </button>
-                      </div>
+                            {isDupId ? (
+                              <span className="shrink-0 rounded-full border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[10.5px] font-medium text-[#B91C1C]">
+                                Trùng ID
+                              </span>
+                            ) : null}
+                            {collapsed ? (
+                              <span className="min-w-0 truncate font-mono text-[11px] text-[#71717A]">
+                                {repo.path.trim() || 'Chưa nhập đường dẫn'}
+                              </span>
+                            ) : null}
+                            {collapsed && check ? (
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                                  check.isGitRepo
+                                    ? 'border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                                    : 'border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+                                }`}
+                              >
+                                {check.isGitRepo ? check.currentBranch ?? 'OK' : 'Lỗi'}
+                              </span>
+                            ) : null}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={repos.length <= 1}
+                            onClick={() => removeRepo(index)}
+                            title="Xóa repo"
+                            aria-label={`Xóa repo ${repo.name || repo.id || index + 1}`}
+                            className="icon-btn icon-btn-sm shrink-0 text-[#71717A] hover:text-[#B91C1C]"
+                          >
+                            <Trash2 size={14} strokeWidth={1.5} />
+                          </button>
+                        </div>
 
-                      {!collapsed ? (
-                        <div className="mt-2.5 space-y-2">
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            <input
-                              value={repo.id}
-                              onChange={(event) => updateRepo(index, { id: event.target.value })}
-                              placeholder="ID (vd: be)"
-                              aria-label="Repo ID"
-                              className="field text-[12px]"
-                            />
-                            <input
-                              value={repo.name}
-                              onChange={(event) => updateRepo(index, { name: event.target.value })}
-                              placeholder="Tên repo"
-                              aria-label="Tên repo"
-                              className="field text-[12px]"
-                            />
-                          </div>
+                        {!collapsed ? (
+                          <div className="mt-2.5 space-y-2">
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              <div>
+                                <input
+                                  value={repo.id}
+                                  onChange={(event) => updateRepo(index, { id: event.target.value })}
+                                  placeholder="ID (vd: be)"
+                                  aria-label="Repo ID"
+                                  className={`field text-[12px] ${isDupId ? 'field-bad' : ''}`}
+                                />
+                                {isDupId ? (
+                                  <p className="mt-1 text-[11px] text-[#B91C1C]">ID bị trùng — hãy đặt ID riêng cho repo này.</p>
+                                ) : null}
+                              </div>
+                              <input
+                                value={repo.name}
+                                onChange={(event) => updateRepo(index, { name: event.target.value })}
+                                placeholder="Tên repo"
+                                aria-label="Tên repo"
+                                className="field text-[12px]"
+                              />
+                            </div>
 
                           <div className="flex items-center gap-2">
                             <input
@@ -837,7 +866,8 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                       ) : null}
                     </div>
                   )
-                })}
+                })
+                })()}
               </div>
 
               {saveError ? (
