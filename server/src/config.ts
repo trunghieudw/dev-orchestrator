@@ -68,6 +68,172 @@ export const repoBaseBranchSchema = z
   .transform((value) => (value ? value : undefined))
   .refine((value) => value === undefined || isValidBaseRef(value), { message: BASE_REF_ERROR })
 
+export const REPO_RUNTIME_ROLES = ['backend', 'frontend', 'fullstack', 'mobile', 'other'] as const
+export type RepoRuntimeRole = (typeof REPO_RUNTIME_ROLES)[number]
+
+export const REPO_RUNTIME_STACKS = [
+  'dotnet',
+  'angular',
+  'react-vite',
+  'react-cra',
+  'nextjs',
+  'flutter',
+  'react-native',
+  'expo',
+  'dotnet-maui',
+  'android-native',
+  'maven',
+  'gradle',
+  'node',
+  'other',
+] as const
+export type RepoRuntimeStack = (typeof REPO_RUNTIME_STACKS)[number]
+
+export const REPO_PACKAGE_MANAGERS = ['npm', 'pnpm', 'yarn', 'bun', 'dotnet', 'flutter', 'gradle', 'maven'] as const
+export type RepoPackageManager = (typeof REPO_PACKAGE_MANAGERS)[number]
+
+export const MOBILE_PLATFORMS = ['android', 'ios', 'both'] as const
+export type MobilePlatform = (typeof MOBILE_PLATFORMS)[number]
+
+export const MOBILE_UI_TEST_TOOLS = ['maestro', 'integration_test', 'uiautomator', 'none'] as const
+export type MobileUiTestTool = (typeof MOBILE_UI_TEST_TOOLS)[number]
+
+export const repoMobileRuntimeSchema = z.object({
+  platform: z.enum(MOBILE_PLATFORMS).optional(),
+  avdName: z
+    .string()
+    .trim()
+    .max(120, 'Tên AVD tối đa 120 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  appId: z
+    .string()
+    .trim()
+    .max(160, 'App/Package ID tối đa 160 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  uiTestTool: z.enum(MOBILE_UI_TEST_TOOLS).optional(),
+  reversePorts: z
+    .array(z.number().int('Cổng phải là số nguyên').min(1, 'Cổng tối thiểu 1').max(65535, 'Cổng tối đa 65535'))
+    .max(10, 'Tối đa 10 cổng reverse')
+    .optional(),
+})
+
+export type RepoMobileRuntimeConfig = z.infer<typeof repoMobileRuntimeSchema>
+
+export function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+export const repoRuntimeSchema = z.object({
+  role: z.enum(REPO_RUNTIME_ROLES).optional(),
+  stack: z.enum(REPO_RUNTIME_STACKS).optional(),
+  packageManager: z.enum(REPO_PACKAGE_MANAGERS).optional(),
+  startupProjectPath: z
+    .string()
+    .trim()
+    .max(300, 'Đường dẫn startup project tối đa 300 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  launchProfile: z
+    .string()
+    .trim()
+    .max(120, 'Tên launch profile tối đa 120 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  proxyConfigPath: z
+    .string()
+    .trim()
+    .max(300, 'Đường dẫn proxy config tối đa 300 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  hasUnitTests: z.boolean().optional(),
+  buildCmd: z
+    .string()
+    .trim()
+    .max(300, 'Lệnh build tối đa 300 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  testCmd: z
+    .string()
+    .trim()
+    .max(300, 'Lệnh test tối đa 300 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  startCmd: z
+    .string()
+    .trim()
+    .max(300, 'Lệnh start tối đa 300 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  healthUrl: z
+    .string()
+    .trim()
+    .max(500, 'Health URL tối đa 500 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined))
+    .refine((value) => value === undefined || isSafeHttpUrl(value), {
+      message: 'Health URL phải bắt đầu bằng http:// hoặc https:// hợp lệ',
+    }),
+  readyTimeoutSec: z
+    .number()
+    .int('Timeout phải là số nguyên')
+    .min(5, 'Timeout tối thiểu 5 giây')
+    .max(180, 'Timeout tối đa 180 giây')
+    .optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(1000, 'Ghi chú runtime tối đa 1000 ký tự')
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  mobile: repoMobileRuntimeSchema.optional(),
+})
+
+export type RepoRuntimeConfig = z.infer<typeof repoRuntimeSchema>
+
+export function normalizeRepoMobileRuntime(mobile?: RepoMobileRuntimeConfig | null): RepoMobileRuntimeConfig | undefined {
+  if (!mobile) return undefined
+  const out: RepoMobileRuntimeConfig = {}
+  if (mobile.platform) out.platform = mobile.platform
+  if (mobile.avdName?.trim()) out.avdName = mobile.avdName.trim()
+  if (mobile.appId?.trim()) out.appId = mobile.appId.trim()
+  if (mobile.uiTestTool) out.uiTestTool = mobile.uiTestTool
+  if (Array.isArray(mobile.reversePorts) && mobile.reversePorts.length > 0) {
+    out.reversePorts = [...new Set(mobile.reversePorts)]
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** Loại bỏ object runtime rỗng để giữ `data/repo-runtime.json` gọn và tương thích ngược. */
+export function normalizeRepoRuntime(runtime?: RepoRuntimeConfig | null): RepoRuntimeConfig | undefined {
+  if (!runtime) return undefined
+  const out: RepoRuntimeConfig = {}
+  if (runtime.role) out.role = runtime.role
+  if (runtime.stack) out.stack = runtime.stack
+  if (runtime.packageManager) out.packageManager = runtime.packageManager
+  if (runtime.startupProjectPath?.trim()) out.startupProjectPath = runtime.startupProjectPath.trim()
+  if (runtime.launchProfile?.trim()) out.launchProfile = runtime.launchProfile.trim()
+  if (runtime.proxyConfigPath?.trim()) out.proxyConfigPath = runtime.proxyConfigPath.trim()
+  if (typeof runtime.hasUnitTests === 'boolean') out.hasUnitTests = runtime.hasUnitTests
+  if (runtime.buildCmd?.trim()) out.buildCmd = runtime.buildCmd.trim()
+  if (runtime.testCmd?.trim()) out.testCmd = runtime.testCmd.trim()
+  if (runtime.startCmd?.trim()) out.startCmd = runtime.startCmd.trim()
+  if (runtime.healthUrl?.trim()) out.healthUrl = runtime.healthUrl.trim()
+  if (typeof runtime.readyTimeoutSec === 'number' && Number.isFinite(runtime.readyTimeoutSec)) {
+    out.readyTimeoutSec = runtime.readyTimeoutSec
+  }
+  if (runtime.notes?.trim()) out.notes = runtime.notes.trim()
+  const normalizedMobile = normalizeRepoMobileRuntime(runtime.mobile)
+  if (normalizedMobile) out.mobile = normalizedMobile
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 const repoSchema = z.object({
   id: z.string().trim().min(1),
   name: z.string().trim().min(1),

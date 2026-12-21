@@ -19,6 +19,7 @@ import {
 import { errorText, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../api/client'
 import {
   areAllRepoDraftsCollapsed,
+  cleanRepoRuntimeDraft,
   findDuplicateRepoIds,
   isValidBaseRef,
   nextUniqueRepoId,
@@ -26,8 +27,9 @@ import {
   setAllRepoDraftsCollapsed,
   toggleRepoDraftCollapsed,
 } from '../utils/repo-form'
-import type { SetupRepoConfig, SetupRepoValidation, SetupStatus } from '../types'
+import type { RepoRuntimeConfig, SetupRepoConfig, SetupRepoValidation, SetupStatus } from '../types'
 import { toSafeHttpUrl } from '../utils/safe-url'
+import { RepoRuntimeFields } from './RepoRuntimeFields'
 
 type Props = {
   status: SetupStatus
@@ -44,6 +46,8 @@ type RepoDraft = {
   keywordsText: string
   /** Nhánh gốc riêng của repo; để trống thì dùng nhánh gốc chung. */
   baseBranch: string
+  /** Hồ sơ build/test/start/healthUrl tùy chọn cho AI Prompt. */
+  runtime?: RepoRuntimeConfig
 }
 
 let repoDraftSeq = 0
@@ -141,6 +145,7 @@ function toRepoDrafts(repos: SetupRepoConfig[]): RepoDraft[] {
     path: repo.path,
     keywordsText: repo.matchKeywords.join(', '),
     baseBranch: repo.baseBranch ?? '',
+    runtime: repo.runtime ? { ...repo.runtime } : undefined,
   }))
 }
 
@@ -312,6 +317,7 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
               path: item.path.trim(),
               matchKeywords: keywords.length > 0 ? keywords : ['[BE]'],
               baseBranch: item.baseBranch.trim() || undefined,
+              runtime: cleanRepoRuntimeDraft(item.runtime),
             }
           })
           .filter((item) => item.id && item.path)
@@ -844,6 +850,15 @@ export function ConnectWizard({ status, onBackToIntro, onCancelToApp, onComplete
                               ))}
                             </datalist>
                           </label>
+
+                          <RepoRuntimeFields
+                            idPrefix={`wizard-rt-${repo.clientKey}`}
+                            repoPath={repo.path}
+                            value={repo.runtime}
+                            collapsible
+                            defaultOpen={false}
+                            onChange={(next) => updateRepo(index, { runtime: next })}
+                          />
 
                           {check ? (
                             check.isGitRepo ? (

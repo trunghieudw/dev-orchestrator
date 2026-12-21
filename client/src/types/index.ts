@@ -113,6 +113,104 @@ export type HealthResponse = {
   versionFloor?: VersionFloorEvaluation
 }
 
+export type RepoRuntimeRole = 'backend' | 'frontend' | 'fullstack' | 'mobile' | 'other'
+
+export type RepoRuntimeStack =
+  | 'dotnet'
+  | 'angular'
+  | 'react-vite'
+  | 'react-cra'
+  | 'nextjs'
+  | 'flutter'
+  | 'react-native'
+  | 'expo'
+  | 'dotnet-maui'
+  | 'android-native'
+  | 'maven'
+  | 'gradle'
+  | 'node'
+  | 'other'
+
+export type RepoPackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun' | 'dotnet' | 'flutter' | 'gradle' | 'maven'
+
+export type DotnetStartupCandidate = {
+  projectPath: string
+  name: string
+  launchProfile?: string
+  startCmd: string
+  healthUrl?: string
+  isWeb: boolean
+}
+
+export type MobilePlatform = 'android' | 'ios' | 'both'
+
+export type MobileUiTestTool = 'maestro' | 'integration_test' | 'uiautomator' | 'none'
+
+export type RepoMobileRuntimeConfig = {
+  platform?: MobilePlatform
+  avdName?: string
+  appId?: string
+  uiTestTool?: MobileUiTestTool
+  reversePorts?: number[]
+}
+
+export type RepoRuntimeConfig = {
+  role?: RepoRuntimeRole
+  stack?: RepoRuntimeStack
+  packageManager?: RepoPackageManager
+  startupProjectPath?: string
+  launchProfile?: string
+  proxyConfigPath?: string
+  hasUnitTests?: boolean
+  buildCmd?: string
+  testCmd?: string
+  startCmd?: string
+  healthUrl?: string
+  readyTimeoutSec?: number
+  notes?: string
+  mobile?: RepoMobileRuntimeConfig
+}
+
+export type RepoRuntimeDetectionResult = {
+  exists: boolean
+  detected: RepoRuntimeConfig | null
+  source: string | null
+  message: string | null
+  candidates?: DotnetStartupCandidate[]
+}
+
+export type PromptProfile = 'light' | 'standard' | 'strict'
+
+export type VerificationReportStatus = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'UNKNOWN'
+
+export type VerificationReportSections = {
+  build: boolean
+  test: boolean
+  runtime: boolean
+  edgeCases: boolean
+  bugsFixed: boolean
+}
+
+export type VerificationScreenshotItem = {
+  filename: string
+  label: string
+  url: string
+}
+
+export type VerificationReportSummary = {
+  folderKey: string
+  exists: boolean
+  path: string
+  status: VerificationReportStatus | null
+  updatedAt: string | null
+  checkedCount: number
+  totalChecks: number
+  sections: VerificationReportSections
+  screenshots: VerificationScreenshotItem[]
+  previewMarkdown: string | null
+  error: string | null
+}
+
 export type SetupRepoConfig = {
   id: string
   name: string
@@ -120,6 +218,8 @@ export type SetupRepoConfig = {
   matchKeywords: string[]
   /** Nhánh gốc riêng của repo; bỏ trống thì dùng `defaultBaseBranch`. */
   baseBranch?: string
+  /** Hồ sơ khởi chạy / build / test cục bộ cho AI Prompt. */
+  runtime?: RepoRuntimeConfig
 }
 
 export type SetupStatus = {
@@ -195,6 +295,8 @@ export type SuggestedRepo = {
   baseBranch?: string
   /** Nhánh `origin/*` đã có trên máy, để chọn nhánh gốc. */
   remoteBranches?: string[]
+  /** Hồ sơ khởi chạy / build / test cục bộ cho AI Prompt. */
+  runtime?: RepoRuntimeConfig
 }
 
 export type TaskAttachment = {
@@ -367,7 +469,10 @@ export type BreakdownSyncState = {
 }
 
 export type TaskContext = {
-  issue: TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }
+  issue: TaskSummary & {
+    descriptionMarkdown: string
+    attachments?: TaskAttachment[]
+  }
   parent: (TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }) | null
   subtasks?: ExistingSubtaskSummary[]
   folderKey: string
@@ -389,6 +494,9 @@ export type PackResult = {
   wrote: boolean
   savedAssets?: string[]
   warnings?: string[]
+  promptProfile?: PromptProfile
+  bugReproEnforced?: boolean
+  secretsRedacted?: boolean
 }
 
 export type BranchResult = {

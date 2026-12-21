@@ -6,11 +6,17 @@ import { after, before, describe, it } from 'node:test'
 import { reloadConfig, resetConfigCacheForTests } from '../config'
 import {
   appendNoteToTaskPack,
+  assertSafeScreenshotFilename,
   decodeImageDataUrl,
   generateTaskPack,
+  isBugLikeIssue,
+  parseVerificationReportMarkdown,
+  readVerificationReport,
   renderKickoff,
   renderSpec,
+  resolveVerificationScreenshotPath,
   sanitizeAssetFilename,
+  sortReposForStartup,
   type TaskPackInput,
 } from './taskpack.service'
 
@@ -218,5 +224,372 @@ describe('taskpack image assets & Description', () => {
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true })
     }
+  })
+})
+
+describe('self-verifying kickoff prompt engine & verification report', () => {
+  it('supports light, standard, and strict profiles, enforcing Reproduce First for Bug/Re-open issues', () => {
+    const lightMd = renderKickoff({ ...input, promptProfile: 'light' }, 'ACME-1040', 'origin/staging')
+    assert.match(lightMd, /Chế độ kiểm chứng:\*\* `light`/)
+    assert.match(lightMd, /Quy trình rút gọn/)
+    assert.doesNotMatch(lightMd, /Vòng lặp tự sửa \(tối đa 3 vòng\)/)
+
+    const standardMd = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        acceptanceCriteria: ['Gửi trùng idempotency key trả 200 OK', '- [ ] Bấm đúp nút Lưu không tạo 2 bản ghi'],
+      },
+      'ACME-1040',
+      'origin/staging',
+    )
+    assert.match(standardMd, /Chế độ kiểm chứng:\*\* `standard`/)
+    assert.match(standardMd, /tối thiểu 4 điểm dễ gãy/)
+    assert.match(standardMd, /Vòng lặp tự sửa \(tối đa 3 vòng\)/)
+    assert.match(standardMd, /verification-report\.md/)
+    assert.match(standardMd, /- \[ \] Gửi trùng idempotency key trả 200 OK/)
+    assert.match(standardMd, /- \[ \] Bấm đúp nút Lưu không tạo 2 bản ghi/)
+    assert.doesNotMatch(standardMd, /Reproduce First/)
+
+    assert.equal(isBugLikeIssue({ issueType: 'Bug', status: 'Open', summary: 'Calc error' }), true)
+    assert.equal(isBugLikeIssue({ issueType: 'Task', status: 'Re-open', summary: 'Fix rounding' }), true)
+    assert.equal(isBugLikeIssue({ issueType: 'Story', status: 'To Do', summary: 'New dashboard' }), false)
+
+    const strictBugMd = renderKickoff(
+      {
+        ...input,
+        issue: { ...input.issue, issueType: 'Bug', status: 'Re-open' },
+        promptProfile: 'strict',
+      },
+      'ACME-1040',
+      'origin/staging',
+    )
+    assert.match(strictBugMd, /Chế độ kiểm chứng:\*\* `strict`/)
+    assert.match(strictBugMd, /Reproduce First/)
+    assert.match(strictBugMd, /Self-Review Adversarial/)
+    assert.match(strictBugMd, /## Reproduce First \(Bug \/ Re-open\)/)
+  })
+
+  it('orders backend before fullstack and frontend for startup even when FE is listed first', () => {
+    const ordered = sortReposForStartup([
+      { repoId: 'web', repoName: 'portal-ui', runtime: { role: 'frontend' } },
+      { repoId: 'misc', repoName: 'worker-tools', runtime: { role: 'other' } },
+      { repoId: 'mono', repoName: 'app-mono', runtime: { role: 'fullstack' } },
+      { repoId: 'core', repoName: 'core-svc', runtime: { role: 'backend' } },
+    ])
+    assert.deepEqual(
+      ordered.map((r) => r.repoId),
+      ['core', 'mono', 'web', 'misc'],
+    )
+
+    const md = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        selectedRepos: [
+          { repoId: 'admin', branchName: 'feature/ACME-1048-ui', commitPrefix: '[ACME-1048]' },
+          { repoId: 'be', branchName: 'feature/ACME-1042-api', commitPrefix: '[ACME-1042]' },
+        ],
+      },
+      'ACME-1040',
+      'origin/staging',
+      {
+        reposOverride: [
+          {
+            id: 'admin',
+            name: 'acme-admin',
+            path: '/tmp/admin',
+            matchKeywords: ['[FE]'],
+            runtime: {
+              role: 'frontend',
+              buildCmd: 'npm run build',
+              testCmd: 'npm test',
+              startCmd: 'npm run dev',
+              healthUrl: 'http://127.0.0.1:5173',
+              readyTimeoutSec: 25,
+            },
+          },
+          {
+            id: 'be',
+            name: 'acme-api',
+            path: '/tmp/be',
+            matchKeywords: ['[BE]'],
+            runtime: {
+              role: 'backend',
+              buildCmd: 'dotnet build',
+              testCmd: 'dotnet test',
+              startCmd: 'dotnet run',
+              healthUrl: 'http://127.0.0.1:5000/health',
+              readyTimeoutSec: 40,
+            },
+          },
+        ],
+      },
+    )
+    const beStartPos = md.indexOf('1. **acme-api (Backend):**')
+    const feStartPos = md.indexOf('2. **acme-admin (Frontend):**')
+    assert.ok(beStartPos > 0 && feStartPos > beStartPos, 'Backend must start before Frontend')
+    assert.match(md, /40s/)
+    assert.match(md, /25s/)
+  })
+
+  it('redacts secrets in runtime commands, acceptance criteria, and extraNotes via secret-guard', () => {
+    const md = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        extraNotes: 'Call with Authorization: Bearer top-secret-extra-token-1234',
+        acceptanceCriteria: ['Avoid leaking api_key=my_super_secret_9876 in logs'],
+      },
+      'ACME-1040',
+      'origin/staging',
+      {
+        runtimeSecretsOverride: ['LIVE_PAT_XYZ_998877'],
+        reposOverride: [
+          {
+            id: 'be',
+            name: 'sample-be',
+            path: '/tmp/be',
+            matchKeywords: ['[BE]'],
+            runtime: {
+              role: 'backend',
+              buildCmd: 'npm run build',
+              startCmd: 'API_TOKEN=secret_start_pass_555 npm run dev LIVE_PAT_XYZ_998877',
+              healthUrl: 'http://127.0.0.1:3456/health',
+            },
+          },
+          { id: 'admin', name: 'sample-admin', path: '/tmp/admin', matchKeywords: ['[FE]'] },
+        ],
+      },
+    )
+    assert.equal(md.includes('top-secret-extra-token-1234'), false)
+    assert.equal(md.includes('my_super_secret_9876'), false)
+    assert.equal(md.includes('secret_start_pass_555'), false)
+    assert.equal(md.includes('LIVE_PAT_XYZ_998877'), false)
+    assert.match(md, /\[REDACTED\]/)
+  })
+
+  it('parses verification-report.md accurately, ignores fenced checkboxes, and blocks path traversal', async () => {
+    const sample = [
+      '---',
+      'status: PARTIAL',
+      'profile: strict',
+      '---',
+      '',
+      '# Verification Report — ACME-1040',
+      '',
+      '## Build & Unit Test',
+      '- Build: PASS',
+      '',
+      '## Runtime Start & Healthcheck',
+      '- API ready sau 2s',
+      '```markdown',
+      '- [x] Fake checkbox inside code fence should not count',
+      '```',
+      '',
+      '## Kịch bản đã test thật (Edge Cases)',
+      '- [x] Happy path OK',
+      '- [ ] Pending DB load test',
+      '',
+      '## Bug đã tự phát hiện & tự sửa trong Phase 4',
+      '- Đã sửa lỗi Authorization: Bearer secret-in-report-4321',
+    ].join('\n')
+
+    const parsed = parseVerificationReportMarkdown(sample, 'ACME-1040', '/tmp/verification-report.md', '2026-12-21T10:00:00.000Z', [])
+    assert.equal(parsed.status, 'PARTIAL')
+    assert.equal(parsed.checkedCount, 1)
+    assert.equal(parsed.totalChecks, 2)
+    assert.equal(parsed.sections.build, true)
+    assert.equal(parsed.sections.test, true)
+    assert.equal(parsed.sections.runtime, true)
+    assert.equal(parsed.sections.edgeCases, true)
+    assert.equal(parsed.sections.bugsFixed, true)
+    assert.equal(parsed.previewMarkdown?.includes('secret-in-report-4321'), false)
+    assert.match(parsed.previewMarkdown ?? '', /\[REDACTED\]/)
+
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'taskpack-verify-report-'))
+    try {
+      const missing = readVerificationReport('ACME-1040', { tasksRootOverride: tempRoot })
+      assert.equal(missing.exists, false)
+      assert.equal(missing.status, null)
+
+      assert.throws(() => readVerificationReport('../etc', { tasksRootOverride: tempRoot }), /không hợp lệ/)
+      assert.throws(() => readVerificationReport('..\\ACME-1040', { tasksRootOverride: tempRoot }), /không hợp lệ/)
+
+      const dir = path.join(tempRoot, 'ACME-1040')
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, 'verification-report.md'), sample, 'utf8')
+      const loaded = readVerificationReport('ACME-1040', { tasksRootOverride: tempRoot })
+      assert.equal(loaded.exists, true)
+      assert.equal(loaded.status, 'PARTIAL')
+      assert.equal(loaded.checkedCount, 1)
+      assert.equal(loaded.totalChecks, 2)
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('generates Mobile Phase 4 emulator/vision instructions after backend and safely resolves screenshot assets', async () => {
+    const md = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        selectedRepos: [
+          { repoId: 'mob', branchName: 'feature/ACME-1042-mobile', commitPrefix: '[ACME-1042]' },
+          { repoId: 'be', branchName: 'feature/ACME-1042-api', commitPrefix: '[ACME-1042]' },
+        ],
+      },
+      'ACME-1040',
+      'origin/staging',
+      {
+        reposOverride: [
+          {
+            id: 'be',
+            name: 'acme-api',
+            path: '/tmp/be',
+            matchKeywords: ['[BE]'],
+            runtime: {
+              role: 'backend',
+              stack: 'dotnet',
+              buildCmd: 'dotnet build',
+              startCmd: 'dotnet run',
+              healthUrl: 'http://127.0.0.1:5000/health',
+            },
+          },
+          {
+            id: 'mob',
+            name: 'acme-mobile',
+            path: '/tmp/mob',
+            matchKeywords: ['[MOB]'],
+            runtime: {
+              role: 'mobile',
+              stack: 'flutter',
+              buildCmd: 'flutter analyze',
+              testCmd: 'flutter test',
+              startCmd: 'flutter run',
+              readyTimeoutSec: 90,
+              mobile: {
+                platform: 'android',
+                avdName: 'Pixel_7_API_34',
+                appId: 'com.acme.mobile',
+                uiTestTool: 'integration_test',
+                reversePorts: [5000],
+              },
+            },
+          },
+        ],
+      },
+    )
+
+    assert.ok(md.indexOf('1. **acme-api (Backend (dotnet)):**') < md.indexOf('2. **acme-mobile (Mobile (flutter)):**'))
+    assert.match(md, /Nhánh Mobile \(Auto-Boot Emulator/)
+    assert.match(md, /emulator -ArgumentList "-avd Pixel_7_API_34 -no-boot-anim"/)
+    assert.match(md, /adb reverse tcp:5000 tcp:5000/)
+    assert.match(md, /RenderFlex overflowed/)
+    assert.match(md, /adb exec-out screencap -p/)
+    assert.match(md, /chỉ tắt emulator nếu chính phiên này tự khởi động lên/)
+    assert.match(md, /## Bằng chứng ảnh chụp màn hình \(Mobile UI\)/)
+
+    assert.equal(assertSafeScreenshotFilename('01-initial.png'), '01-initial.png')
+    assert.throws(() => assertSafeScreenshotFilename('../secret.png'))
+    assert.throws(() => assertSafeScreenshotFilename('bad.svg'))
+    assert.throws(() => assertSafeScreenshotFilename('sub/01.png'))
+
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'taskpack-shots-'))
+    try {
+      const shotsDir = path.join(tempRoot, 'ACME-1040', 'screenshots')
+      await fs.mkdir(shotsDir, { recursive: true })
+      await fs.writeFile(path.join(shotsDir, '01-initial.png'), Buffer.from('png-bytes'))
+      await fs.writeFile(
+        path.join(tempRoot, 'ACME-1040', 'verification-report.md'),
+        '---\nstatus: PASS\n---\n\n## Bằng chứng ảnh chụp màn hình (Mobile UI)\n- ![Màn hình đăng nhập](./screenshots/01-initial.png)\n',
+        'utf8',
+      )
+      const resolved = resolveVerificationScreenshotPath('ACME-1040', '01-initial.png', tempRoot)
+      assert.equal(resolved.mimeType, 'image/png')
+      assert.throws(() => resolveVerificationScreenshotPath('../ACME-1040', '01-initial.png', tempRoot))
+
+      const report = readVerificationReport('ACME-1040', { tasksRootOverride: tempRoot })
+      assert.equal(report.screenshots.length, 1)
+      assert.equal(report.screenshots[0]?.label, 'Màn hình đăng nhập')
+      assert.match(report.screenshots[0]?.url ?? '', /\/api\/task-pack\/verification-asset\?folderKey=ACME-1040&file=01-initial\.png/)
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('adds Windows MSB3027/CS2012, self-signed SSL, hasUnitTests=false, and Angular/CRA rules while redacting runtime notes', () => {
+    const md = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        selectedRepos: [
+          { repoId: 'be', branchName: 'feature/ACME-1042-api', commitPrefix: '[ACME-1042]' },
+          { repoId: 'fe', branchName: 'feature/ACME-1048-ng', commitPrefix: '[ACME-1048]' },
+          { repoId: 'cra', branchName: 'feature/ACME-1049-cra', commitPrefix: '[ACME-1049]' },
+        ],
+      },
+      'ACME-1040',
+      'origin/staging',
+      {
+        reposOverride: [
+          {
+            id: 'be',
+            name: 'erp-api',
+            path: '/tmp/erp-api',
+            matchKeywords: ['[BE]'],
+            runtime: {
+              role: 'backend',
+              stack: 'dotnet',
+              hasUnitTests: false,
+              buildCmd: 'dotnet build "Erp.sln"',
+              startCmd: 'dotnet run --project "src/Erp.Api/Erp.Api.csproj" --no-launch-browser',
+              healthUrl: 'https://localhost:7001/swagger/index.html',
+              notes: 'Use Bearer should_redact_runtime_note_777',
+            },
+          },
+          {
+            id: 'fe',
+            name: 'erp-angular',
+            path: '/tmp/erp-angular',
+            matchKeywords: ['[FE]'],
+            runtime: {
+              role: 'frontend',
+              stack: 'angular',
+              proxyConfigPath: 'proxy.conf.json',
+              buildCmd: 'npm run build',
+              testCmd: 'npx ng test --watch=false --browsers=ChromeHeadless',
+              startCmd: 'npx ng serve --port 4200 --open=false',
+              healthUrl: 'http://localhost:4200',
+            },
+          },
+          {
+            id: 'cra',
+            name: 'erp-cra',
+            path: '/tmp/erp-cra',
+            matchKeywords: ['[CRA]'],
+            runtime: {
+              role: 'frontend',
+              stack: 'react-cra',
+              buildCmd: 'npm run build',
+              testCmd: 'npm test -- --watchAll=false',
+              startCmd: 'npm start',
+              healthUrl: 'http://localhost:3005',
+            },
+          },
+        ],
+      },
+    )
+
+    assert.match(md, /MSB3027/)
+    assert.match(md, /CS2012/)
+    assert.match(md, /TRƯỚC KHI/)
+    assert.match(md, /SkipCertificateCheck|curl\.exe -k/)
+    assert.match(md, /KHÔNG bịa lệnh test/)
+    assert.match(md, /NG0xxx/)
+    assert.match(md, /\$env:BROWSER="none"/)
+    assert.match(md, /proxy\.conf\.json/)
+    assert.equal(md.includes('should_redact_runtime_note_777'), false)
+    assert.match(md, /\[REDACTED\]/)
   })
 })

@@ -6,7 +6,10 @@ import {
   areAllRepoDraftsCollapsed,
   baseBranchOptions,
   buildBranchPresets,
+  cleanRepoRuntimeDraft,
+  extractAcceptanceCriteriaFromText,
   findDuplicateRepoIds,
+  isBugLikeIssueClient,
   isValidBaseRef,
   isValidTaskBranchName,
   latchExpandedRepos,
@@ -15,6 +18,7 @@ import {
   pruneCollapsedRepoDrafts,
   repoRowKey,
   repoRowStatus,
+  repoRuntimeCompleteness,
   setAllRepoDraftsCollapsed,
   toRepoForm,
   toggleRepoDraftCollapsed,
@@ -325,5 +329,59 @@ describe('ConnectWizard repo draft collapse helpers', () => {
     const updated = updateRepoFormAt(forms, 0, (item) => ({ ...item, selected: true }))
     assert.equal(updated[0]!.selected, true)
     assert.equal(updated[1]!.selected, false)
+  })
+
+  it('evaluates runtime completeness, cleans drafts, detects Bug issues, and extracts checklist criteria', () => {
+    assert.equal(repoRuntimeCompleteness(undefined), 'missing')
+    assert.equal(repoRuntimeCompleteness({ role: 'backend' }), 'partial')
+    assert.equal(
+      repoRuntimeCompleteness({ buildCmd: 'npm run build', testCmd: 'npm test', startCmd: 'npm run dev' }),
+      'complete',
+    )
+
+    assert.equal(cleanRepoRuntimeDraft({ buildCmd: '  ', testCmd: '' }), undefined)
+    assert.deepEqual(cleanRepoRuntimeDraft({ role: 'backend', buildCmd: ' dotnet build ', readyTimeoutSec: 999 }), {
+      role: 'backend',
+      buildCmd: 'dotnet build',
+      readyTimeoutSec: 999,
+    })
+    assert.deepEqual(
+      cleanRepoRuntimeDraft({
+        role: 'mobile',
+        stack: 'flutter',
+        mobile: {
+          platform: 'android',
+          avdName: ' Pixel_7_API_34 ',
+          appId: ' com.acme.app ',
+          uiTestTool: 'integration_test',
+          reversePorts: [5000, 5000, 3456, 99999],
+        },
+      }),
+      {
+        role: 'mobile',
+        stack: 'flutter',
+        mobile: {
+          platform: 'android',
+          avdName: 'Pixel_7_API_34',
+          appId: 'com.acme.app',
+          uiTestTool: 'integration_test',
+          reversePorts: [5000, 3456],
+        },
+      },
+    )
+
+    assert.equal(isBugLikeIssueClient({ issueType: 'Bug', status: 'To Do', summary: 'Oops' }), true)
+    assert.equal(isBugLikeIssueClient({ issueType: 'Task', status: 'Re-open', summary: 'Check' }), true)
+    assert.equal(isBugLikeIssueClient({ issueType: 'Story', status: 'In Progress', summary: 'Add screen' }), false)
+
+    const extracted = extractAcceptanceCriteriaFromText([
+      'Mô tả:\n- [ ] Gửi trùng key trả 200\n- **Số lượng âm:** trả 400 Bad Request\n- [ ] Gửi trùng key trả 200',
+      '1. Bấm đúp không tạo 2 bản ghi',
+    ])
+    assert.deepEqual(extracted, [
+      'Gửi trùng key trả 200',
+      'Số lượng âm: trả 400 Bad Request',
+      'Bấm đúp không tạo 2 bản ghi',
+    ])
   })
 })

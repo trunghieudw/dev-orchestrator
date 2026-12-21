@@ -1,7 +1,17 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { findDuplicateRepoId, repoBaseBranchSchema } from '../config'
-import { getSetupStatus, saveSetup, testConfluenceSetup, testJiraSetup, validateSetupRepo } from '../services/setup.service'
+import { findDuplicateRepoId, repoBaseBranchSchema, repoRuntimeSchema } from '../config'
+import { detectRepoRuntime } from '../services/repo-runtime.service'
+import {
+  getSetupStatus,
+  saveReposRuntime,
+  saveSetup,
+  testConfluenceSetup,
+  testJiraSetup,
+  validateSetupRepo,
+} from '../services/setup.service'
+import { getConfig } from '../config'
+import { readRepoRuntimeMap } from '../services/repo-runtime-store'
 import { BASE_REF_ERROR, isValidBaseRef } from '../utils/git-ref'
 
 export const setupRouter = Router()
@@ -18,6 +28,7 @@ const repoItemSchema = z.object({
   path: z.string().trim().min(1),
   matchKeywords: z.array(z.string().trim().min(1)).min(1),
   baseBranch: repoBaseBranchSchema,
+  runtime: repoRuntimeSchema.optional(),
 })
 
 const saveSchema = z.object({
@@ -79,6 +90,72 @@ setupRouter.post('/validate-repo', async (req, res, next) => {
   try {
     const body = validateRepoSchema.parse(req.body ?? {})
     res.json(await validateSetupRepo(body.path))
+  } catch (error) {
+    next(error)
+  }
+})
+
+setupRouter.post('/detect-repo-runtime', (req, res, next) => {
+  try {
+    const body = validateRepoSchema.parse(req.body ?? {})
+    res.json(detectRepoRuntime(body.path))
+  } catch (error) {
+    next(error)
+  }
+})
+
+const saveReposRuntimeSchema = z.object({
+  repos: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        runtime: repoRuntimeSchema.nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(50),
+})
+
+setupRouter.get('/repo-runtimes', (_req, res, next) => {
+  try {
+    const config = getConfig()
+    const runtimes = readRepoRuntimeMap()
+    res.json({
+      schemaVersion: 1,
+      repos: config.repos.map((repo) => ({
+        id: repo.id,
+        name: repo.name,
+        runtime: runtimes[repo.id] ?? null,
+      })),
+      runtimes,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+const saveSingleRepoRuntimeSchema = z.object({
+  runtime: repoRuntimeSchema.nullable().optional(),
+})
+
+setupRouter.put('/repo-runtimes/:repoId', async (req, res, next) => {
+  try {
+    const repoId = String(req.params.repoId || '').trim()
+    if (!repoId || repoId.length > 80) {
+      res.status(400).json({ error: 'repoId không hợp lệ', detail: null, status: 400 })
+      return
+    }
+    const body = saveSingleRepoRuntimeSchema.parse(req.body ?? {})
+    res.json(await saveReposRuntime([{ id: repoId, runtime: body.runtime ?? null }]))
+  } catch (error) {
+    next(error)
+  }
+})
+
+setupRouter.put('/repos-runtime', async (req, res, next) => {
+  try {
+    const body = saveReposRuntimeSchema.parse(req.body ?? {})
+    res.json(await saveReposRuntime(body.repos))
   } catch (error) {
     next(error)
   }

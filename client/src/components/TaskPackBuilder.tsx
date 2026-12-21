@@ -1,6 +1,7 @@
 import { DevNotesIcon } from './DevNotesIcon'
 import {
   Box,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -9,19 +10,38 @@ import {
   FileText,
   GitFork,
   ImagePlus,
+  ListChecks,
   Loader2,
   Maximize2,
   Plus,
+  RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Trash2,
   X,
   ZoomIn,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { appendNoteToTaskPack, createBranches, errorText, generateTaskPack, previewConfluence, type GenerateBody } from '../api/client'
+import {
+  appendNoteToTaskPack,
+  createBranches,
+  errorText,
+  generateTaskPack,
+  getTaskPackVerificationReport,
+  previewConfluence,
+  type GenerateBody,
+} from '../api/client'
 import { useNotesContext } from '../contexts/NotesContext'
-import type { BranchResult, BranchType, HealthRepo, TaskAttachment, TaskContext } from '../types'
+import type {
+  BranchResult,
+  BranchType,
+  HealthRepo,
+  PromptProfile,
+  TaskAttachment,
+  TaskContext,
+  VerificationReportSummary,
+} from '../types'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
@@ -30,15 +50,38 @@ import {
   baseBranchOptions,
   branchTypeOf,
   buildBranchPresets,
+  extractAcceptanceCriteriaFromText,
+  isBugLikeIssueClient,
   isValidBaseRef,
   latchExpandedRepos,
   mergeRepoForms,
   repoRowKey,
   repoRowStatus,
+  repoRuntimeCompleteness,
   updateRepoFormAt,
   withBranchType,
   type RepoForm,
 } from '../utils/repo-form'
+
+const PROMPT_PROFILE_STORAGE_KEY = 'orchestrator-taskpack-prompt-profile'
+
+function readStoredPromptProfile(): PromptProfile {
+  try {
+    const raw = localStorage.getItem(PROMPT_PROFILE_STORAGE_KEY)
+    if (raw === 'light' || raw === 'standard' || raw === 'strict') return raw
+    return 'standard'
+  } catch {
+    return 'standard'
+  }
+}
+
+function storePromptProfile(profile: PromptProfile) {
+  try {
+    localStorage.setItem(PROMPT_PROFILE_STORAGE_KEY, profile)
+  } catch {
+    // Bỏ qua nếu storage bị chặn
+  }
+}
 import {
   clearDraft,
   isPristineDraft,
@@ -280,6 +323,93 @@ export function TaskPackBuilder({
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [previewNonce, setPreviewNonce] = useState(0)
   const [busy, setBusy] = useState<'pack' | 'both' | 'page' | null>(null)
+  const isBugIssue = useMemo(() => isBugLikeIssueClient(context.issue), [context.issue])
+  const [promptProfile, setPromptProfile] = useState<PromptProfile>(() =>
+    isBugLikeIssueClient(context.issue) ? 'strict' : readStoredPromptProfile(),
+  )
+  const [acceptanceCriteriaText, setAcceptanceCriteriaText] = useState('')
+  const [verificationReport, setVerificationReport] = useState<VerificationReportSummary | null>(null)
+  const [checkingReport, setCheckingReport] = useState(false)
+  const [reportModalOpen, setReportModalOpen] = useState(false)
+
+  const acceptanceCriteria = useMemo(
+    () =>
+      acceptanceCriteriaText
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^[-*+]\s*(?:\[[ xX]\]\s*)?/, '').trim())
+        .filter(Boolean)
+        .slice(0, 30),
+    [acceptanceCriteriaText],
+  )
+
+  const loadVerificationReport = useCallback(async (targetFolderKey: string, silent = true) => {
+    const normalized = targetFolderKey.trim().toUpperCase()
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(normalized)) {
+      setVerificationReport(null)
+      return
+    }
+    setCheckingReport(true)
+    try {
+      const report = await getTaskPackVerificationReport(normalized)
+      setVerificationReport(report)
+      if (!silent) {
+        onNotify(
+          report.exists
+            ? `Đã đọc verification-report.md (${report.status ?? 'UNKNOWN'})`
+            : `Chưa thấy verification-report.md trong .ai/tasks/${normalized}/`,
+          'ok',
+        )
+      }
+    } catch (error) {
+      if (!silent) onNotify(errorText(error), 'err')
+    } finally {
+      setCheckingReport(false)
+    }
+  }, [onNotify])
+
+  useEffect(() => {
+    void loadVerificationReport(folderKey, true)
+  }, [folderKey, loadVerificationReport])
+
+  useEffect(() => {
+    if (!reportModalOpen) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setReportModalOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [reportModalOpen])
+
+  function handleSelectPromptProfile(next: PromptProfile) {
+    setPromptProfile(next)
+    storePromptProfile(next)
+  }
+
+  function handleExtractCriteria() {
+    const sources = [descriptionDraft, notes, ...taskNotes.map((n) => `${n.title}\n${n.body}`)]
+    const found = extractAcceptanceCriteriaFromText(sources)
+    if (found.length === 0) {
+      onNotify('Chưa tìm thấy dòng checklist hoặc gạch đầu dòng nào trong mô tả / ghi chú task.', 'err')
+      return
+    }
+    const existing = new Set(acceptanceCriteria.map((item) => item.toLowerCase()))
+    const merged = [...acceptanceCriteria]
+    let added = 0
+    for (const line of found) {
+      if (existing.has(line.toLowerCase())) continue
+      existing.add(line.toLowerCase())
+      merged.push(line)
+      added += 1
+      if (merged.length >= 30) break
+    }
+    setAcceptanceCriteriaText(merged.join('\n'))
+    onNotify(
+      added > 0
+        ? `Đã lấy ${added} tiêu chí test từ mô tả / ghi chú task.`
+        : 'Các tiêu chí phát hiện đã có sẵn trong danh sách.',
+      'ok',
+    )
+  }
 
   const specTouched = useRef(initial.draft.specDraft !== null)
   const pasteSeqRef = useRef(nextPasteSeq(initial.draft.pastedImages))
@@ -478,8 +608,22 @@ export function TaskPackBuilder({
         filename: att.filename,
         selected: att.selected,
       })),
+      promptProfile,
+      acceptanceCriteria,
     }),
-    [context, descriptionDraft, docs, figmaUrls, folderKey, jiraAttachments, notes, pastedImages, repos],
+    [
+      acceptanceCriteria,
+      context,
+      descriptionDraft,
+      docs,
+      figmaUrls,
+      folderKey,
+      jiraAttachments,
+      notes,
+      pastedImages,
+      promptProfile,
+      repos,
+    ],
   )
 
   useEffect(() => {
@@ -1177,6 +1321,31 @@ export function TaskPackBuilder({
                     ) : null}
                     {status.invalidBranch ? <StatusBadge tone="danger">Tên nhánh sai</StatusBadge> : null}
                     {status.invalidBase ? <StatusBadge tone="danger">Nhánh gốc sai</StatusBadge> : null}
+                    {(() => {
+                      const rtStatus = repoRuntimeCompleteness(repo.runtime)
+                      if (rtStatus === 'complete') {
+                        return (
+                          <StatusBadge
+                            tone="success"
+                            title={`Build: ${repo.runtime?.buildCmd ?? ''} · Test: ${repo.runtime?.testCmd ?? ''} · Start: ${repo.runtime?.startCmd ?? ''}`}
+                          >
+                            Runtime: Đủ
+                          </StatusBadge>
+                        )
+                      }
+                      if (rtStatus === 'partial') {
+                        return (
+                          <StatusBadge tone="warning" title="Mới khai báo một phần lệnh build/test/start — vào Cài đặt > Repo & AI Runtime để hoàn thiện">
+                            Runtime: Thiếu
+                          </StatusBadge>
+                        )
+                      }
+                      return (
+                        <StatusBadge tone="neutral" title="Chưa cài lệnh Start — AI sẽ tự dò manifest của repo">
+                          AI tự dò
+                        </StatusBadge>
+                      )
+                    })()}
                     <button
                       type="button"
                       className="icon-btn icon-btn-sm shrink-0"
@@ -1354,6 +1523,142 @@ export function TaskPackBuilder({
               )
             })}
           </ul>
+
+          <div className="space-y-3 border-t border-[#EBEBEB] pt-3 dark:border-zinc-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-[12.5px] font-medium text-[#111111] dark:text-zinc-100">
+                  Chế độ Prompt AI (Self-Verifying)
+                </span>
+                {isBugIssue ? (
+                  <p className="text-[11px] text-[#B45309] dark:text-amber-300">
+                    Đề xuất <strong>Nghiêm ngặt</strong> vì ticket này là Bug / Re-open (bắt buộc Reproduce First).
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                    Ép AI tự build, tự start BE→FE, tự test thật, tự sửa tối đa 3 vòng và ghi báo cáo bằng chứng.
+                  </p>
+                )}
+              </div>
+              <SlidingTabs
+                variant="pill"
+                value={promptProfile}
+                onChange={(val) => handleSelectPromptProfile(val as PromptProfile)}
+                ariaLabel="Chế độ kiểm chứng cho kickoff prompt"
+                options={[
+                  { id: 'light', label: 'Nhanh' },
+                  { id: 'standard', label: 'Chuẩn (Tự Start & Test)' },
+                  { id: 'strict', label: 'Nghiêm ngặt (Repro)' },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor={`acceptance-criteria-${issueKey}`} className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#3F3F46] dark:text-zinc-300">
+                  <ListChecks size={14} strokeWidth={1.5} className="text-[#52525B]" />
+                  <span>Tiêu chí test bắt buộc (tùy chọn, mỗi dòng 1 kịch bản)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleExtractCriteria}
+                  className="btn btn-xs btn-soft"
+                  title="Tự trích các dòng checklist / gạch đầu dòng từ Mô tả Jira và Ghi chú"
+                >
+                  <Plus size={11} strokeWidth={1.5} />
+                  <span>Lấy checklist từ mô tả / Ghi chú task</span>
+                </button>
+              </div>
+              <textarea
+                id={`acceptance-criteria-${issueKey}`}
+                rows={3}
+                value={acceptanceCriteriaText}
+                onChange={(event) => setAcceptanceCriteriaText(event.target.value)}
+                placeholder={'Ví dụ:\nGửi trùng X-Idempotency-Key phải trả đúng bản ghi cũ (200 OK)\nBấm đúp nút Lưu không tạo 2 bản ghi\nSố lượng âm phải trả 400 Bad Request kèm thông báo tiếng Việt'}
+                className="field min-h-[68px] resize-y text-[12px] leading-relaxed"
+              />
+              {acceptanceCriteria.length > 0 ? (
+                <p className="text-[11px] tabular-nums text-[#71717A] dark:text-zinc-400">
+                  Sẽ nhúng {acceptanceCriteria.length} tiêu chí `[ ]` vào `kickoff-prompt.md` và template `verification-report.md` (đã qua Secret Guard).
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        {/* Verification Report Gate (No Proof = Not Done) */}
+        <section className="rounded-[14px] border border-[#EBEBEB] bg-[#F5F5F5] px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#111111] dark:text-zinc-100">
+                {verificationReport?.exists && verificationReport.status === 'PASS' ? (
+                  <CheckCircle2 size={14} strokeWidth={1.5} className="text-[#166534] dark:text-emerald-400" />
+                ) : verificationReport?.exists ? (
+                  <ShieldAlert size={14} strokeWidth={1.5} className="text-[#92400E] dark:text-amber-400" />
+                ) : (
+                  <FileText size={14} strokeWidth={1.5} className="text-[#52525B]" />
+                )}
+                <span>Bằng chứng AI Tự Test</span>
+              </span>
+              {verificationReport?.exists ? (
+                <>
+                  <StatusBadge
+                    tone={
+                      verificationReport.status === 'PASS'
+                        ? 'success'
+                        : verificationReport.status === 'BLOCKED'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                  >
+                    {verificationReport.status ?? 'UNKNOWN'}
+                  </StatusBadge>
+                  {verificationReport.totalChecks > 0 ? (
+                    <span className="rounded-full border border-[#E4E4E7] bg-white px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#3F3F46] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
+                      {verificationReport.checkedCount}/{verificationReport.totalChecks} kiểm chứng
+                    </span>
+                  ) : null}
+                  {verificationReport.screenshots && verificationReport.screenshots.length > 0 ? (
+                    <span className="rounded-full border border-[#BAE6FD] bg-[#F0F9FF] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#0369A1] dark:border-sky-500/30 dark:bg-sky-950/30 dark:text-sky-300">
+                      {verificationReport.screenshots.length} ảnh UI
+                    </span>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+                    <span className={`rounded px-1.5 py-0.5 ${verificationReport.sections.build ? 'bg-[#F0FDF4] text-[#166534] dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#EAEAEA] text-[#71717A] dark:bg-zinc-800 dark:text-zinc-500'}`}>Build</span>
+                    <span className={`rounded px-1.5 py-0.5 ${verificationReport.sections.test ? 'bg-[#F0FDF4] text-[#166534] dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#EAEAEA] text-[#71717A] dark:bg-zinc-800 dark:text-zinc-500'}`}>Test</span>
+                    <span className={`rounded px-1.5 py-0.5 ${verificationReport.sections.runtime ? 'bg-[#F0FDF4] text-[#166534] dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#EAEAEA] text-[#71717A] dark:bg-zinc-800 dark:text-zinc-500'}`}>Runtime</span>
+                    <span className={`rounded px-1.5 py-0.5 ${verificationReport.sections.edgeCases ? 'bg-[#F0FDF4] text-[#166534] dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#EAEAEA] text-[#71717A] dark:bg-zinc-800 dark:text-zinc-500'}`}>Edge Cases</span>
+                    <span className={`rounded px-1.5 py-0.5 ${verificationReport.sections.bugsFixed ? 'bg-[#FFFBEB] text-[#92400E] dark:bg-amber-950/40 dark:text-amber-300' : 'bg-[#EAEAEA] text-[#71717A] dark:bg-zinc-800 dark:text-zinc-500'}`}>Bug tự bắt</span>
+                  </div>
+                </>
+              ) : (
+                <StatusBadge tone="neutral">Chưa có verification-report.md</StatusBadge>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={checkingReport}
+                onClick={() => void loadVerificationReport(folderKey, false)}
+                className="btn btn-xs bg-white dark:bg-zinc-950"
+              >
+                <RefreshCw size={12} strokeWidth={1.5} className={checkingReport ? 'animate-spin' : ''} />
+                <span>Kiểm tra lại</span>
+              </button>
+              {verificationReport?.exists && verificationReport.previewMarkdown ? (
+                <button
+                  type="button"
+                  onClick={() => setReportModalOpen(true)}
+                  className="btn btn-xs btn-soft"
+                >
+                  Xem báo cáo
+                </button>
+              ) : null}
+            </div>
+          </div>
+          {verificationReport?.error ? (
+            <p className="mt-1.5 text-[11px] text-[#B91C1C] dark:text-red-400">{verificationReport.error}</p>
+          ) : null}
         </section>
 
         {/* Section 4: Spec & Kickoff Preview */}
@@ -1477,6 +1782,108 @@ export function TaskPackBuilder({
         onConfirm={resetToServer}
         onCancel={() => setResetConfirmOpen(false)}
       />
+
+      {reportModalOpen && verificationReport?.previewMarkdown
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Verification Report ${verificationReport.folderKey}`}
+              className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 p-4"
+              onClick={() => setReportModalOpen(false)}
+            >
+              <div
+                className="panel-enter flex max-h-[82vh] w-full max-w-[760px] flex-col overflow-hidden rounded-[16px] border border-[#E4E4E7] bg-white dark:border-zinc-800 dark:bg-zinc-950"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#EBEBEB] px-4 py-3 dark:border-zinc-800">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="truncate text-[14px] font-semibold text-[#111111] dark:text-zinc-100">
+                        Verification Report — {verificationReport.folderKey}
+                      </h3>
+                      <StatusBadge
+                        tone={
+                          verificationReport.status === 'PASS'
+                            ? 'success'
+                            : verificationReport.status === 'BLOCKED'
+                              ? 'danger'
+                              : 'warning'
+                        }
+                      >
+                        {verificationReport.status ?? 'UNKNOWN'}
+                      </StatusBadge>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-[#71717A] dark:text-zinc-400">
+                      {verificationReport.path}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-soft"
+                      onClick={() => onCopy(verificationReport.previewMarkdown ?? '', 'Đã copy verification-report.md')}
+                    >
+                      Copy Markdown
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Đóng báo cáo kiểm chứng"
+                      onClick={() => setReportModalOpen(false)}
+                      className="icon-btn icon-btn-sm"
+                    >
+                      <X size={16} strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </header>
+                <div className="scroll-stable min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+                  {verificationReport.screenshots && verificationReport.screenshots.length > 0 ? (
+                    <div className="space-y-2">
+                      <h4 className="text-[12px] font-semibold text-[#27272A] dark:text-zinc-200">
+                        Ảnh chụp bằng chứng UI Mobile ({verificationReport.screenshots.length})
+                      </h4>
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                        {verificationReport.screenshots.map((shot) => {
+                          const safeSrc = toSafeImageSrc(shot.url)
+                          if (!safeSrc) return null
+                          return (
+                            <button
+                              key={shot.filename}
+                              type="button"
+                              onClick={() => openAdHocZoom(safeSrc, shot.label)}
+                              className="group flex flex-col overflow-hidden rounded-[12px] border border-[#EBEBEB] bg-[#FAFAFA] text-left transition-colors hover:border-[#A1A1AA] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-600"
+                              title={`Phóng to ${shot.label}`}
+                            >
+                              <div className="relative flex h-40 w-full items-center justify-center overflow-hidden bg-white p-2 dark:bg-zinc-950">
+                                <img
+                                  src={safeSrc}
+                                  alt={shot.label}
+                                  className="max-h-full max-w-full rounded object-contain"
+                                  loading="lazy"
+                                />
+                                <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+                                  <Maximize2 size={10} strokeWidth={1.5} />
+                                  Xem lớn
+                                </span>
+                              </div>
+                              <span className="truncate px-2.5 py-1.5 text-[11px] font-medium text-[#3F3F46] dark:text-zinc-300">
+                                {shot.label}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                  <pre className="whitespace-pre-wrap break-words rounded-[12px] border border-[#EBEBEB] bg-[#FAFAFA] p-3.5 font-mono text-[12px] leading-relaxed text-[#18181B] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+                    {verificationReport.previewMarkdown}
+                  </pre>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* Image Lightbox Modal */}
       {activeLightbox && safeLightboxImgSrc

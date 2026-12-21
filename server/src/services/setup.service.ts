@@ -10,7 +10,9 @@ import {
   workspaceSchema,
   type AppConfig,
   type RepoConfig,
+  type RepoRuntimeConfig,
 } from '../config'
+import { attachRepoRuntimes, saveRepoRuntimeUpdates } from './repo-runtime-store'
 import { assertSchemaNotNewer } from '../utils/storage-guard'
 import { invalidateActivityCache } from './activity.service'
 import { probeConfluencePat, type ConfluenceSelfInfo } from './confluence.service'
@@ -21,6 +23,10 @@ import { readJsonFile, withFileLock, writeJsonAtomic, writeTextAtomic } from '..
 export type SetupState = {
   onboardingCompleted: boolean
   completedAt: string | null
+}
+
+export type SetupRepoWithRuntime = RepoConfig & {
+  runtime?: RepoRuntimeConfig
 }
 
 export type SetupStatus = {
@@ -35,7 +41,7 @@ export type SetupStatus = {
   confluenceBaseUrl: string
   aiTasksRoot: string
   defaultBaseBranch: string
-  repos: RepoConfig[]
+  repos: SetupRepoWithRuntime[]
 }
 
 export type SaveSetupInput = {
@@ -46,7 +52,7 @@ export type SaveSetupInput = {
   allowSelfSignedSsl: boolean
   aiTasksRoot?: string
   defaultBaseBranch?: string
-  repos?: RepoConfig[]
+  repos?: SetupRepoWithRuntime[]
 }
 
 let rootDirOverride: string | null = null
@@ -145,6 +151,7 @@ async function readSetupState(): Promise<SetupState> {
 export function buildSetupStatus(config: AppConfig, state: SetupState): SetupStatus {
   const hasJiraPat = Boolean(config.jiraPat.trim())
   const hasConfluencePat = Boolean(config.confluencePat.trim())
+  const runtimeFilePath = path.join(activeRootDir(), 'data', 'repo-runtime.json')
   return {
     needsOnboarding: !hasJiraPat,
     onboardingCompleted: state.onboardingCompleted,
@@ -157,7 +164,7 @@ export function buildSetupStatus(config: AppConfig, state: SetupState): SetupSta
     confluenceBaseUrl: config.confluenceBaseUrl,
     aiTasksRoot: config.aiTasksRoot,
     defaultBaseBranch: config.defaultBaseBranch,
-    repos: config.repos,
+    repos: attachRepoRuntimes(config.repos, runtimeFilePath),
   }
 }
 
@@ -258,13 +265,17 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
       }
     }
 
+    const strippedRepos = input.repos && input.repos.length > 0
+      ? input.repos.map(({ runtime: _rt, ...rest }) => rest)
+      : currentWorkspace.repos
+
     const nextWorkspace = workspaceSchema.parse({
       schemaVersion: WORKSPACE_SCHEMA_VERSION,
       jiraBaseUrl: input.jiraBaseUrl.trim().replace(/\/+$/, ''),
       confluenceBaseUrl: input.confluenceBaseUrl.trim().replace(/\/+$/, ''),
       aiTasksRoot: input.aiTasksRoot?.trim() || currentWorkspace.aiTasksRoot,
       defaultBaseBranch: input.defaultBaseBranch?.trim() || currentWorkspace.defaultBaseBranch,
-      repos: input.repos && input.repos.length > 0 ? input.repos : currentWorkspace.repos,
+      repos: strippedRepos,
       leaderMode: currentWorkspace.leaderMode,
     })
 
@@ -281,6 +292,22 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
 
     await writeTextAtomic(path.join(rootDir, '.env'), nextEnvText)
     await writeJsonAtomic(path.join(rootDir, 'workspace.config.json'), nextWorkspace)
+
+    // Persist optional runtime/mobile configs separately in data/repo-runtime.json (schemaVersion: 1)
+    // so workspace.config.json keeps exact v1.2.10/v1.2.11 compatibility for rollback safety.
+    if (input.repos && input.repos.length > 0) {
+      const runtimeUpdates = input.repos.map((item) => ({
+        id: item.id,
+        runtime: item.runtime ?? null,
+      }))
+      const hasAnyRuntimeUpdate = input.repos.some((item) => item.runtime !== undefined)
+      if (hasAnyRuntimeUpdate) {
+        await saveRepoRuntimeUpdates(runtimeUpdates, {
+          pruneToIds: nextWorkspace.repos.map((r) => r.id),
+          filePathOverride: path.join(rootDir, 'data', 'repo-runtime.json'),
+        })
+      }
+    }
 
     for (const [key, value] of Object.entries(envUpdates)) {
       process.env[key] = value
@@ -301,4 +328,22 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
     }
     return buildSetupStatus(reloaded, nextState)
   })
+}
+
+export type RepoRuntimeUpdateItem = {
+  id: string
+  runtime?: RepoRuntimeConfig | null
+}
+
+/**
+ * Cập nhật riêng hồ sơ Runtime & Mobile vào `<homeDir>/data/repo-runtime.json` (`schemaVersion: 1`)
+ * mà TUYỆT ĐỐI không sửa `workspace.config.json` hay `.env` (an toàn khi rollback về v1.2.10).
+ */
+export async function saveReposRuntime(updates: RepoRuntimeUpdateItem[]): Promise<SetupStatus> {
+  const rootDir = activeRootDir()
+  const runtimeFilePath = path.join(rootDir, 'data', 'repo-runtime.json')
+  await saveRepoRuntimeUpdates(updates, { filePathOverride: runtimeFilePath })
+  const config = rootDirOverride ? reloadConfig({ rootDir: rootDirOverride, homeDir: rootDirOverride }) : getConfig()
+  const state = await readSetupState()
+  return buildSetupStatus(config, state)
 }

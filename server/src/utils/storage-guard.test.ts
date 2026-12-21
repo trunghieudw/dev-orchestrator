@@ -8,6 +8,7 @@ import { createApp } from '../app'
 import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { resetBuildInfoCache } from './build-info'
 import { readJsonFile } from './json-file'
+import { readRepoRuntimeMap } from '../services/repo-runtime-store'
 import {
   assertSchemaNotNewer,
   auditStorageSchemas,
@@ -143,6 +144,54 @@ describe('storage-guard', () => {
       const writeBody = (await writeRes.json()) as { code: string }
       assert.equal(writeBody.code, 'SCHEMA_VERSION_TOO_NEW')
       assert.equal(fs.readFileSync(notesPath, 'utf8'), originalRaw)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('nâng cấp êm từ data/ v1.2.11 (chưa có repo-runtime.json) và chặn schemaVersion=99 với HTTP 409', async () => {
+    const home = makeTempHome()
+    // Simulate v1.2.11 data directory (workspace.config.json v2 + legacy timers.json, no repo-runtime.json)
+    fs.writeFileSync(path.join(home, 'data', 'timers.json'), JSON.stringify({ schemaVersion: 1, items: [] }))
+
+    assert.equal(auditStorageSchemas(home).ok, true)
+    assert.deepEqual(readRepoRuntimeMap(path.join(home, 'data', 'repo-runtime.json')), {})
+
+    // Now simulate downgrade against future v99 repo-runtime.json
+    const rtPath = path.join(home, 'data', 'repo-runtime.json')
+    fs.writeFileSync(rtPath, JSON.stringify({ schemaVersion: 99, repos: {} }))
+
+    const audit = auditStorageSchemas(home)
+    assert.equal(audit.ok, false)
+    assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/repo-runtime.json' && c.foundVersion === 99), true)
+
+    assert.throws(() => readRepoRuntimeMap(rtPath), SchemaVersionTooNewError)
+
+    process.env.DEV_ORCHESTRATOR_HOME = home
+    process.env.DEV_ORCHESTRATOR_SKIP_LEGACY_MIGRATION = 'true'
+    reloadConfig({ homeDir: home, migrateLegacy: false })
+
+    // Verify workspace.config.json stays schemaVersion=2 without runtime fields
+    const wsRaw = JSON.parse(fs.readFileSync(path.join(home, 'workspace.config.json'), 'utf8')) as {
+      schemaVersion: number
+      repos?: Array<Record<string, unknown>>
+    }
+    assert.equal(wsRaw.schemaVersion, 2)
+    assert.equal((wsRaw.repos ?? []).every((repo) => !('runtime' in repo)), true)
+    const { app } = createApp()
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s))
+    })
+    try {
+      const addr = server.address() as { port: number }
+      const blocked = await fetch(`http://127.0.0.1:${addr.port}/api/setup/repos-runtime`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repos: [{ id: 'be', runtime: { role: 'backend' } }] }),
+      })
+      assert.equal(blocked.status, 409)
+      const body = (await blocked.json()) as { code: string }
+      assert.equal(body.code, 'SCHEMA_VERSION_TOO_NEW')
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }

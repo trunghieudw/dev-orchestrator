@@ -1,5 +1,5 @@
 import { buildBranchSlug } from '../../../server/src/utils/slugify'
-import type { BranchType, SuggestedRepo, TaskContext } from '../types'
+import type { BranchType, RepoRuntimeConfig, SuggestedRepo, TaskContext } from '../types'
 
 export type RepoForm = {
   id: string
@@ -16,6 +16,8 @@ export type RepoForm = {
   defaultBaseBranch: string
   /** Nhánh `origin/*` đã có trên máy để gợi ý. */
   remoteBranches: string[]
+  /** Cấu hình Runtime (build/test/start/healthUrl) của repo. */
+  runtime?: RepoRuntimeConfig
 }
 
 const BRANCH_PREFIX_RE = /^(feature|bugfix|hotfix)\//
@@ -44,6 +46,7 @@ export function toRepoForm(repo: SuggestedRepo, fallbackType: BranchType, sugges
     baseBranch: defaultBaseBranch,
     defaultBaseBranch,
     remoteBranches: repo.remoteBranches ?? [],
+    runtime: repo.runtime,
   }
 }
 
@@ -73,6 +76,7 @@ export function mergeRepoForms(
       baseBranch: untouched ? nextDefault : existing.baseBranch,
       defaultBaseBranch: nextDefault,
       remoteBranches: repo.remoteBranches ?? existing.remoteBranches,
+      runtime: repo.runtime ?? existing.runtime,
     }
   })
 }
@@ -307,4 +311,74 @@ export function updateRepoFormAt(
   updater: (repo: RepoForm) => RepoForm,
 ): RepoForm[] {
   return current.map((item, idx) => (idx === index ? updater(item) : item))
+}
+
+/** Đánh giá độ đầy đủ hồ sơ Runtime của một repo để hiển thị badge trong TaskPackBuilder. */
+export function repoRuntimeCompleteness(runtime?: RepoRuntimeConfig): 'complete' | 'partial' | 'missing' {
+  if (!runtime) return 'missing'
+  const hasBuild = Boolean(runtime.buildCmd?.trim())
+  const hasTest = Boolean(runtime.testCmd?.trim())
+  const hasStart = Boolean(runtime.startCmd?.trim())
+  if (hasBuild && hasTest && hasStart) return 'complete'
+  if (hasBuild || hasTest || hasStart || runtime.healthUrl?.trim() || runtime.role) return 'partial'
+  return 'missing'
+}
+
+/** Nhận diện task dạng Bug / Re-open để tự đề xuất chế độ Prompt Nghiêm ngặt (khớp logic server). */
+export function isBugLikeIssueClient(issue: { issueType?: string; status?: string; summary?: string }): boolean {
+  const haystack = `${issue.issueType ?? ''} ${issue.status ?? ''} ${issue.summary ?? ''}`
+  return /\b(?:bug|defect|hotfix|re-?open(?:ed)?)\b|\[bug\]|\[re-?open\]|lỗi/i.test(haystack)
+}
+
+/** Trích xuất nhanh danh sách tiêu chí checklist từ mô tả Jira / Ghi chú task. */
+export function extractAcceptanceCriteriaFromText(sources: ReadonlyArray<string>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const source of sources) {
+    for (const rawLine of source.split(/\r?\n/)) {
+      const match = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(rawLine)
+      if (!match) continue
+      const clean = (match[1] ?? '').replace(/^\*\*([^*]+?)\s*:?\*\*:?\s*/, '$1: ').trim()
+      if (clean.length < 4 || clean.length > 350) continue
+      const key = clean.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(clean)
+      if (out.length >= 20) return out
+    }
+  }
+  return out
+}
+
+/** Loại bỏ trường rỗng khỏi RepoRuntimeConfig trước khi lưu. */
+export function cleanRepoRuntimeDraft(runtime?: RepoRuntimeConfig): RepoRuntimeConfig | undefined {
+  if (!runtime) return undefined
+  const out: RepoRuntimeConfig = {}
+  if (runtime.role) out.role = runtime.role
+  if (runtime.stack) out.stack = runtime.stack
+  if (runtime.packageManager) out.packageManager = runtime.packageManager
+  if (runtime.startupProjectPath?.trim()) out.startupProjectPath = runtime.startupProjectPath.trim()
+  if (runtime.launchProfile?.trim()) out.launchProfile = runtime.launchProfile.trim()
+  if (runtime.proxyConfigPath?.trim()) out.proxyConfigPath = runtime.proxyConfigPath.trim()
+  if (typeof runtime.hasUnitTests === 'boolean') out.hasUnitTests = runtime.hasUnitTests
+  if (runtime.buildCmd?.trim()) out.buildCmd = runtime.buildCmd.trim()
+  if (runtime.testCmd?.trim()) out.testCmd = runtime.testCmd.trim()
+  if (runtime.startCmd?.trim()) out.startCmd = runtime.startCmd.trim()
+  if (runtime.healthUrl?.trim()) out.healthUrl = runtime.healthUrl.trim()
+  if (typeof runtime.readyTimeoutSec === 'number' && Number.isFinite(runtime.readyTimeoutSec)) {
+    out.readyTimeoutSec = runtime.readyTimeoutSec
+  }
+  if (runtime.notes?.trim()) out.notes = runtime.notes.trim()
+  if (runtime.mobile) {
+    const mobile: NonNullable<RepoRuntimeConfig['mobile']> = {}
+    if (runtime.mobile.platform) mobile.platform = runtime.mobile.platform
+    if (runtime.mobile.avdName?.trim()) mobile.avdName = runtime.mobile.avdName.trim()
+    if (runtime.mobile.appId?.trim()) mobile.appId = runtime.mobile.appId.trim()
+    if (runtime.mobile.uiTestTool) mobile.uiTestTool = runtime.mobile.uiTestTool
+    const ports = (runtime.mobile.reversePorts ?? [])
+      .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
+    if (ports.length > 0) mobile.reversePorts = [...new Set(ports)]
+    if (Object.keys(mobile).length > 0) out.mobile = mobile
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
