@@ -269,3 +269,42 @@ export function pruneCollapsedRepoDrafts(
   }
   return next
 }
+
+/** Sinh mã repo ID mặc định (`repo-1`, `repo-2`, ...) không bao giờ trùng với các repo đang có. */
+export function nextUniqueRepoId(repos: ReadonlyArray<{ id: string }>): string {
+  const used = new Set(
+    repos.map((repo) => repo.id.trim().toLowerCase()).filter(Boolean),
+  )
+  let seq = repos.length + 1
+  while (used.has(`repo-${seq}`)) seq += 1
+  return `repo-${seq}`
+}
+
+/** Trả về tập hợp mã `id` (chuẩn hóa lowercase) đang xuất hiện từ 2 lần trở lên. */
+export function findDuplicateRepoIds(repos: ReadonlyArray<{ id: string }>): Set<string> {
+  const counts = new Map<string, number>()
+  for (const repo of repos) {
+    const key = repo.id.trim().toLowerCase()
+    if (!key) continue
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const duplicates = new Set<string>()
+  for (const [key, count] of counts.entries()) {
+    if (count > 1) duplicates.add(key)
+  }
+  return duplicates
+}
+
+/** Tạo key render/state duy nhất cho mỗi dòng repo trong TaskPackBuilder (an toàn kể cả khi draft cũ bị trùng `id`). */
+export function repoRowKey(repo: Pick<RepoForm, 'id'>, index: number): string {
+  return `${repo.id}::${index}`
+}
+
+/** Cập nhật đúng 1 dòng repo theo vị trí `index`, không làm ảnh hưởng dòng khác nếu trùng `id`. */
+export function updateRepoFormAt(
+  current: RepoForm[],
+  index: number,
+  updater: (repo: RepoForm) => RepoForm,
+): RepoForm[] {
+  return current.map((item, idx) => (idx === index ? updater(item) : item))
+}

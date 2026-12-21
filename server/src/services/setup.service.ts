@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   CURRENT_SCHEMA_VERSION,
   WORKSPACE_SCHEMA_VERSION,
+  findDuplicateRepoId,
   getConfig,
   migrateWorkspaceConfig,
   reloadConfig,
@@ -249,6 +250,13 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
     const currentWorkspaceRaw = (await fs.readFile(path.join(rootDir, 'workspace.config.json'), 'utf8')).replace(/^\uFEFF/, '')
     const parsedWorkspace = JSON.parse(currentWorkspaceRaw) as unknown
     const { config: currentWorkspace } = migrateWorkspaceConfig(parsedWorkspace)
+
+    if (input.repos && input.repos.length > 0) {
+      const dup = findDuplicateRepoId(input.repos)
+      if (dup) {
+        throw new Error(`Mã Repo ID "${dup}" bị trùng — mỗi Git repo cần một ID duy nhất.`)
+      }
+    }
 
     const nextWorkspace = workspaceSchema.parse({
       schemaVersion: WORKSPACE_SCHEMA_VERSION,

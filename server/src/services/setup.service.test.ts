@@ -184,4 +184,28 @@ describe('setup.service', () => {
     const badScheme = await testJiraSetup({ baseUrl: 'file:///etc/passwd', pat: 'explicit-token' })
     assert.equal(badScheme.ok, false)
   })
+
+  it('rejects saving repos with duplicate IDs', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-dup-id-'))
+    tempDirs.push(dir)
+    process.env.DEV_ORCHESTRATOR_HOME = dir
+    setSetupRootForTests(dir)
+
+    await fs.writeFile(path.join(dir, '.env'), 'PORT=3456\nJIRA_PAT=pat\nCONFLUENCE_PAT=cpat\n', 'utf8')
+    await fs.writeFile(path.join(dir, 'workspace.config.json'), JSON.stringify(WORKSPACE_SAMPLE, null, 2), 'utf8')
+
+    await assert.rejects(
+      () =>
+        saveSetup({
+          jiraBaseUrl: 'https://jira.example.local',
+          confluenceBaseUrl: 'https://confluence.example.local',
+          allowSelfSignedSsl: true,
+          repos: [
+            { id: 'be', name: 'be-1', path: '/tmp/be-1', matchKeywords: ['[BE]'] },
+            { id: 'BE', name: 'be-2', path: '/tmp/be-2', matchKeywords: ['[BE]'] },
+          ],
+        }),
+      /trùng/i,
+    )
+  })
 })
