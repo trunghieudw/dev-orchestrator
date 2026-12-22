@@ -6,6 +6,7 @@ import { formatRelativeUpdateTime, resolveAboutUpdateCheckOutcome } from '../uti
 import type { DailyConfig, LeaderCapabilities } from '../types'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 import { LeaderSettingsSection } from './LeaderSettingsSection'
+import { RepoRuntimeSettingsSection } from './RepoRuntimeSettingsSection'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 
@@ -32,7 +33,7 @@ type SettingRowItem = {
 
 const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 
-type SettingsTab = 'logwork' | 'sync' | 'leader'
+type SettingsTab = 'logwork' | 'sync' | 'repos' | 'leader'
 
 const SETTINGS_TAB_KEY = 'orchestrator-settings-tab'
 
@@ -48,6 +49,11 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: s
     subtitle: 'Theo dõi thay đổi trên Jira, chu kỳ đồng bộ ngầm và thông báo Windows.',
   },
   {
+    id: 'repos',
+    label: 'Repo & AI Runtime',
+    subtitle: 'Cấu hình lệnh Build / Unit Test / Start / Health URL cho kickoff-prompt tự kiểm thử.',
+  },
+  {
     id: 'leader',
     label: 'Leader Mode',
     subtitle: 'Quản lý Team Hub, thành viên nhóm, nguồn BA và ngưỡng cảnh báo.',
@@ -58,7 +64,7 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: s
 function readStoredTab(): SettingsTab {
   try {
     const raw = localStorage.getItem(SETTINGS_TAB_KEY)
-    if (raw === 'sync' || raw === 'leader') return raw
+    if (raw === 'sync' || raw === 'repos' || raw === 'leader') return raw
     return 'logwork'
   } catch {
     return 'logwork'
@@ -576,6 +582,14 @@ export function AutoConfigSettingsPage({
                 </section>
               </>
             ) : null}
+          </div>
+          <div
+            id="settings-panel-repos"
+            role="tabpanel"
+            hidden={tab !== 'repos'}
+            className={tab === 'repos' ? 'settings-panel-active' : undefined}
+          >
+            <RepoRuntimeSettingsSection reloadKey={reloadKey} onNotify={onNotify} />
           </div>
           <div
             id="settings-panel-leader"

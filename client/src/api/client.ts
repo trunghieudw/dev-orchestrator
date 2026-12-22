@@ -52,7 +52,10 @@ import type {
   NotePatch,
   PackResult,
   PickAndStartResult,
+  PromptProfile,
   QaHandoffReport,
+  RepoRuntimeConfig,
+  RepoRuntimeDetectionResult,
   SaveBreakdownPromptResult,
   SchedulerStatus,
   SetupRepoConfig,
@@ -68,6 +71,7 @@ import type {
   SubtaskCreateMeta,
   SwaggerDiscoveryResponse,
   TaskApiSuite,
+  VerificationReportSummary,
   TaskAuditDetail,
   TaskAuditSummary,
   TaskCommitsResponse,
@@ -247,10 +251,17 @@ export type GenerateBody = {
   jiraAttachments?: Array<{ id: string; filename: string; selected?: boolean }>
   specMarkdown?: string
   dryRun?: boolean
+  promptProfile?: PromptProfile
+  acceptanceCriteria?: string[]
 }
 
 export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
   return request('/api/task-pack/generate', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function getTaskPackVerificationReport(folderKey: string): Promise<VerificationReportSummary> {
+  const params = new URLSearchParams({ folderKey })
+  return request(`/api/task-pack/verification-report?${params.toString()}`)
 }
 
 export function appendNoteToTaskPack(body: {
@@ -788,6 +799,16 @@ export function testConfluenceSetup(body: {
 
 export function validateSetupRepo(path: string): Promise<SetupRepoValidation> {
   return request('/api/setup/validate-repo', { method: 'POST', body: JSON.stringify({ path }) })
+}
+
+export function detectSetupRepoRuntime(path: string): Promise<RepoRuntimeDetectionResult> {
+  return request('/api/setup/detect-repo-runtime', { method: 'POST', body: JSON.stringify({ path }) })
+}
+
+export function saveReposRuntime(
+  repos: Array<{ id: string; runtime?: RepoRuntimeConfig | null }>,
+): Promise<SetupStatus> {
+  return request('/api/setup/repos-runtime', { method: 'PUT', body: JSON.stringify({ repos }) })
 }
 
 export function saveSetup(body: {

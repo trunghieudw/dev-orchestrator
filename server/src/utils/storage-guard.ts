@@ -21,6 +21,7 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'desktop-settings.json': DESKTOP_SETTINGS_SCHEMA_VERSION,
   'jira-sync.config.json': SUPPORTED_SCHEMA_VERSION,
   'jira-notifications.json': SUPPORTED_SCHEMA_VERSION,
+  'repo-runtime.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {

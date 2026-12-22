@@ -443,6 +443,127 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
 
       const unknownGet = await fetch(`${baseUrl}/api/non-existent-demo-endpoint`)
       assert.equal(unknownGet.status, 404)
+
+      // Self-Verifying Task Pack Prompt Engine & Verification Report in Demo Mode
+      const detectRes = await fetch(`${baseUrl}/api/setup/detect-repo-runtime`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'C:/Workspace/acme-core-api' }),
+      })
+      assert.equal(detectRes.status, 200)
+      const detectJson = (await detectRes.json()) as { exists: boolean; detected: { role: string } | null }
+      assert.equal(detectJson.exists, true)
+      assert.equal(detectJson.detected?.role, 'backend')
+
+      const packRes = await fetch(`${baseUrl}/api/task-pack/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issue: { key: 'ACME-1048', summary: 'Fix rounding error', issueType: 'Bug', status: 'Re-open' },
+          folderKey: 'ACME-1048',
+          confluenceDocs: [],
+          figmaUrls: [],
+          selectedRepos: [
+            { repoId: 'admin', branchName: 'bugfix/ACME-1048-ui', commitPrefix: '[ACME-1048]' },
+            { repoId: 'be', branchName: 'bugfix/ACME-1048-api', commitPrefix: '[ACME-1048]' },
+          ],
+          promptProfile: 'strict',
+          acceptanceCriteria: ['Rounding 0.335 -> 0.34'],
+          extraNotes: 'Test secret Bearer demo-leak-guard-9999',
+          dryRun: true,
+        }),
+      })
+      assert.equal(packRes.status, 200)
+      const packJson = (await packRes.json()) as {
+        kickoffMarkdown: string
+        promptProfile: string
+        bugReproEnforced: boolean
+        secretsRedacted: boolean
+      }
+      assert.equal(packJson.promptProfile, 'strict')
+      assert.equal(packJson.bugReproEnforced, true)
+      assert.equal(packJson.secretsRedacted, true)
+      assert.match(packJson.kickoffMarkdown, /Reproduce First/)
+      assert.equal(packJson.kickoffMarkdown.includes('demo-leak-guard-9999'), false)
+      assert.ok(
+        packJson.kickoffMarkdown.indexOf('acme-core-api (Backend)') <
+          packJson.kickoffMarkdown.indexOf('acme-admin-web (Frontend)'),
+      )
+
+      const reportPassRes = await fetch(`${baseUrl}/api/task-pack/verification-report?folderKey=ACME-1042`)
+      assert.equal(reportPassRes.status, 200)
+      const reportPassJson = (await reportPassRes.json()) as { exists: boolean; status: string; checkedCount: number; totalChecks: number }
+      assert.equal(reportPassJson.exists, true)
+      assert.equal(reportPassJson.status, 'PASS')
+      assert.equal(reportPassJson.checkedCount, 4)
+      assert.equal(reportPassJson.totalChecks, 4)
+
+      const reportPartialRes = await fetch(`${baseUrl}/api/task-pack/verification-report?folderKey=ACME-1048`)
+      assert.equal(reportPartialRes.status, 200)
+      const reportPartialJson = (await reportPartialRes.json()) as { exists: boolean; status: string }
+      assert.equal(reportPartialJson.exists, true)
+      assert.equal(reportPartialJson.status, 'PARTIAL')
+
+      const badReportRes = await fetch(`${baseUrl}/api/task-pack/verification-report?folderKey=../etc`)
+      assert.equal(badReportRes.status, 400)
+
+      // Mobile screenshot gallery & verification-asset endpoint in Demo Mode
+      const mobileDetectRes = await fetch(`${baseUrl}/api/setup/detect-repo-runtime`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'C:/Workspace/acme-flutter-mobile' }),
+      })
+      const mobileDetectJson = (await mobileDetectRes.json()) as { detected: { role: string; stack: string } | null }
+      assert.equal(mobileDetectJson.detected?.role, 'mobile')
+      assert.equal(mobileDetectJson.detected?.stack, 'flutter')
+
+      const reportWithShots = (await (
+        await fetch(`${baseUrl}/api/task-pack/verification-report?folderKey=ACME-1042`)
+      ).json()) as { screenshots: Array<{ filename: string; url: string }> }
+      assert.equal(reportWithShots.screenshots.length, 2)
+      assert.equal(reportWithShots.screenshots[0]?.filename, '01-initial.png')
+
+      const assetRes = await fetch(`${baseUrl}${reportWithShots.screenshots[0]!.url}`)
+      assert.equal(assetRes.status, 200)
+      assert.equal(assetRes.headers.get('content-type'), 'image/png')
+      assert.equal(assetRes.headers.get('x-content-type-options'), 'nosniff')
+      const pngBytes = Buffer.from(await assetRes.arrayBuffer())
+      assert.equal(pngBytes[0], 137)
+      assert.equal(pngBytes[1], 80)
+
+      const badAssetTraversal = await fetch(`${baseUrl}/api/task-pack/verification-asset?folderKey=ACME-1042&file=../spec.md`)
+      assert.equal(badAssetTraversal.status, 400)
+      const badAssetExt = await fetch(`${baseUrl}/api/task-pack/verification-asset?folderKey=ACME-1042&file=hack.svg`)
+      assert.equal(badAssetExt.status, 400)
+
+      // GET / PUT repo-runtimes aliases & .NET multi-candidate detection in Demo Mode
+      const dotnetDetectRes = await fetch(`${baseUrl}/api/setup/detect-repo-runtime`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'C:/Workspace/acme-dotnet-api' }),
+      })
+      const dotnetDetectJson = (await dotnetDetectRes.json()) as {
+        detected: { stack: string; launchProfile?: string } | null
+        candidates?: Array<{ projectPath: string }>
+      }
+      assert.equal(dotnetDetectJson.detected?.stack, 'dotnet')
+      assert.equal(dotnetDetectJson.candidates?.length, 2)
+
+      const putSingleRes = await fetch(`${baseUrl}/api/setup/repo-runtimes/be`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runtime: { role: 'backend', stack: 'dotnet', readyTimeoutSec: 55 } }),
+      })
+      assert.equal(putSingleRes.status, 200)
+
+      const getRuntimesRes = await fetch(`${baseUrl}/api/setup/repo-runtimes`)
+      assert.equal(getRuntimesRes.status, 200)
+      const getRuntimesJson = (await getRuntimesRes.json()) as {
+        schemaVersion: number
+        runtimes: Record<string, { readyTimeoutSec?: number }>
+      }
+      assert.equal(getRuntimesJson.schemaVersion, 1)
+      assert.equal(getRuntimesJson.runtimes.be?.readyTimeoutSec, 55)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

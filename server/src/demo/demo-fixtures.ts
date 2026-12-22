@@ -95,8 +95,35 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     aiTasksRoot: 'C:/Workspace/.ai/tasks',
     defaultBaseBranch: 'origin/staging',
     repos: [
-      { id: 'be', name: 'acme-core-api', path: 'C:/Workspace/acme-core-api', matchKeywords: ['[BE]', '[DEV][BE]', '[FS]'], baseBranch: 'origin/develop' },
-      { id: 'admin', name: 'acme-admin-web', path: 'C:/Workspace/acme-admin-web', matchKeywords: ['[FE]', '[DEV][FE]', '[FS]'] },
+      {
+        id: 'be',
+        name: 'acme-core-api',
+        path: 'C:/Workspace/acme-core-api',
+        matchKeywords: ['[BE]', '[DEV][BE]', '[FS]'],
+        baseBranch: 'origin/develop',
+        runtime: {
+          role: 'backend' as const,
+          buildCmd: 'npm run build',
+          testCmd: 'npm test',
+          startCmd: 'npm run dev',
+          healthUrl: 'http://127.0.0.1:3456/api/health',
+          readyTimeoutSec: 30,
+        },
+      },
+      {
+        id: 'admin',
+        name: 'acme-admin-web',
+        path: 'C:/Workspace/acme-admin-web',
+        matchKeywords: ['[FE]', '[DEV][FE]', '[FS]'],
+        runtime: {
+          role: 'frontend' as const,
+          buildCmd: 'npm run build',
+          testCmd: 'npm test',
+          startCmd: 'npm run dev',
+          healthUrl: 'http://127.0.0.1:5173',
+          readyTimeoutSec: 30,
+        },
+      },
     ],
   }
 
@@ -1225,6 +1252,14 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           exists: true,
           baseBranch: 'origin/develop',
           remoteBranches: ['origin/develop', 'origin/staging', 'origin/main', 'origin/release/2026.12'],
+          runtime: {
+            role: 'backend' as const,
+            buildCmd: 'npm run build',
+            testCmd: 'npm test',
+            startCmd: 'npm run dev',
+            healthUrl: 'http://127.0.0.1:3456/api/health',
+            readyTimeoutSec: 30,
+          },
         },
         {
           id: 'admin',
@@ -1239,6 +1274,14 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
           exists: true,
           baseBranch: 'origin/staging',
           remoteBranches: ['origin/develop', 'origin/staging', 'origin/main'],
+          runtime: {
+            role: 'frontend' as const,
+            buildCmd: 'npm run build',
+            testCmd: 'npm test',
+            startCmd: 'npm run dev',
+            healthUrl: 'http://127.0.0.1:5173',
+            readyTimeoutSec: 30,
+          },
         },
       ],
       confluencePages: [

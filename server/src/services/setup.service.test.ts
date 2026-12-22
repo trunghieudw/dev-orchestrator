@@ -7,12 +7,14 @@ import { resetConfigCacheForTests } from '../config'
 import {
   getSetupStatus,
   maskSecret,
+  saveReposRuntime,
   saveSetup,
   setSetupRootForTests,
   testConfluenceSetup,
   testJiraSetup,
   upsertEnvText,
 } from './setup.service'
+import { detectRepoRuntime } from './repo-runtime.service'
 
 const WORKSPACE_SAMPLE = {
   jiraBaseUrl: 'https://jira.example.local',
@@ -206,6 +208,109 @@ describe('setup.service', () => {
           ],
         }),
       /trùng/i,
+    )
+  })
+
+  it('auto-detects package.json (FE/BE + pnpm) and .csproj without executing shell commands', async () => {
+    const feDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-fe-'))
+    const beDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-be-'))
+    const csDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rt-cs-'))
+    tempDirs.push(feDir, beDir, csDir)
+
+    await fs.writeFile(path.join(feDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n', 'utf8')
+    await fs.writeFile(
+      path.join(feDir, 'package.json'),
+      JSON.stringify({
+        scripts: { dev: 'vite', build: 'vite build', test: 'vitest run' },
+        dependencies: { react: '^18.3.0' },
+        devDependencies: { vite: '^6.0.0' },
+      }),
+      'utf8',
+    )
+    const feRes = detectRepoRuntime(feDir)
+    assert.equal(feRes.exists, true)
+    assert.equal(feRes.source, 'package.json')
+    assert.equal(feRes.detected?.role, 'frontend')
+    assert.equal(feRes.detected?.stack, 'react-vite')
+    assert.equal(feRes.detected?.buildCmd, 'pnpm run build')
+    assert.equal(feRes.detected?.testCmd, 'npx vitest run')
+    assert.equal(feRes.detected?.startCmd, 'pnpm run dev')
+    assert.equal(feRes.detected?.healthUrl, 'http://localhost:5173')
+
+    await fs.writeFile(
+      path.join(beDir, 'package.json'),
+      JSON.stringify({
+        scripts: { start: 'node dist/index.js', build: 'tsc', test: 'echo "Error: no test specified" && exit 1' },
+        dependencies: { express: '^4.21.0' },
+      }),
+      'utf8',
+    )
+    const beRes = detectRepoRuntime(beDir)
+    assert.equal(beRes.detected?.role, 'backend')
+    assert.equal(beRes.detected?.buildCmd, 'npm run build')
+    assert.equal(beRes.detected?.testCmd, undefined)
+    assert.equal(beRes.detected?.startCmd, 'npm start')
+
+    await fs.mkdir(path.join(csDir, 'src', 'OrderApi'), { recursive: true })
+    await fs.writeFile(path.join(csDir, 'src', 'OrderApi', 'OrderApi.csproj'), '<Project Sdk="Microsoft.NET.Sdk.Web" />', 'utf8')
+    const csRes = detectRepoRuntime(csDir)
+    assert.equal(csRes.exists, true)
+    assert.equal(csRes.detected?.role, 'backend')
+    assert.equal(csRes.detected?.stack, 'dotnet')
+    assert.equal(csRes.detected?.hasUnitTests, false)
+    assert.equal(csRes.detected?.buildCmd, 'dotnet build "src/OrderApi/OrderApi.csproj"')
+    assert.equal(csRes.detected?.testCmd, undefined)
+    assert.equal(csRes.detected?.startCmd, 'dotnet run --project "src/OrderApi/OrderApi.csproj" --no-launch-browser')
+  })
+
+  it('keeps legacy workspace configs without runtime valid and updates only runtime via saveReposRuntime', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-runtime-'))
+    tempDirs.push(dir)
+    process.env.DEV_ORCHESTRATOR_HOME = dir
+    setSetupRootForTests(dir)
+
+    await fs.writeFile(path.join(dir, '.env'), 'PORT=3456\nJIRA_PAT=keep-secret-pat\n', 'utf8')
+    await fs.writeFile(path.join(dir, 'workspace.config.json'), JSON.stringify(WORKSPACE_SAMPLE, null, 2), 'utf8')
+
+    const initial = await getSetupStatus()
+    assert.equal(initial.repos[0]?.runtime, undefined)
+
+    const updated = await saveReposRuntime([
+      {
+        id: 'be',
+        runtime: {
+          role: 'backend',
+          buildCmd: 'npm run build',
+          testCmd: 'npm test',
+          startCmd: 'npm run dev',
+          healthUrl: 'http://127.0.0.1:3456/api/health',
+          readyTimeoutSec: 45,
+        },
+      },
+    ])
+    assert.equal(updated.repos[0]?.runtime?.role, 'backend')
+    assert.equal(updated.repos[0]?.runtime?.readyTimeoutSec, 45)
+    assert.equal(await fs.readFile(path.join(dir, '.env'), 'utf8'), 'PORT=3456\nJIRA_PAT=keep-secret-pat\n')
+
+    // Confirm workspace.config.json stays untouched (no runtime field) and data/repo-runtime.json holds schemaVersion=1
+    const persistedWorkspace = JSON.parse(await fs.readFile(path.join(dir, 'workspace.config.json'), 'utf8')) as {
+      repos: Array<Record<string, unknown>>
+    }
+    assert.equal('runtime' in persistedWorkspace.repos[0]!, false)
+    const persistedRuntime = JSON.parse(await fs.readFile(path.join(dir, 'data', 'repo-runtime.json'), 'utf8')) as {
+      schemaVersion: number
+      repos: Record<string, { role: string; readyTimeoutSec: number }>
+    }
+    assert.equal(persistedRuntime.schemaVersion, 1)
+    assert.equal(persistedRuntime.repos.be?.role, 'backend')
+    assert.equal(persistedRuntime.repos.be?.readyTimeoutSec, 45)
+
+    // Rejects unsafe healthUrl and out-of-range timeout
+    await assert.rejects(() =>
+      saveReposRuntime([{ id: 'be', runtime: { healthUrl: 'file:///etc/passwd' } }]),
+    )
+    await assert.rejects(() =>
+      saveReposRuntime([{ id: 'be', runtime: { readyTimeoutSec: 999 } }]),
     )
   })
 })

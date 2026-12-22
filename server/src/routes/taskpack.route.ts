@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { Router } from 'express'
 import { z } from 'zod'
 import { ApiError } from '../utils/http'
@@ -6,6 +7,8 @@ import {
   generateTaskPack,
   markBreakdownSyncApplied,
   readBreakdownSyncState,
+  readVerificationReport,
+  resolveVerificationScreenshotPath,
   saveBreakdownPromptFile,
 } from '../services/taskpack.service'
 import { fetchPageAsMarkdown } from '../services/confluence.service'
@@ -71,6 +74,8 @@ const generateSchema = z.object({
     .optional(),
   specMarkdown: z.string().max(2_000_000).optional(),
   dryRun: z.boolean().optional(),
+  promptProfile: z.enum(['light', 'standard', 'strict']).optional(),
+  acceptanceCriteria: z.array(z.string().trim().max(400)).max(30).optional(),
 })
 
 confluenceRouter.post('/preview', async (req, res, next) => {
@@ -164,6 +169,54 @@ taskpackRouter.post('/breakdown-sync/applied', async (req, res, next) => {
   }
 })
 
+taskpackRouter.get('/verification-report', (req, res, next) => {
+  try {
+    const query = z
+      .object({
+        folderKey: z.string().trim().min(1).max(40),
+      })
+      .parse(req.query ?? {})
+    res.json(readVerificationReport(query.folderKey))
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Tham số folderKey không hợp lệ', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
+taskpackRouter.get('/verification-asset', (req, res, next) => {
+  try {
+    const query = z
+      .object({
+        folderKey: z.string().trim().min(1).max(40),
+        file: z.string().trim().min(1).max(160),
+      })
+      .parse(req.query ?? {})
+    const resolved = resolveVerificationScreenshotPath(query.folderKey, query.file)
+    if (!fs.existsSync(resolved.filePath)) {
+      next(new ApiError(404, 'Không tìm thấy ảnh screenshot bằng chứng'))
+      return
+    }
+    const stat = fs.statSync(resolved.filePath)
+    if (!stat.isFile() || stat.size > 15 * 1024 * 1024) {
+      next(new ApiError(404, 'Ảnh screenshot không hợp lệ hoặc vượt quá 15 MB'))
+      return
+    }
+    res.setHeader('Content-Type', resolved.mimeType)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Cache-Control', 'no-store')
+    res.sendFile(resolved.filePath)
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Tham số ảnh screenshot không hợp lệ', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
 taskpackRouter.post('/generate', async (req, res, next) => {
   try {
     const body = generateSchema.parse(req.body)
@@ -182,6 +235,8 @@ taskpackRouter.post('/generate', async (req, res, next) => {
       jiraAttachments: body.jiraAttachments,
       specMarkdown: body.specMarkdown,
       dryRun: body.dryRun,
+      promptProfile: body.promptProfile,
+      acceptanceCriteria: body.acceptanceCriteria,
     })
     res.json(result)
   } catch (error) {

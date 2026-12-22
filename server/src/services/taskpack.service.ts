@@ -1,13 +1,15 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { getConfig, normalizeIssueKey } from '../config'
+import { getConfig, normalizeIssueKey, type RepoConfig, type RepoRuntimeConfig } from '../config'
 import { getBuildInfo } from '../utils/build-info'
 import { collectRuntimeSecretsList } from '../utils/diagnostics'
 import { isValidBaseRef, resolveRepoBaseBranch } from '../utils/git-ref'
 import { ApiError } from '../utils/http'
 import { writeTextAtomic } from '../utils/json-file'
 import { redactText } from '../utils/secret-guard'
+import { SchemaVersionTooNewError } from '../utils/storage-guard'
+import { attachRepoRuntimes } from './repo-runtime-store'
 import { fetchJiraAttachmentBinary } from './jira.service'
 
 export type PackIssue = {
@@ -40,6 +42,14 @@ export type SelectedJiraAttachment = {
   selected?: boolean
 }
 
+export type PromptProfile = 'light' | 'standard' | 'strict'
+
+export const PROMPT_PROFILE_LABELS: Record<PromptProfile, string> = {
+  light: 'Nhanh — Build & Kiểm tra hiển thị',
+  standard: 'Chuẩn — Tự Start, Tự Test & Tự Sửa 5 pha',
+  strict: 'Nghiêm ngặt — Repro & Edge Cases',
+}
+
 export type TaskPackInput = {
   issue: PackIssue
   parent?: PackIssue | null
@@ -52,6 +62,8 @@ export type TaskPackInput = {
   jiraAttachments?: SelectedJiraAttachment[]
   specMarkdown?: string
   dryRun?: boolean
+  promptProfile?: PromptProfile
+  acceptanceCriteria?: string[]
 }
 
 export type TaskPackResult = {
@@ -64,6 +76,49 @@ export type TaskPackResult = {
   wrote: boolean
   savedAssets?: string[]
   warnings?: string[]
+  promptProfile?: PromptProfile
+  bugReproEnforced?: boolean
+  secretsRedacted?: boolean
+}
+
+export type RepoWithRuntime = RepoConfig & {
+  runtime?: RepoRuntimeConfig
+}
+
+export type RenderKickoffOptions = {
+  reposOverride?: RepoWithRuntime[]
+  aiTasksRootOverride?: string
+  runtimeSecretsOverride?: readonly string[]
+}
+
+export type VerificationReportStatus = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'UNKNOWN'
+
+export type VerificationReportSections = {
+  build: boolean
+  test: boolean
+  runtime: boolean
+  edgeCases: boolean
+  bugsFixed: boolean
+}
+
+export type VerificationScreenshotItem = {
+  filename: string
+  label: string
+  url: string
+}
+
+export type VerificationReportSummary = {
+  folderKey: string
+  exists: boolean
+  path: string
+  status: VerificationReportStatus | null
+  updatedAt: string | null
+  checkedCount: number
+  totalChecks: number
+  sections: VerificationReportSections
+  screenshots: VerificationScreenshotItem[]
+  previewMarkdown: string | null
+  error: string | null
 }
 
 export type TaskPackIo = {
@@ -313,12 +368,148 @@ export function renderSpec(input: TaskPackInput, folderKey: string): string {
   return lines.join('\n')
 }
 
-export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBaseBranch: string): string {
-  const config = getConfig()
+export function isBugLikeIssue(issue: Pick<PackIssue, 'issueType' | 'status' | 'summary'>): boolean {
+  const haystack = `${issue.issueType ?? ''} ${issue.status ?? ''} ${issue.summary ?? ''}`
+  return /\b(?:bug|defect|hotfix|re-?open(?:ed)?)\b|\[bug\]|\[re-?open\]|lỗi/i.test(haystack)
+}
+
+function isMobileStack(stack?: RepoRuntimeConfig['stack']): boolean {
+  return (
+    stack === 'flutter' ||
+    stack === 'react-native' ||
+    stack === 'expo' ||
+    stack === 'dotnet-maui' ||
+    stack === 'android-native'
+  )
+}
+
+function inferRepoStartupOrder(repo: { repoId: string; repoName: string; runtime?: RepoRuntimeConfig }): number {
+  const role = repo.runtime?.role
+  if (role === 'backend') return 0
+  if (role === 'fullstack') return 1
+  if (role === 'frontend') return 2
+  if (role === 'mobile' || isMobileStack(repo.runtime?.stack)) return 3
+  if (role === 'other') return 4
+  const label = `${repo.repoId} ${repo.repoName}`.toLowerCase()
+  if (/\b(?:be|api|backend|server|svc|service)\b|-be\b/.test(label)) return 0
+  if (/\b(?:fe|web|admin|client|frontend|portal|ui)\b|-fe\b/.test(label)) return 2
+  if (/\b(?:mobile|android|flutter|maui|expo)\b|-mobile\b|-app\b/.test(label)) return 3
+  return 4
+}
+
+export function sortReposForStartup<T extends { repoId: string; repoName: string; runtime?: RepoRuntimeConfig }>(
+  repos: readonly T[],
+): T[] {
+  return repos
+    .map((repo, index) => ({ repo, index, weight: inferRepoStartupOrder(repo) }))
+    .sort((a, b) => (a.weight !== b.weight ? a.weight - b.weight : a.index - b.index))
+    .map((entry) => entry.repo)
+}
+
+function roleLabel(
+  role?: RepoRuntimeConfig['role'],
+  repoId = '',
+  repoName = '',
+  stack?: RepoRuntimeConfig['stack'],
+): string {
+  if (role === 'backend') return stack ? `Backend (${stack})` : 'Backend'
+  if (role === 'frontend') return stack ? `Frontend (${stack})` : 'Frontend'
+  if (role === 'fullstack') return stack ? `Fullstack (${stack})` : 'Fullstack'
+  if (role === 'mobile' || isMobileStack(stack)) return stack ? `Mobile (${stack})` : 'Mobile'
+  if (role === 'other') return 'Khác'
+  const weight = inferRepoStartupOrder({ repoId, repoName })
+  if (weight === 0) return 'Backend (gợi ý)'
+  if (weight === 2) return 'Frontend (gợi ý)'
+  if (weight === 3) return 'Mobile (gợi ý)'
+  return 'Chưa gắn vai trò'
+}
+
+function extractPortFromUrl(raw?: string): number | null {
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.port) {
+      const p = Number(parsed.port)
+      return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : null
+    }
+    if (parsed.protocol === 'http:') return 80
+    if (parsed.protocol === 'https:') return 443
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function sanitizeKickoffSecrets(
+  input: string,
+  runtimeSecrets: readonly string[] = collectRuntimeSecretsList(),
+): { text: string; redacted: boolean } {
+  if (!input) return { text: '', redacted: false }
+  const text = redactText(input, { runtimeSecrets, includeEmailsAndPaths: false })
+  return { text, redacted: text !== input }
+}
+
+function normalizeAcceptanceCriteria(criteria?: readonly string[]): string[] {
+  if (!Array.isArray(criteria)) return []
+  return criteria
+    .map((item) => item.replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
+    .filter(Boolean)
+    .slice(0, 30)
+}
+
+function buildKickoffPayload(
+  input: TaskPackInput,
+  folderKey: string,
+  defaultBaseBranch: string,
+  options: RenderKickoffOptions = {},
+): { markdown: string; profile: PromptProfile; bugReproEnforced: boolean; secretsRedacted: boolean } {
+  const runtimeSecrets = options.runtimeSecretsOverride ?? collectRuntimeSecretsList()
+  let secretsRedacted = false
+  const safe = (raw: string | undefined): string => {
+    const res = sanitizeKickoffSecrets(raw ?? '', runtimeSecrets)
+    if (res.redacted) secretsRedacted = true
+    return res.text
+  }
+
+  const profile: PromptProfile =
+    input.promptProfile === 'light' || input.promptProfile === 'strict' ? input.promptProfile : 'standard'
+  const isBug = isBugLikeIssue(input.issue)
+  const bugReproEnforced = profile === 'strict' && isBug
+
+  const configRepos: RepoWithRuntime[] = options.reposOverride ?? attachRepoRuntimes(getConfig().repos)
+  const aiTasksRoot = options.aiTasksRootOverride ?? getConfig().aiTasksRoot
+
   const repos = input.selectedRepos.map((item) => {
-    const repo = config.repos.find((entry) => entry.id === item.repoId)
+    const repo = configRepos.find((entry) => entry.id === item.repoId)
     const chosen = item.baseBranch?.trim()
     const repoBase = repo ? resolveRepoBaseBranch(repo, defaultBaseBranch) : defaultBaseBranch
+    const rt = repo?.runtime
+    const safeRuntime: RepoRuntimeConfig | undefined = rt
+      ? {
+          role: rt.role,
+          stack: rt.stack,
+          packageManager: rt.packageManager,
+          startupProjectPath: rt.startupProjectPath ? safe(rt.startupProjectPath) : undefined,
+          launchProfile: rt.launchProfile ? safe(rt.launchProfile) : undefined,
+          proxyConfigPath: rt.proxyConfigPath ? safe(rt.proxyConfigPath) : undefined,
+          hasUnitTests: rt.hasUnitTests,
+          buildCmd: rt.buildCmd ? safe(rt.buildCmd) : undefined,
+          testCmd: rt.testCmd ? safe(rt.testCmd) : undefined,
+          startCmd: rt.startCmd ? safe(rt.startCmd) : undefined,
+          healthUrl: rt.healthUrl ? safe(rt.healthUrl) : undefined,
+          readyTimeoutSec: rt.readyTimeoutSec ?? 30,
+          notes: rt.notes ? safe(rt.notes) : undefined,
+          mobile: rt.mobile
+            ? {
+                platform: rt.mobile.platform,
+                avdName: rt.mobile.avdName ? safe(rt.mobile.avdName) : undefined,
+                appId: rt.mobile.appId ? safe(rt.mobile.appId) : undefined,
+                uiTestTool: rt.mobile.uiTestTool,
+                reversePorts: rt.mobile.reversePorts,
+              }
+            : undefined,
+        }
+      : undefined
     return {
       repoId: item.repoId,
       repoName: repo?.name ?? item.repoId,
@@ -326,14 +517,34 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBa
       branchName: item.branchName.trim(),
       commitPrefix: item.commitPrefix.trim(),
       baseBranch: chosen && isValidBaseRef(chosen) ? chosen : repoBase,
+      runtime: safeRuntime,
     }
   })
+
+  const startupRepos = sortReposForStartup(repos)
+  const mobileRepos = startupRepos.filter(
+    (repo) => repo.runtime?.role === 'mobile' || isMobileStack(repo.runtime?.stack),
+  )
   const distinctBases = [...new Set(repos.map((repo) => repo.baseBranch))]
   const baseBranch = distinctBases.length === 1 ? distinctBases[0]! : defaultBaseBranch
-  const bothEnds = repos.some((repo) => repo.repoId === 'be') && repos.some((repo) => repo.repoId === 'admin' || repo.repoId === 'fe')
+  const bothEnds =
+    repos.some((repo) => inferRepoStartupOrder(repo) === 0 || repo.repoId === 'be') &&
+    repos.some((repo) => inferRepoStartupOrder(repo) === 2 || repo.repoId === 'admin' || repo.repoId === 'fe')
+
+  const criteria = normalizeAcceptanceCriteria(input.acceptanceCriteria).map((line) => safe(line))
+  const safeExtraNotes = safe(input.extraNotes?.trim())
+  const safeSummary = safe(input.issue.summary)
+  const safeParentSummary = safe(input.parent?.summary || '')
 
   const lines: string[] = []
   lines.push(`# Kickoff — ${folderKey}`)
+  lines.push('')
+  lines.push(`- **Chế độ kiểm chứng:** \`${profile}\` (${PROMPT_PROFILE_LABELS[profile]})`)
+  if (isBug) {
+    lines.push(
+      `- **Loại công việc:** \`Bug / Re-open\`${bugReproEnforced ? ' — **Bắt buộc Reproduce First** trước khi sửa code' : ''}`,
+    )
+  }
   lines.push('')
   lines.push('Đọc SSOT và chỉ lập kế hoạch. **STOP trước khi viết code.**')
   lines.push('')
@@ -341,7 +552,7 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBa
   lines.push('')
   lines.push(`@.ai/tasks/${folderKey}/spec.md`)
   lines.push('')
-  lines.push('Đường dẫn máy: `' + path.join(getConfig().aiTasksRoot, folderKey, 'spec.md') + '`')
+  lines.push('Đường dẫn máy: `' + path.join(aiTasksRoot, folderKey, 'spec.md') + '`')
   const { jiraAssets, pastedAssets } = buildAssetPlan(input)
   const totalImages = jiraAssets.length + pastedAssets.length
   if (totalImages > 0) {
@@ -369,6 +580,7 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBa
     lines.push('Cả BE và FE được chọn: mỗi repo một nhánh và một prefix commit riêng. Không dùng chung một key cho hai repo.')
     lines.push('')
   }
+
   lines.push('## Git')
   lines.push('')
   lines.push(`1. \`git fetch origin\``)
@@ -382,34 +594,312 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBa
   lines.push('5. **Chỉ giữ đúng file mình sửa:** tuyệt đối không `git add` file ngoài phạm vi task hoặc thư mục `.ai/`.')
   lines.push('6. **Protected branch & MR (`staging` → `develop`):** luôn push đúng nhánh (`git push -u origin <branchName>`) rồi tạo Merge Request (không push `<branch>:staging` hay `<branch>:develop`). Nếu sau khi code cần đưa vào `origin/develop`, kiểm tra trước `git log --oneline origin/develop..HEAD` và `git diff --name-only origin/develop...HEAD`; nếu thấy kéo theo commit/file thừa từ `staging`, tạo nhánh sạch từ `origin/develop` rồi `git cherry-pick <commit-của-mình>` để chỉ giữ duy nhất các file đã sửa.')
   lines.push('')
-  lines.push('## Quy trình 4 phase')
-  lines.push('')
-  lines.push('### Phase 1 — Quét domain')
-  lines.push('')
-  lines.push('Đọc spec. Scan đúng repo đã chọn. Lập bảng cross-check spec và code (gap).')
-  lines.push('')
-  lines.push('### Phase 2 — Quyết định')
-  lines.push('')
-  lines.push('Chốt quyết định kỹ thuật (D1, D2, …) trong `plan.md`. Ghi rõ giả định.')
-  lines.push('')
-  lines.push('### Phase 3 — Kế hoạch triển khai')
-  lines.push('')
-  lines.push('Chia việc theo repo. Mỗi mốc commit đúng cú pháp `[<KEY>] - <mô tả ngắn>` với KEY của repo đó.')
-  if (bothEnds) {
-    lines.push('BE và FE tách nhánh và prefix commit. BE trước, FE sau.')
-  }
-  if (repos.some((repo) => repo.repoId === 'be' || /-be\b|\bbackend\b/i.test(repo.repoName))) {
+
+  if (repos.length > 0 && profile !== 'light') {
     lines.push(
-      `Khi hoàn tất API BE, có thể xuất thêm file Postman Collection v2.1 tại \`.ai/tasks/${folderKey}/api-tests/${input.issue.key}.postman_collection.json\` (dùng \`{{baseUrl}}\` và \`{{accessToken}}\`, không hardcode token) để nạp thẳng vào tab **API Test & Postman**.`,
+      mobileRepos.length > 0
+        ? '## Hồ sơ Runtime (thứ tự khởi chạy: BE → Fullstack → FE → Mobile)'
+        : '## Hồ sơ Runtime (thứ tự khởi chạy: BE → Fullstack → FE)',
     )
+    lines.push('')
+    lines.push('| # | Repo | Vai trò | Build | Test | Start | Health URL | Timeout |')
+    lines.push('|---|------|---------|-------|------|-------|------------|---------|')
+    startupRepos.forEach((repo, idx) => {
+      const rt = repo.runtime
+      const testCell = rt?.testCmd
+        ? `\`${rt.testCmd}\``
+        : rt?.hasUnitTests === false
+          ? '_(chưa có test project)_'
+          : '_(tự dò manifest)_'
+      lines.push(
+        `| ${idx + 1} | ${repo.repoName} | ${roleLabel(rt?.role, repo.repoId, repo.repoName, rt?.stack)} | ${rt?.buildCmd ? `\`${rt.buildCmd}\`` : '_(tự dò manifest)_'} | ${testCell} | ${rt?.startCmd ? `\`${rt.startCmd}\`` : '_(tự dò manifest)_'} | ${rt?.healthUrl ? `\`${rt.healthUrl}\`` : '_(tự dò)_'} | ${rt?.readyTimeoutSec ?? 30}s |`,
+      )
+    })
+    lines.push('')
+    const reposWithNotes = startupRepos.filter((repo) => repo.runtime?.notes || repo.runtime?.proxyConfigPath)
+    if (reposWithNotes.length > 0) {
+      lines.push('**Lưu ý Runtime đã ghi nhận:**')
+      for (const repo of reposWithNotes) {
+        const parts: string[] = []
+        if (repo.runtime?.proxyConfigPath) parts.push(`proxy: \`${repo.runtime.proxyConfigPath}\``)
+        if (repo.runtime?.notes) parts.push(repo.runtime.notes)
+        lines.push(`- **${repo.repoName}:** ${parts.join(' · ')}`)
+      }
+      lines.push('')
+    }
   }
-  lines.push('')
-  lines.push('### Phase 4 — Dừng để duyệt')
-  lines.push('')
-  lines.push(`Viết \`plan.md\` tại \`.ai/tasks/${folderKey}/plan.md\`.`)
-  lines.push('')
-  lines.push('**STOP. Không viết code sản phẩm, không commit, không push** cho đến khi plan được duyệt.')
-  lines.push('')
+
+  if (criteria.length > 0) {
+    lines.push('## Tiêu chí test bắt buộc (Acceptance Criteria)')
+    lines.push('')
+    lines.push('Mọi dòng dưới đây phải được kiểm chứng thật ở Pha 4 và đánh dấu `[x]` kèm bằng chứng trong `verification-report.md`:')
+    lines.push('')
+    for (const line of criteria) {
+      lines.push(`- [ ] ${line}`)
+    }
+    lines.push('')
+  }
+
+  if (safeExtraNotes) {
+    lines.push('## Ghi chú kỹ thuật bổ sung (đã qua Secret Guard)')
+    lines.push('')
+    lines.push(safeExtraNotes)
+    lines.push('')
+  }
+
+  if (profile === 'light') {
+    lines.push('## Quy trình rút gọn (Nhanh — Light)')
+    lines.push('')
+    lines.push('### Phase 1 — Lập kế hoạch ngắn & Dừng duyệt')
+    lines.push('')
+    lines.push(`Đọc \`spec.md\`, chốt phạm vi tối thiểu (chỉ sửa đúng yêu cầu text/CSS/config nhỏ) trong \`.ai/tasks/${folderKey}/plan.md\`.`)
+    lines.push('**STOP. Không viết code sản phẩm, không commit, không push** cho đến khi plan được duyệt.')
+    lines.push('')
+    lines.push('### Phase 2 — Triển khai & Kiểm tra nhanh')
+    lines.push('')
+    if (repos.length === 0) {
+      lines.push('- Chạy build của repo liên quan và kiểm tra hiển thị trực quan.')
+    } else {
+      for (const repo of startupRepos) {
+        const buildHint = repo.runtime?.buildCmd ? `\`${repo.runtime.buildCmd}\`` : 'lệnh build trong manifest của repo'
+        const testHint = repo.runtime?.testCmd ? ` và \`${repo.runtime.testCmd}\`` : ''
+        lines.push(`- **${repo.repoName}:** chạy ${buildHint}${testHint} (exit code \`0\`) và kiểm tra hiển thị.`)
+      }
+    }
+    lines.push('')
+    lines.push('### Phase 3 — Ghi báo cáo bằng chứng')
+    lines.push('')
+    lines.push(`Ghi tóm tắt kết quả Build + kiểm tra hiển thị vào \`.ai/tasks/${folderKey}/verification-report.md\` (frontmatter \`status: PASS | PARTIAL | BLOCKED\`).`)
+    lines.push('')
+  } else {
+    lines.push('## Quy trình 5 pha khép kín (Self-Verifying Execution Protocol)')
+    lines.push('')
+    lines.push('### Phase 1 — Rà soát điểm nối (Seams & Failure Modes) & Lập `plan.md`')
+    lines.push('')
+    lines.push('1. Đọc `spec.md` và scan đúng các repo đã chọn. Lập bảng cross-check spec vs code (gap).')
+    lines.push('2. **Liệt kê tối thiểu 4 điểm dễ gãy (Failure Modes)** trước khi viết code: hợp đồng API BE–FE, đồng bộ state/cache, validation dữ liệu đầu vào, và edge cases (dữ liệu rỗng, ký tự đặc biệt, bấm đúp, lỗi mạng/HTTP 4xx–5xx).')
+    lines.push('3. Chốt quyết định kỹ thuật (D1, D2, …), giả định và kế hoạch từng repo (mỗi mốc commit đúng cú pháp `[<KEY>] - <mô tả ngắn>`).')
+    if (bothEnds) {
+      lines.push('4. BE và FE tách nhánh và prefix commit. BE trước, FE sau.')
+    }
+    if (repos.some((repo) => inferRepoStartupOrder(repo) === 0 || /-be\b|\bbackend\b/i.test(repo.repoName))) {
+      lines.push(
+        `- Khi hoàn tất API BE, có thể xuất thêm Postman Collection v2.1 tại \`.ai/tasks/${folderKey}/api-tests/${input.issue.key}.postman_collection.json\` (dùng \`{{baseUrl}}\` và \`{{accessToken}}\`, không hardcode token) để nạp thẳng vào tab **API Test & Postman**.`,
+      )
+    }
+    lines.push('')
+    lines.push(`Viết \`.ai/tasks/${folderKey}/plan.md\`.`)
+    lines.push('**STOP. Không viết code sản phẩm, không commit, không push** cho đến khi plan được duyệt.')
+    lines.push('')
+
+    if (bugReproEnforced) {
+      lines.push('### Bước bắt buộc (Strict + Bug/Re-open) — Reproduce First')
+      lines.push('')
+      lines.push('1. **Trước khi sửa code**, tự khởi chạy ứng dụng theo đúng thứ tự ở Hồ sơ Runtime.')
+      lines.push('2. Tái hiện lại đúng lỗi mô tả trong ticket (chụp/ghi lại request, response, log hoặc thông báo lỗi thực tế).')
+      lines.push('3. Ghi bằng chứng tái hiện vào mục **Reproduce First** trong `verification-report.md`.')
+      lines.push('4. Sau khi sửa xong, bắt buộc chạy lại **đúng kịch bản đó** để xác nhận lỗi đã biến mất hoàn toàn.')
+      lines.push('')
+    }
+
+    lines.push('### Phase 2 — Triển khai trọn vẹn & Unit Test (sau khi plan được duyệt)')
+    lines.push('')
+    lines.push('1. Sửa đầy đủ các lớp bị ảnh hưởng theo đúng `plan.md`.')
+    lines.push('2. Bổ sung unit test phủ trực tiếp các **Failure Modes** đã liệt kê ở Phase 1.')
+    lines.push('3. Không để TODO tạm, code giả, fallback che lỗi hoặc `catch` rỗng nuốt exception.')
+    lines.push('')
+
+    lines.push('### Phase 3 — Cổng tĩnh (Static Gate)')
+    lines.push('')
+    if (startupRepos.length === 0) {
+      lines.push('- Đọc manifest của repo liên quan (`package.json`, `*.csproj`, `pom.xml`, `build.gradle`), chạy đủ build & unit test, yêu cầu exit code `0`.')
+    } else {
+      for (const repo of startupRepos) {
+        const b = repo.runtime?.buildCmd ? `\`${repo.runtime.buildCmd}\`` : 'tự đọc manifest để chạy lệnh build'
+        const t = repo.runtime?.testCmd
+          ? `\`${repo.runtime.testCmd}\``
+          : repo.runtime?.hasUnitTests === false
+            ? '_(repo chưa có unit test project — KHÔNG bịa lệnh test; dồn kiểm thử sang Phase 4)_'
+            : 'tự đọc manifest để chạy unit test'
+        lines.push(`- **${repo.repoName}:** Build: ${b} · Test: ${t} (bắt buộc exit code \`0\`).`)
+      }
+    }
+    lines.push('')
+
+    lines.push('### Phase 4 — Tự Start & Tự kiểm thử Runtime (Self-Start & Self-Fix Loop)')
+    lines.push('')
+    lines.push('**Thứ tự khởi chạy an toàn (Windows / PowerShell):**')
+    startupRepos.forEach((repo, idx) => {
+      const rt = repo.runtime
+      const timeout = rt?.readyTimeoutSec ?? 30
+      const startText = rt?.startCmd ? `\`${rt.startCmd}\`` : 'đọc manifest (`package.json` / `*.csproj` / `pom.xml` / `build.gradle`) để chọn lệnh start local'
+      const healthText = rt?.healthUrl ? `\`${rt.healthUrl}\`` : 'endpoint health hoặc URL local của service'
+      lines.push(
+        `${idx + 1}. **${repo.repoName} (${roleLabel(rt?.role, repo.repoId, repo.repoName, rt?.stack)}):** Kiểm tra ${healthText} trước — nếu đã sống thì xác định xem có cần restart để nạp code mới không; nếu chưa chạy thì bật nền qua \`Start-Process ... -PassThru\` với ${startText}, lưu lại \`PID\`, và poll ${healthText} tối đa **${timeout}s**.`,
+      )
+    })
+    lines.push('')
+    const hasDotnetRepo = startupRepos.some(
+      (repo) =>
+        repo.runtime?.stack === 'dotnet' ||
+        /\bdotnet\b|\.csproj\b/i.test(`${repo.runtime?.buildCmd ?? ''} ${repo.runtime?.startCmd ?? ''}`),
+    )
+    const hasWebFeRepo = startupRepos.some(
+      (repo) =>
+        repo.runtime?.stack === 'angular' ||
+        repo.runtime?.stack === 'react-vite' ||
+        repo.runtime?.stack === 'react-cra' ||
+        repo.runtime?.stack === 'nextjs' ||
+        repo.runtime?.role === 'frontend',
+    )
+    const hasCraRepo = startupRepos.some((repo) => repo.runtime?.stack === 'react-cra')
+    const hasAngularRepo = startupRepos.some((repo) => repo.runtime?.stack === 'angular')
+    const hasHttpsLocalhost = startupRepos.some((repo) => /^https:\/\/(?:localhost|127\.0\.0\.1)/i.test(repo.runtime?.healthUrl ?? ''))
+
+    if (hasDotnetRepo || hasWebFeRepo || hasHttpsLocalhost) {
+      lines.push('**Luật Windows chống khóa file, watch mode & tự ký SSL:**')
+      if (hasDotnetRepo) {
+        lines.push('- **`.NET` (chống lỗi `MSB3027` / `CS2012`):** Bắt buộc tắt sạch tiến trình `dotnet` nền (`Stop-Process -Id <pid> -Force`) **TRƯỚC KHI** chạy lại `dotnet build` ở mỗi vòng tự sửa.')
+      }
+      if (hasDotnetRepo || hasHttpsLocalhost) {
+        lines.push('- **Self-signed SSL (`https://localhost`):** Khi poll healthcheck nội bộ có thể bỏ qua lỗi chứng chỉ tự ký (PowerShell `curl.exe -k -sSf <url>` hoặc `Invoke-WebRequest -SkipCertificateCheck`).')
+      }
+      if (hasWebFeRepo) {
+        lines.push(
+          `- **${hasAngularRepo ? 'Angular / React' : 'Frontend'}:** Cấm chạy test ở watch mode; kiểm tra proxy config khớp đúng cổng Backend; kiểm duyệt trình duyệt headless yêu cầu **0 \`console.error\`**, **0 uncaught \`pageerror\`**, **0 ${hasAngularRepo ? '`NG0xxx` / ' : ''}React error boundary crash**, **0 HTTP 4xx/5xx** ngoài dự kiến.`,
+        )
+      }
+      if (hasCraRepo) {
+        lines.push('- **`React CRA` trên PowerShell:** Đặt `$env:BROWSER="none"` trước khi chạy lệnh start để tránh tự mở tab trình duyệt và treo quy trình.')
+      }
+      lines.push('')
+    }
+
+    if (mobileRepos.length > 0) {
+      const reversePortSet = new Set<number>()
+      for (const repo of startupRepos) {
+        if (inferRepoStartupOrder(repo) <= 1) {
+          const port = extractPortFromUrl(repo.runtime?.healthUrl)
+          if (port && port !== 80 && port !== 443) reversePortSet.add(port)
+        }
+        for (const p of repo.runtime?.mobile?.reversePorts ?? []) reversePortSet.add(p)
+      }
+      const reversePorts = [...reversePortSet].sort((a, b) => a - b)
+
+      lines.push('#### Phase 4 — Nhánh Mobile (Auto-Boot Emulator → UI Driver → Vision Screenshot Audit)')
+      lines.push('')
+      lines.push('Thực thi sau khi các repo Backend (nếu có) đã sẵn sàng:')
+      lines.push('')
+      lines.push('**Bước 4.1 — Khởi chạy Emulator & Nối mạng Local:**')
+      lines.push('- Kiểm tra `adb devices`. Nếu chưa có thiết bị ở trạng thái `device`, tự bật AVD ở chế độ nền và lưu `PID`:')
+      for (const mRepo of mobileRepos) {
+        const avd = mRepo.runtime?.mobile?.avdName?.trim() || '<AVD_NAME>'
+        lines.push(`  - **${mRepo.repoName}:** \`Start-Process emulator -ArgumentList "-avd ${avd} -no-boot-anim" -PassThru\` → chờ \`adb wait-for-device\` và \`adb shell getprop sys.boot_completed\` trả về \`1\` (tối đa **${mRepo.runtime?.readyTimeoutSec ?? 90}s**).`)
+      }
+      if (reversePorts.length > 0) {
+        lines.push(`- Mở cầu nối mạng về API local trên máy dev: ${reversePorts.map((port) => `\`adb reverse tcp:${port} tcp:${port}\``).join(' · ')}.`)
+      } else {
+        lines.push('- Nếu app gọi Backend chạy local, chạy `adb reverse tcp:<bePort> tcp:<bePort>` trước khi mở app.')
+      }
+      lines.push('')
+      lines.push('**Bước 4.2 — Cài app, chạy luồng UI & bắt lỗi Runtime:**')
+      for (const mRepo of mobileRepos) {
+        const appId = mRepo.runtime?.mobile?.appId?.trim() || '<appId>'
+        const tool = mRepo.runtime?.mobile?.uiTestTool ?? 'maestro'
+        const toolHint =
+          tool === 'integration_test'
+            ? '`flutter test integration_test`'
+            : tool === 'uiautomator'
+              ? '`adb shell input` + `adb shell uiautomator dump`'
+              : tool === 'none'
+                ? 'thao tác trực tiếp qua `adb shell input`'
+                : 'flow Maestro `.maestro/*.yaml` (nếu có `maestro`, fallback `flutter test integration_test` / `adb shell uiautomator dump`)'
+        lines.push(`- **${mRepo.repoName}:** Khởi chạy bằng \`${mRepo.runtime?.startCmd || 'lệnh run android của repo'}\`; lọc \`adb logcat\` theo \`${appId}\` xác nhận **0 Fatal Exception**, **0 \`RenderFlex overflowed\` / \`FlutterError\`**, **0 \`RedBox\` / JS Exception**; chạy luồng UI thật bằng ${toolHint}.`)
+      }
+      lines.push('- Khi viết component/widget UI mới, bắt buộc gắn định danh kiểm thử ổn định (`Key`/`Semantics` cho Flutter, `testID` cho RN/Expo, `AutomationId` cho .NET MAUI, `contentDescription`/`id` cho Android Native).')
+      lines.push('')
+      lines.push('**Bước 4.3 — Chụp ảnh màn hình & Tự soi UI bằng Vision (Bắt buộc):**')
+      lines.push(`- Chụp từng trạng thái chính (màn đầu, có dữ liệu, trạng thái rỗng/lỗi, khi mở bàn phím nếu có form) vào \`.ai/tasks/${folderKey}/screenshots/<ten-man>.png\`:`)
+      lines.push(`  \`adb exec-out screencap -p > .ai/tasks/${folderKey}/screenshots/01-initial.png\` (kèm \`adb shell uiautomator dump\` nếu nghi ngờ tràn/che khuất).`)
+      lines.push(`- **Bắt buộc mở đọc trực tiếp từng file ảnh \`.png\` vừa chụp bằng khả năng Vision**, đối chiếu với ảnh thiết kế/lỗi trong \`.ai/tasks/${folderKey}/assets/\` và \`spec.md\`, kiểm tra: tràn chữ/khung, chồng phần tử, nút bị cắt hoặc bàn phím che, đè status/nav bar, lệch căn lề, sai màu hoặc thiếu trạng thái loading.`)
+      lines.push('- Nếu phát hiện bất kỳ lỗi UI nào dù unit/widget test đã PASS → coi là **FAIL** → sửa layout → hot reload / rebuild → chụp ảnh mới & soi lại (tối đa **3 vòng**).')
+      lines.push('')
+      lines.push('**Bước 4.4 — Đính kèm ảnh vào `verification-report.md` & Dọn dẹp:**')
+      lines.push('- Gắn đường dẫn ảnh tương đối (`![Màn hình X](./screenshots/01-man-x.png)`) kèm nhận xét từng màn hình trong `verification-report.md`.')
+      lines.push('- Tắt sạch tiến trình Metro / Flutter runner / watcher do phiên này bật. **Giữ nguyên máy ảo nếu đã chạy sẵn từ trước; chỉ tắt emulator nếu chính phiên này tự khởi động lên.**')
+      lines.push('')
+    }
+    lines.push('**Kiểm thử thật (không chỉ dựa vào mock):**')
+    lines.push('- Gọi API thật (**1 Happy Path + tối thiểu 2 ca Negative / Edge Cases** như dữ liệu rỗng, sai kiểu, trùng lặp, bấm đúp).')
+    lines.push('- Kiểm tra luồng UI thật (nếu có FE): xác nhận **0 `console.error`**, **0 uncaught `pageerror`**, **0 HTTP 4xx/5xx ngoài dự kiến**.')
+    if (criteria.length > 0) {
+      lines.push('- Xác minh từng dòng trong mục **Tiêu chí test bắt buộc** bên trên và ghi lại bằng chứng kết quả.')
+    }
+    lines.push('- **Vòng lặp tự sửa (tối đa 3 vòng):** Nếu bất kỳ kiểm tra nào lỗi → xác định nguyên nhân gốc → sửa code tận gốc (**cấm xóa test hoặc hạ điều kiện assert để ép pass**) → build lại → restart → kiểm lại từ **Phase 3**.')
+    lines.push('- **Bắt buộc dọn tiến trình:** Trước khi kết thúc, tắt sạch toàn bộ `PID` nền đã khởi tạo trong phiên (`Stop-Process -Id <pid> -Force` / dọn process con).')
+    lines.push('')
+
+    if (profile === 'strict') {
+      lines.push('### Self-Review Adversarial (Strict — bắt buộc trước Phase 5)')
+      lines.push('')
+      lines.push('Chạy `git diff` trên từng repo đã sửa và tự rà soát đối kháng:')
+      lines.push('- Có làm hỏng luồng cũ (regression) hay đụng file ngoài phạm vi không?')
+      lines.push('- Có lỗi timezone (`+0700` vs UTC), encoding tiếng Việt (UTF-8), hay thiếu null/undefined check không?')
+      lines.push('- Có gọi trùng API khi re-render, thiếu cleanup event listener/timer/subscription, hay memory leak không?')
+      lines.push('- Có lộ secret/token/PAT hoặc nuốt lỗi mà không thông báo rõ cho người dùng không?')
+      lines.push('')
+    }
+
+    lines.push('### Phase 5 — Ghi Bằng chứng (`verification-report.md`) — No Proof = Not Done')
+    lines.push('')
+    lines.push(`Ghi kết quả chạy thật vào \`.ai/tasks/${folderKey}/verification-report.md\` theo đúng cấu trúc dưới đây (nếu không thể tự start vì thiếu môi trường/DB/VPN, phải đặt \`status: BLOCKED\` hoặc \`PARTIAL\` và ghi rõ lý do — **cấm báo PASS khống**):`)
+    lines.push('')
+    lines.push('```markdown')
+    lines.push('---')
+    lines.push('status: PASS # PASS | PARTIAL | BLOCKED')
+    lines.push(`profile: ${profile}`)
+    lines.push(`issueKey: ${input.issue.key}`)
+    lines.push('updatedAt: <ISO-8601>')
+    lines.push('---')
+    lines.push('')
+    lines.push(`# Verification Report — ${input.issue.key}`)
+    lines.push('')
+    lines.push('## Build & Unit Test')
+    lines.push('| Repo | Build | Unit Test | Ghi chú |')
+    lines.push('|------|-------|-----------|---------|')
+    lines.push('| <repo> | PASS/FAIL | <pass>/<total> | |')
+    lines.push('')
+    lines.push('## Runtime Start & Healthcheck')
+    lines.push('- `<repo>`: URL `<healthUrl>` · thời gian ready `<s`s · đã tắt PID nền: `[x]`')
+    if (mobileRepos.length > 0) {
+      lines.push('')
+      lines.push('## Bằng chứng ảnh chụp màn hình (Mobile UI)')
+      lines.push('- ![Màn hình đầu](./screenshots/01-initial.png) — `<nhận xét Vision: không tràn khung, không che bàn phím>`')
+    }
+    if (bugReproEnforced) {
+      lines.push('')
+      lines.push('## Reproduce First (Bug / Re-open)')
+      lines.push('- Trước khi sửa: <bằng chứng tái hiện lỗi>')
+      lines.push('- Sau khi sửa: <bằng chứng hết lỗi>')
+    }
+    lines.push('')
+    lines.push('## Kịch bản đã test thật (API / UI / Edge Cases)')
+    lines.push('- [x] Happy path: <request/flow & kết quả>')
+    lines.push('- [x] Negative / Edge case 1: <kịch bản & kết quả>')
+    lines.push('- [x] Negative / Edge case 2: <kịch bản & kết quả>')
+    for (const line of criteria) {
+      lines.push(`- [ ] ${line}`)
+    }
+    lines.push('')
+    lines.push('## Bug đã tự phát hiện & tự sửa trong Phase 4')
+    lines.push('- <Không phát hiện / liệt kê lỗi + vòng sửa>')
+    lines.push('')
+    lines.push('## Cần Dev test tay thêm')
+    lines.push('- <Liệt kê nếu còn phần chưa tự verify được>')
+    lines.push('```')
+    lines.push('')
+  }
+
   lines.push('## Figma')
   lines.push('')
   if (input.figmaUrls.length === 0) {
@@ -423,12 +913,27 @@ export function renderKickoff(input: TaskPackInput, folderKey: string, defaultBa
   lines.push('## Issue')
   lines.push('')
   lines.push(`- Key: ${input.issue.key}`)
-  lines.push(`- Summary: ${input.issue.summary}`)
-  if (input.parent?.key) lines.push(`- Parent / Epic: ${input.parent.key} — ${input.parent.summary || ''}`)
+  lines.push(`- Summary: ${safeSummary}`)
+  if (input.parent?.key) lines.push(`- Parent / Epic: ${input.parent.key} — ${safeParentSummary}`)
   lines.push('')
   lines.push(formatTaskPackStamp())
   lines.push('')
-  return lines.join('\n')
+
+  return {
+    markdown: lines.join('\n'),
+    profile,
+    bugReproEnforced,
+    secretsRedacted,
+  }
+}
+
+export function renderKickoff(
+  input: TaskPackInput,
+  folderKey: string,
+  defaultBaseBranch: string,
+  options: RenderKickoffOptions = {},
+): string {
+  return buildKickoffPayload(input, folderKey, defaultBaseBranch, options).markdown
 }
 
 export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}): Promise<TaskPackResult> {
@@ -446,7 +951,8 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
     typeof input.specMarkdown === 'string'
       ? appendTaskPackStamp(input.specMarkdown)
       : renderSpec(input, folderKey)
-  const kickoffMarkdown = renderKickoff(input, folderKey, baseBranch)
+  const kickoffBuild = buildKickoffPayload(input, folderKey, baseBranch)
+  const kickoffMarkdown = kickoffBuild.markdown
   const { dir } = packDir(folderKey, io.tasksRootOverride)
   const specPath = path.join(dir, 'spec.md')
   const kickoffPath = path.join(dir, 'kickoff-prompt.md')
@@ -461,6 +967,9 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
       specMarkdown,
       kickoffMarkdown,
       wrote: false,
+      promptProfile: kickoffBuild.profile,
+      bugReproEnforced: kickoffBuild.bugReproEnforced,
+      secretsRedacted: kickoffBuild.secretsRedacted,
     }
   }
 
@@ -506,6 +1015,263 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
     wrote: true,
     savedAssets,
     warnings,
+    promptProfile: kickoffBuild.profile,
+    bugReproEnforced: kickoffBuild.bugReproEnforced,
+    secretsRedacted: kickoffBuild.secretsRedacted,
+  }
+}
+
+const MAX_VERIFICATION_REPORT_BYTES = 512 * 1024
+const SAFE_SCREENSHOT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(png|jpe?g|webp)$/i
+
+const SCREENSHOT_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+}
+
+export function assertSafeScreenshotFilename(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..') || trimmed.includes('\0')) {
+    throw new ApiError(400, 'Tên file ảnh screenshot không hợp lệ')
+  }
+  if (!SAFE_SCREENSHOT_FILENAME_RE.test(trimmed)) {
+    throw new ApiError(400, 'Chỉ hỗ trợ ảnh .png, .jpg, .jpeg, .webp trong screenshots/')
+  }
+  return trimmed
+}
+
+export function screenshotMimeForFilename(filename: string): string {
+  const ext = path.extname(filename).toLowerCase()
+  return SCREENSHOT_MIME_BY_EXT[ext] ?? 'application/octet-stream'
+}
+
+export function buildVerificationAssetUrl(folderKey: string, filename: string): string {
+  return `/api/task-pack/verification-asset?folderKey=${encodeURIComponent(folderKey)}&file=${encodeURIComponent(filename)}`
+}
+
+export function resolveVerificationScreenshotPath(
+  folderKeyRaw: string,
+  filenameRaw: string,
+  rootOverride?: string,
+): { folderKey: string; filename: string; filePath: string; mimeType: string } {
+  const folderKey = safeKey(folderKeyRaw, 'folderKey')
+  const filename = assertSafeScreenshotFilename(filenameRaw)
+  const { dir } = packDir(folderKey, rootOverride)
+  const screenshotsDir = path.resolve(dir, 'screenshots')
+  const filePath = path.resolve(screenshotsDir, filename)
+  const prefix = screenshotsDir.endsWith(path.sep) ? screenshotsDir : screenshotsDir + path.sep
+  if (!filePath.toLowerCase().startsWith(prefix.toLowerCase())) {
+    throw new ApiError(400, 'Đường dẫn ảnh screenshot đi ra ngoài thư mục cho phép')
+  }
+  return {
+    folderKey,
+    filename,
+    filePath,
+    mimeType: screenshotMimeForFilename(filename),
+  }
+}
+
+export function extractScreenshotLabelsFromMarkdown(markdown: string): Map<string, string> {
+  const labels = new Map<string, string>()
+  const re = /!\[([^\]]*)\]\(\.\/screenshots\/([A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|jpe?g|webp))\)/gi
+  for (const match of markdown.matchAll(re)) {
+    const filename = match[2]
+    if (!filename) continue
+    const label = (match[1] ?? '').trim() || filename
+    if (!labels.has(filename.toLowerCase())) labels.set(filename.toLowerCase(), label)
+  }
+  return labels
+}
+
+export function listVerificationScreenshots(
+  folderKey: string,
+  screenshotsDir: string,
+  reportMarkdown = '',
+): VerificationScreenshotItem[] {
+  if (!fs.existsSync(screenshotsDir)) return []
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(screenshotsDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const labelMap = extractScreenshotLabelsFromMarkdown(reportMarkdown)
+  return entries
+    .filter((entry) => entry.isFile() && SAFE_SCREENSHOT_FILENAME_RE.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 30)
+    .map((filename) => ({
+      filename,
+      label: labelMap.get(filename.toLowerCase()) ?? filename,
+      url: buildVerificationAssetUrl(folderKey, filename),
+    }))
+}
+
+function emptyVerificationSections(): VerificationReportSections {
+  return { build: false, test: false, runtime: false, edgeCases: false, bugsFixed: false }
+}
+
+/**
+ * Parse nội dung `.ai/tasks/<folderKey>/verification-report.md` (thuần, bỏ qua code fence)
+ * để UI hiển thị nhanh badge PASS/PARTIAL/BLOCKED, tiến độ `[x]/[total]` và các mục bằng chứng.
+ */
+export function parseVerificationReportMarkdown(
+  rawMarkdown: string,
+  folderKey: string,
+  reportPath: string,
+  updatedAt: string | null = null,
+  runtimeSecrets: readonly string[] = collectRuntimeSecretsList(),
+  screenshotsOverride?: VerificationScreenshotItem[],
+): VerificationReportSummary {
+  const normalized = rawMarkdown.replace(/\r\n/g, '\n')
+  const safePreview = redactText(normalized, { runtimeSecrets, includeEmailsAndPaths: false })
+
+  let status: VerificationReportStatus = 'UNKNOWN'
+  const fmMatch = /^---\n([\s\S]*?)\n---/.exec(normalized)
+  if (fmMatch) {
+    const statusLine = /^\s*status\s*:\s*([A-Za-z_]+)/im.exec(fmMatch[1] ?? '')
+    const token = (statusLine?.[1] ?? '').toUpperCase()
+    if (token === 'PASS' || token === 'PARTIAL' || token === 'BLOCKED') {
+      status = token
+    }
+  }
+  if (status === 'UNKNOWN') {
+    const bodyWithoutFm = fmMatch ? normalized.slice(fmMatch[0].length) : normalized
+    const inlineMatch = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:status|trạng\s*thái)(?:\*\*)?\s*:\s*(?:\*\*|`|\s)*(PASS|PARTIAL|BLOCKED)\b/im.exec(
+      bodyWithoutFm,
+    )
+    const token = (inlineMatch?.[1] ?? '').toUpperCase()
+    if (token === 'PASS' || token === 'PARTIAL' || token === 'BLOCKED') {
+      status = token
+    }
+  }
+
+  let checkedCount = 0
+  let totalChecks = 0
+  let inFence = false
+  const headings: string[] = []
+  for (const line of normalized.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    if (/^\s*#{1,4}\s+/.test(line)) {
+      headings.push(line.toLowerCase())
+    }
+    const cb = /^\s*[-*]\s+\[([ xX])\]\s+/.exec(line)
+    if (cb) {
+      totalChecks += 1
+      if (cb[1]?.toLowerCase() === 'x') checkedCount += 1
+    }
+  }
+
+  const allHeadings = headings.join('\n')
+  const sections: VerificationReportSections = {
+    build: /\bbuild\b/.test(allHeadings),
+    test: /\b(?:unit\s*test|test)\b/.test(allHeadings),
+    runtime: /\b(?:runtime|healthcheck|start)\b/.test(allHeadings),
+    edgeCases: /\b(?:edge\s*case|kịch\s*bản|negative)\b/.test(allHeadings),
+    bugsFixed: /\b(?:bug|tự\s*sửa|tự\s*phát\s*hiện|self-?fix)\b/.test(allHeadings),
+  }
+
+  const screenshots: VerificationScreenshotItem[] = screenshotsOverride
+    ? screenshotsOverride
+    : [...extractScreenshotLabelsFromMarkdown(normalized).entries()].map(([lowerName, label]) => ({
+        filename: lowerName,
+        label,
+        url: buildVerificationAssetUrl(folderKey, lowerName),
+      }))
+
+  return {
+    folderKey,
+    exists: true,
+    path: reportPath,
+    status,
+    updatedAt,
+    checkedCount,
+    totalChecks,
+    sections,
+    screenshots,
+    previewMarkdown: safePreview,
+    error: null,
+  }
+}
+
+export function readVerificationReport(folderKeyRaw: string, io: TaskPackIo = {}): VerificationReportSummary {
+  const folderKey = safeKey(folderKeyRaw, 'folderKey')
+  const { dir } = packDir(folderKey, io.tasksRootOverride)
+  const reportPath = path.join(dir, 'verification-report.md')
+  const screenshotsDir = path.join(dir, 'screenshots')
+  if (!fs.existsSync(reportPath)) {
+    const screenshots = listVerificationScreenshots(folderKey, screenshotsDir)
+    return {
+      folderKey,
+      exists: false,
+      path: reportPath,
+      status: null,
+      updatedAt: null,
+      checkedCount: 0,
+      totalChecks: 0,
+      sections: emptyVerificationSections(),
+      screenshots,
+      previewMarkdown: null,
+      error: null,
+    }
+  }
+
+  try {
+    const stat = fs.statSync(reportPath)
+    if (!stat.isFile()) {
+      return {
+        folderKey,
+        exists: false,
+        path: reportPath,
+        status: null,
+        updatedAt: null,
+        checkedCount: 0,
+        totalChecks: 0,
+        sections: emptyVerificationSections(),
+        screenshots: [],
+        previewMarkdown: null,
+        error: 'Đường dẫn verification-report.md không phải tệp hợp lệ',
+      }
+    }
+    if (stat.size > MAX_VERIFICATION_REPORT_BYTES) {
+      return {
+        folderKey,
+        exists: true,
+        path: reportPath,
+        status: 'UNKNOWN',
+        updatedAt: stat.mtime.toISOString(),
+        checkedCount: 0,
+        totalChecks: 0,
+        sections: emptyVerificationSections(),
+        screenshots: listVerificationScreenshots(folderKey, screenshotsDir),
+        previewMarkdown: null,
+        error: 'File verification-report.md vượt quá giới hạn 512 KB',
+      }
+    }
+    const raw = fs.readFileSync(reportPath, 'utf8')
+    const screenshots = listVerificationScreenshots(folderKey, screenshotsDir, raw)
+    return parseVerificationReportMarkdown(raw, folderKey, reportPath, stat.mtime.toISOString(), undefined, screenshots)
+  } catch (error) {
+    return {
+      folderKey,
+      exists: false,
+      path: reportPath,
+      status: null,
+      updatedAt: null,
+      checkedCount: 0,
+      totalChecks: 0,
+      sections: emptyVerificationSections(),
+      screenshots: [],
+      previewMarkdown: null,
+      error: error instanceof Error ? error.message : 'Không đọc được verification-report.md',
+    }
   }
 }
 

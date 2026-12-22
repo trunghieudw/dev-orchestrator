@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.12] - 2026-12-21
+
+### Added
+
+- **Self-Verifying Task Pack Engine — Web & Mobile (`repo-runtime.json` + `taskpack.service.ts` + `TaskPackBuilder`):**
+  - Added isolated per-repo runtime & mobile configuration store at `<homeDir>/data/repo-runtime.json` (`schemaVersion: 1`, `withFileLock('repo-runtime')` + `writeJsonAtomic`, registered in `storage-guard.ts` for automatic backup and `409 SCHEMA_VERSION_TOO_NEW` downgrade protection) while keeping `workspace.config.json` unchanged at `schemaVersion: 2`.
+  - Added read-only manifest auto-detector (`server/src/utils/repo-runtime-detector.ts`, zero shell execution) supporting multi-project `.NET` Web API (`launchSettings.json` JSONC parsing, skipping `IIS Express`, Swagger URL hint, `hasUnitTests` detection, startup `.csproj` `SelectDropdown`), `Angular` (`angular.json` port/ssl/proxyConfig, `proxy.conf.json`, non-watch Karma/Jest/Vitest), `React Vite` (`vite.config.*`), `React CRA` (reads only `PORT=` from `.env`/`.env.development`, non-watch, `$env:BROWSER="none"` note), `Next.js`, `Flutter`, `Expo` / `React Native`, `.NET MAUI`, `Android Native`, `Maven`, and `Gradle`.
+  - Added `GET /api/setup/repo-runtimes`, `PUT /api/setup/repo-runtimes/:repoId`, `PUT /api/setup/repos-runtime`, `POST /api/setup/detect-repo-runtime`, plus the new **`Repo & AI Runtime`** Settings tab and collapsible runtime fields inside `ConnectWizard`.
+  - Upgraded `kickoff-prompt.md` generation with 3 execution profiles (`light` / `standard` / `strict`), automatic **Bug / Re-open `Reproduce First`** enforcement, **Backend → Fullstack → Frontend → Mobile** startup ordering, Windows file-lock rules (stop `dotnet` PID **before** rebuilding to avoid `MSB3027`/`CS2012`), self-signed SSL healthcheck guidance, Angular/React non-watch & `NG0xxx` checks, `hasUnitTests === false` guard, Mobile Phase 4 (Android Emulator auto-boot, `adb reverse`, `adb logcat`, Maestro/`integration_test`/`uiautomator`, Vision screenshot audit), **Acceptance Criteria** checklist, and `secret-guard.ts` redaction on every runtime field.
+  - Added `GET /api/task-pack/verification-report` and `GET /api/task-pack/verification-asset` (`packDir` traversal guard + `X-Content-Type-Options: nosniff`), plus status badge, report modal, and screenshot lightbox gallery in `TaskPackBuilder` (full Demo Mode support included).
+
 ## [1.2.11] - 2026-12-21
 
 ### Fixed

@@ -1,4 +1,5 @@
-import { getConfig, ISSUE_KEY_RE, normalizeIssueKey } from '../config'
+import { getConfig, ISSUE_KEY_RE, normalizeIssueKey, type RepoRuntimeConfig } from '../config'
+import { getRepoRuntime } from './repo-runtime-store'
 import { mapPool } from '../utils/async-pool'
 import { ApiError, axiosFailure, createPatClient } from '../utils/http'
 import { collectRuntimeSecretsList } from '../utils/diagnostics'
@@ -188,6 +189,8 @@ export type TaskContext = {
     baseBranch: string
     /** Nhánh `origin/*` đã có trên máy, để chọn nhánh gốc khi checkout. */
     remoteBranches: string[]
+    /** Cấu hình Build/Test/Start tùy chọn cho AI Prompt. */
+    runtime?: RepoRuntimeConfig
   }>
   confluencePages: Array<{
     url: string
@@ -564,6 +567,7 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
       exists: Boolean(git?.exists),
       baseBranch: resolveRepoBaseBranch(repo, config.defaultBaseBranch),
       remoteBranches: remoteBranchLists[index] ?? [],
+      runtime: getRepoRuntime(repo.id),
     }
   })
 

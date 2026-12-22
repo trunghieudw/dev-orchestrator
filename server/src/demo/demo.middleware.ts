@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import zlib from 'node:zlib'
 import type express from 'express'
 import { createEventStreamHandler } from '../routes/sync.route'
 import { EventHub } from '../services/event-hub'
@@ -22,6 +23,17 @@ import type { WipSnapshot } from '../services/wip-snapshot.service'
 import { formatJiraDcTimestamp } from '../utils/jira-time'
 import { nextWorkDayIso } from '../utils/jira-sprint'
 import { jiraEstimateToSeconds, normalizeJiraEstimate, type BulkSubtaskItemInput, type BulkSubtaskItemResult } from '../utils/us-breakdown'
+import { normalizeRepoRuntime, repoRuntimeSchema, type RepoRuntimeConfig } from '../config'
+import {
+  assertSafeScreenshotFilename,
+  isBugLikeIssue,
+  parseVerificationReportMarkdown,
+  renderKickoff,
+  renderSpec,
+  type PromptProfile,
+  type RepoWithRuntime,
+  type TaskPackInput,
+} from '../services/taskpack.service'
 import {
   buildMergedSubtaskDescription,
   buildMergedSubtaskSummary,
@@ -89,6 +101,96 @@ function demoJiraNotifications(): { items: JiraNotificationItem[]; unreadCount: 
 // Hub riêng không bao giờ publish: client Demo vẫn mở được stream mà không nhận sự kiện Jira thật.
 const demoEventStream = createEventStreamHandler({ hub: new EventHub(), initialStatus: demoJiraSyncStatus })
 
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i]!
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0)
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii')
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0)
+  return Buffer.concat([len, typeBuf, data, crcBuf])
+}
+
+/** Tạo nhanh ảnh PNG wireframe khung điện thoại nhẹ cho Demo Mode (không cần lưu file nhị phân trong repo). */
+function buildDemoMobileScreenshotPng(variant: 'initial' | 'loaded'): Buffer {
+  const w = 180
+  const h = 320
+  const stride = w * 4 + 1
+  const raw = Buffer.alloc(stride * h)
+  const fillPixel = (x: number, y: number, r: number, g: number, b: number) => {
+    const off = y * stride + 1 + x * 4
+    raw[off] = r
+    raw[off + 1] = g
+    raw[off + 2] = b
+    raw[off + 3] = 255
+  }
+  for (let y = 0; y < h; y += 1) {
+    raw[y * stride] = 0 // filter type 0
+    for (let x = 0; x < w; x += 1) {
+      // Nền trắng sạch
+      let r = 255
+      let g = 255
+      let b = 255
+      // Status bar + header
+      if (y < 22) {
+        r = 24
+        g = 24
+        b = 27
+      } else if (y < 52) {
+        r = 245
+        g = 245
+        b = 245
+      } else if (x >= 14 && x < w - 14 && y >= 68 && y < 120) {
+        // Card 1
+        r = variant === 'loaded' ? 240 : 244
+        g = variant === 'loaded' ? 253 : 244
+        b = variant === 'loaded' ? 244 : 245
+      } else if (x >= 14 && x < w - 14 && y >= 134 && y < 186) {
+        // Card 2
+        r = 244
+        g = 244
+        b = 245
+      } else if (variant === 'loaded' && x >= 14 && x < w - 14 && y >= 200 && y < 248) {
+        // Card 3 chỉ hiện ở màn đã tải dữ liệu
+        r = 239
+        g = 246
+        b = 255
+      } else if (x >= 20 && x < w - 20 && y >= h - 46 && y < h - 18) {
+        // Nút CTA chính
+        r = variant === 'loaded' ? 29 : 24
+        g = variant === 'loaded' ? 139 : 24
+        b = variant === 'loaded' ? 241 : 27
+      }
+      fillPixel(x, y, r, g, b)
+    }
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 6 // RGBA
+  ihdr[10] = 0
+  ihdr[11] = 0
+  ihdr[12] = 0
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))])
+}
+
+const DEMO_MOBILE_SCREENSHOTS: Record<string, Buffer> = {
+  '01-initial.png': buildDemoMobileScreenshotPng('initial'),
+  '02-loaded.png': buildDemoMobileScreenshotPng('loaded'),
+}
+
 export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' | 'dev'; appHomeDir?: string }): express.RequestHandler {
   const initialFx = buildDemoFixtures(new Date(), options)
   let demoNotes: NoteView[] = [...initialFx.notes]
@@ -119,6 +221,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
   const demoBreakdownPrompts = new Set<string>()
   const demoBreakdownResults = new Map<string, { rawText: string; updatedAt: string; contentHash: string }>()
   const demoBreakdownApplied = new Map<string, Array<{ contentHash: string; appliedAt: string; createdKeys: string[] }>>()
+  const demoRepoRuntimes = new Map<string, RepoRuntimeConfig | undefined>()
 
   return (req, res, next) => {
     // Chỉ hoạt động khi DEV_ORCHESTRATOR_DEMO_MODE=true; giữ tường rào bảo vệ hai lớp.
@@ -185,8 +288,193 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       })
       return
     }
+    const applyDemoRuntimeOverrides = <T extends { id: string; runtime?: RepoRuntimeConfig }>(list: T[]): T[] =>
+      list.map((repo) => {
+        if (!demoRepoRuntimes.has(repo.id)) return repo
+        const override = demoRepoRuntimes.get(repo.id)
+        const { runtime: _prev, ...rest } = repo
+        return (override ? { ...rest, runtime: override } : rest) as T
+      })
+
     if (method === 'GET' && p === '/setup/status') {
-      res.json(fx.setupStatus)
+      res.json({
+        ...fx.setupStatus,
+        repos: applyDemoRuntimeOverrides(fx.setupStatus.repos),
+      })
+      return
+    }
+    if (method === 'POST' && p === '/setup/detect-repo-runtime') {
+      const body = (req.body ?? {}) as { path?: string }
+      const rawPath = (body.path ?? '').trim()
+      if (!rawPath) {
+        res.json({ exists: false, detected: null, source: null, message: 'Vui lòng nhập đường dẫn repo trước khi tự nhận diện.' })
+        return
+      }
+      const lower = rawPath.toLowerCase()
+      const isFlutter = /flutter/.test(lower)
+      const isMaui = /maui/.test(lower)
+      const isAngular = /angular|\bng\b/.test(lower)
+      const isFe = /(?:web|admin|client|frontend|\bfe\b|vite|react)/.test(lower)
+      const isDotnet = /dotnet|csproj|\.net/.test(lower)
+      const detected: RepoRuntimeConfig = isFlutter
+        ? {
+            role: 'mobile',
+            stack: 'flutter',
+            packageManager: 'flutter',
+            buildCmd: 'flutter analyze',
+            testCmd: 'flutter test',
+            startCmd: 'flutter run',
+            readyTimeoutSec: 90,
+            mobile: { platform: 'android', avdName: 'Pixel_7_API_34', appId: 'com.acme.mobile', uiTestTool: 'integration_test' },
+          }
+        : isMaui
+          ? {
+              role: 'mobile',
+              stack: 'dotnet-maui',
+              packageManager: 'dotnet',
+              buildCmd: 'dotnet build -f net8.0-android',
+              startCmd: 'dotnet build -t:Run -f net8.0-android',
+              readyTimeoutSec: 120,
+              mobile: { platform: 'android', avdName: 'Pixel_7_API_34', appId: 'com.acme.maui', uiTestTool: 'maestro' },
+            }
+          : isAngular
+            ? {
+                role: 'frontend',
+                stack: 'angular',
+                packageManager: 'npm',
+                proxyConfigPath: 'proxy.conf.json',
+                hasUnitTests: true,
+                buildCmd: 'npm run build',
+                testCmd: 'npx ng test --watch=false --browsers=ChromeHeadless',
+                startCmd: 'npx ng serve --port 4200 --open=false',
+                healthUrl: 'http://localhost:4200',
+                readyTimeoutSec: 60,
+                notes: 'Proxy (proxy.conf.json): http://localhost:5000',
+              }
+            : isDotnet
+              ? {
+                  role: 'backend',
+                  stack: 'dotnet',
+                  packageManager: 'dotnet',
+                  startupProjectPath: 'src/Demo.Api/Demo.Api.csproj',
+                  launchProfile: 'Demo.Api',
+                  hasUnitTests: true,
+                  buildCmd: 'dotnet build "Demo.sln"',
+                  testCmd: 'dotnet test "Demo.sln" --verbosity minimal',
+                  startCmd: 'dotnet run --project "src/Demo.Api/Demo.Api.csproj" --launch-profile "Demo.Api" --no-launch-browser',
+                  healthUrl: 'http://localhost:5000/swagger/index.html',
+                  readyTimeoutSec: 45,
+                }
+              : isFe
+                ? {
+                    role: 'frontend',
+                    stack: 'react-vite',
+                    packageManager: 'npm',
+                    hasUnitTests: true,
+                    buildCmd: 'npm run build',
+                    testCmd: 'npx vitest run',
+                    startCmd: 'npm run dev',
+                    healthUrl: 'http://localhost:5173',
+                    readyTimeoutSec: 30,
+                  }
+                : {
+                    role: 'backend',
+                    stack: 'node',
+                    packageManager: 'npm',
+                    hasUnitTests: true,
+                    buildCmd: 'npm run build',
+                    testCmd: 'npm test',
+                    startCmd: 'npm run dev',
+                    healthUrl: 'http://127.0.0.1:3456/api/health',
+                    readyTimeoutSec: 30,
+                  }
+      const src = isFlutter ? 'pubspec.yaml' : isMaui ? 'Acme.Mobile.csproj' : isAngular ? 'angular.json' : isDotnet ? 'Demo.sln' : 'package.json'
+      res.json({
+        exists: true,
+        detected,
+        source: src,
+        candidates: isDotnet
+          ? [
+              {
+                projectPath: 'src/Demo.Api/Demo.Api.csproj',
+                name: 'Demo.Api',
+                launchProfile: 'Demo.Api',
+                startCmd: 'dotnet run --project "src/Demo.Api/Demo.Api.csproj" --launch-profile "Demo.Api" --no-launch-browser',
+                healthUrl: 'http://localhost:5000/swagger/index.html',
+                isWeb: true,
+              },
+              {
+                projectPath: 'src/Demo.AdminApi/Demo.AdminApi.csproj',
+                name: 'Demo.AdminApi',
+                launchProfile: 'Demo.AdminApi',
+                startCmd: 'dotnet run --project "src/Demo.AdminApi/Demo.AdminApi.csproj" --launch-profile "Demo.AdminApi" --no-launch-browser',
+                healthUrl: 'http://localhost:5010/swagger/index.html',
+                isWeb: true,
+              },
+            ]
+          : undefined,
+        message: `[Demo] Đã mô phỏng nhận diện từ ${src} (${detected.role}${detected.stack ? ` · ${detected.stack}` : ''}).`,
+      })
+      return
+    }
+    if (method === 'GET' && p === '/setup/repo-runtimes') {
+      const merged = applyDemoRuntimeOverrides(fx.setupStatus.repos)
+      const runtimes: Record<string, RepoRuntimeConfig> = {}
+      for (const r of merged) {
+        if (r.runtime) runtimes[r.id] = r.runtime
+      }
+      res.json({
+        schemaVersion: 1,
+        repos: merged.map((r) => ({ id: r.id, name: r.name, runtime: r.runtime ?? null })),
+        runtimes,
+      })
+      return
+    }
+    const singleRtMatch = p.match(/^\/setup\/repo-runtimes\/([^/]+)$/)
+    if (method === 'PUT' && singleRtMatch) {
+      const repoId = (safeDecode(singleRtMatch[1]!) ?? '').trim()
+      const body = (req.body ?? {}) as { runtime?: unknown }
+      if (!repoId) {
+        res.status(400).json({ error: 'repoId không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      if (body.runtime === null || body.runtime === undefined) {
+        demoRepoRuntimes.set(repoId, undefined)
+      } else {
+        const parsed = repoRuntimeSchema.safeParse(body.runtime)
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Cấu hình runtime không hợp lệ', detail: null, status: 400 })
+          return
+        }
+        demoRepoRuntimes.set(repoId, normalizeRepoRuntime(parsed.data))
+      }
+      res.json({
+        ...fx.setupStatus,
+        repos: applyDemoRuntimeOverrides(fx.setupStatus.repos),
+      })
+      return
+    }
+    if (method === 'PUT' && p === '/setup/repos-runtime') {
+      const body = (req.body ?? {}) as { repos?: Array<{ id?: string; runtime?: unknown }> }
+      const items = Array.isArray(body.repos) ? body.repos : []
+      for (const item of items) {
+        const id = typeof item.id === 'string' ? item.id.trim() : ''
+        if (!id) continue
+        if (item.runtime === null || item.runtime === undefined) {
+          demoRepoRuntimes.set(id, undefined)
+          continue
+        }
+        const parsed = repoRuntimeSchema.safeParse(item.runtime)
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message || 'Cấu hình runtime không hợp lệ', detail: null, status: 400 })
+          return
+        }
+        demoRepoRuntimes.set(id, normalizeRepoRuntime(parsed.data))
+      }
+      res.json({
+        ...fx.setupStatus,
+        repos: applyDemoRuntimeOverrides(fx.setupStatus.repos),
+      })
       return
     }
     if (method === 'GET' && p === '/health') {
@@ -297,6 +585,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         })
       res.json({
         ...baseCtx,
+        suggestedRepos: applyDemoRuntimeOverrides(baseCtx.suggestedRepos),
         issue: {
           ...appliedIssue,
           descriptionMarkdown: demoIssueOverrides.get(upperKey)?.description ?? baseCtx.issue.descriptionMarkdown,
@@ -1298,6 +1587,189 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       res.json(updated)
       return
     }
+    if (method === 'POST' && p === '/task-pack/generate') {
+      const raw = (req.body ?? {}) as Partial<TaskPackInput>
+      const folderKey = String(raw.folderKey || raw.issue?.key || 'ACME-1040').trim().toUpperCase()
+      if (!/^[A-Z][A-Z0-9]+-\d+$/.test(folderKey)) {
+        res.status(400).json({ error: 'folderKey không hợp lệ', detail: 'Chỉ nhận dạng ACME-1042', status: 400 })
+        return
+      }
+      const demoRepos = applyDemoRuntimeOverrides(fx.setupStatus.repos) as RepoWithRuntime[]
+      const profile: PromptProfile =
+        raw.promptProfile === 'light' || raw.promptProfile === 'strict' ? raw.promptProfile : 'standard'
+      const normalizedInput: TaskPackInput = {
+        issue: {
+          key: raw.issue?.key || 'ACME-1042',
+          summary: raw.issue?.summary || 'Implement Batch Receipt API & Idempotency Guard',
+          url: raw.issue?.url,
+          issueType: raw.issue?.issueType,
+          status: raw.issue?.status,
+          estimate: raw.issue?.estimate,
+          descriptionMarkdown: raw.issue?.descriptionMarkdown,
+        },
+        parent: raw.parent ?? null,
+        folderKey,
+        confluenceDocs: Array.isArray(raw.confluenceDocs) ? raw.confluenceDocs : [],
+        figmaUrls: Array.isArray(raw.figmaUrls) ? raw.figmaUrls : [],
+        selectedRepos: Array.isArray(raw.selectedRepos) ? raw.selectedRepos : [],
+        extraNotes: raw.extraNotes,
+        pastedImages: Array.isArray(raw.pastedImages) ? raw.pastedImages : [],
+        jiraAttachments: Array.isArray(raw.jiraAttachments) ? raw.jiraAttachments : [],
+        specMarkdown: raw.specMarkdown,
+        dryRun: Boolean(raw.dryRun),
+        promptProfile: profile,
+        acceptanceCriteria: Array.isArray(raw.acceptanceCriteria) ? raw.acceptanceCriteria : [],
+      }
+
+      const specMarkdown =
+        typeof normalizedInput.specMarkdown === 'string'
+          ? normalizedInput.specMarkdown
+          : renderSpec(normalizedInput, folderKey)
+      const kickoffMarkdown = renderKickoff(normalizedInput, folderKey, fx.setupStatus.defaultBaseBranch, {
+        reposOverride: demoRepos,
+        aiTasksRootOverride: fx.setupStatus.aiTasksRoot,
+        runtimeSecretsOverride: [],
+      })
+      const bugReproEnforced = profile === 'strict' && isBugLikeIssue(normalizedInput.issue)
+      const rawCheckBlob = `${normalizedInput.extraNotes ?? ''}\n${(normalizedInput.acceptanceCriteria ?? []).join('\n')}\n${normalizedInput.issue.summary}`
+      const secretsRedacted = detectSecrets(rawCheckBlob).length > 0
+      res.json({
+        folderKey,
+        specPath: normalizedInput.dryRun ? null : `${fx.setupStatus.aiTasksRoot}/${folderKey}/spec.md`,
+        kickoffPath: normalizedInput.dryRun ? null : `${fx.setupStatus.aiTasksRoot}/${folderKey}/kickoff-prompt.md`,
+        assetsPath: normalizedInput.dryRun ? null : `${fx.setupStatus.aiTasksRoot}/${folderKey}/assets`,
+        specMarkdown,
+        kickoffMarkdown,
+        wrote: !normalizedInput.dryRun,
+        savedAssets: normalizedInput.dryRun ? undefined : [],
+        warnings: [],
+        promptProfile: profile,
+        bugReproEnforced,
+        secretsRedacted,
+      })
+      return
+    }
+
+    if (method === 'GET' && p === '/task-pack/verification-report') {
+      const folderKey = (typeof req.query.folderKey === 'string' ? req.query.folderKey.trim() : '').toUpperCase()
+      if (!/^[A-Z][A-Z0-9]+-\d+$/.test(folderKey)) {
+        res.status(400).json({ error: 'folderKey không hợp lệ', detail: 'Chỉ nhận dạng ACME-1042', status: 400 })
+        return
+      }
+      const reportPath = `${fx.setupStatus.aiTasksRoot}/${folderKey}/verification-report.md`
+      if (folderKey === 'ACME-1042' || folderKey === 'ACME-1040') {
+        const sample = [
+          '---',
+          'status: PASS',
+          'profile: standard',
+          `issueKey: ${folderKey}`,
+          `updatedAt: ${new Date().toISOString()}`,
+          '---',
+          '',
+          `# Verification Report — ${folderKey}`,
+          '',
+          '## Build & Unit Test',
+          '| Repo | Build | Unit Test | Ghi chú |',
+          '|------|-------|-----------|---------|',
+          '| acme-core-api | PASS | 42/42 | Clean strict build |',
+          '| acme-admin-web | PASS | 28/28 | Zero TS errors |',
+          '',
+          '## Runtime Start & Healthcheck',
+          '- `acme-core-api`: URL `http://127.0.0.1:3456/api/health` · ready sau 3s · đã tắt PID nền: `[x]`',
+          '- `acme-admin-web`: URL `http://127.0.0.1:5173` · ready sau 2s · đã tắt PID nền: `[x]`',
+          '',
+          '## Bằng chứng ảnh chụp màn hình (Mobile UI)',
+          '- ![Màn hình đầu](./screenshots/01-initial.png) — Không tràn khung, header rõ nét.',
+          '- ![Danh sách đã tải](./screenshots/02-loaded.png) — Hiển thị đủ card dữ liệu, nút CTA không bị che.',
+          '',
+          '## Kịch bản đã test thật (API / UI / Edge Cases)',
+          '- [x] Happy path: POST `/api/receipts` với `X-Idempotency-Key` trả `200 OK`',
+          '- [x] Negative case 1: Gửi trùng key trả đúng bản ghi cũ, không tạo double receipt',
+          '- [x] Negative case 2: Thiếu trường số lượng trả `400 Bad Request` rõ ràng',
+          '- [x] UI flow: 0 `console.error`, 0 `pageerror`, 0 HTTP 5xx',
+          '',
+          '## Bug đã tự phát hiện & tự sửa trong Phase 4',
+          '- Vòng 1: Modal submit chưa disable nút khi đang gọi API — đã bổ sung guard `submitting` và test lại PASS.',
+          '',
+          '## Cần Dev test tay thêm',
+          '- Kiểm tra lại dữ liệu mẫu số lượng lớn (>500 dòng) trên Staging trước khi bàn giao QA.',
+        ].join('\n')
+        res.json(parseVerificationReportMarkdown(sample, folderKey, reportPath, new Date().toISOString(), []))
+        return
+      }
+      if (folderKey === 'ACME-1048') {
+        const samplePartial = [
+          '---',
+          'status: PARTIAL',
+          'profile: strict',
+          'issueKey: ACME-1048',
+          `updatedAt: ${new Date().toISOString()}`,
+          '---',
+          '',
+          '# Verification Report — ACME-1048',
+          '',
+          '## Build & Unit Test',
+          '- acme-core-api: PASS (19/19)',
+          '',
+          '## Runtime Start & Healthcheck',
+          '- Chưa kết nối được DB local cho ca batch decimal 3 số lẻ.',
+          '',
+          '## Kịch bản đã test thật (Edge Cases)',
+          '- [x] Làm tròn số lẻ 0.335 → 0.34 đúng theo spec',
+          '- [ ] Kiểm thử concurrent update trên Staging DB',
+          '',
+          '## Bug đã tự phát hiện & tự sửa trong Phase 4',
+          '- Không phát sinh lỗi mới.',
+        ].join('\n')
+        res.json(parseVerificationReportMarkdown(samplePartial, folderKey, reportPath, new Date().toISOString(), []))
+        return
+      }
+      res.json({
+        folderKey,
+        exists: false,
+        path: reportPath,
+        status: null,
+        updatedAt: null,
+        checkedCount: 0,
+        totalChecks: 0,
+        sections: { build: false, test: false, runtime: false, edgeCases: false, bugsFixed: false },
+        screenshots: [],
+        previewMarkdown: null,
+        error: null,
+      })
+      return
+    }
+
+    if (method === 'GET' && p === '/task-pack/verification-asset') {
+      const folderKey = (typeof req.query.folderKey === 'string' ? req.query.folderKey.trim() : '').toUpperCase()
+      const fileRaw = typeof req.query.file === 'string' ? req.query.file.trim() : ''
+      if (!/^[A-Z][A-Z0-9]+-\d+$/.test(folderKey)) {
+        res.status(400).json({ error: 'folderKey không hợp lệ', detail: 'Chỉ nhận dạng ACME-1042', status: 400 })
+        return
+      }
+      let safeFile = ''
+      try {
+        safeFile = assertSafeScreenshotFilename(fileRaw)
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Tên file ảnh không hợp lệ'
+        res.status(400).json({ error: msg, detail: null, status: 400 })
+        return
+      }
+      const imgBuf =
+        folderKey === 'ACME-1042' || folderKey === 'ACME-1040'
+          ? DEMO_MOBILE_SCREENSHOTS[safeFile.toLowerCase()]
+          : undefined
+      if (!imgBuf) {
+        res.status(404).json({ error: 'Không tìm thấy ảnh screenshot demo', detail: null, status: 404 })
+        return
+      }
+      res.setHeader('Content-Type', 'image/png')
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Cache-Control', 'no-store')
+      res.send(imgBuf)
+      return
+    }
+
     if (method === 'POST' && (p === '/task-pack/append-note' || p === '/taskpack/append-note')) {
       const body = (req.body ?? {}) as { folderKey?: string; targetFile?: 'spec.md' | 'kickoff-prompt.md'; title?: string; body?: string }
       const safeTitle = redactText((body.title ?? '').trim())
