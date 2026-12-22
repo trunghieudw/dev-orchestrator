@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.14] - 2026-12-22
+
+### Added
+
+- **Verified Bugfix Workflow Alignment in `kickoff-prompt.md` (`taskpack.service.ts`):**
+  - Added **`Phase 0 — Git Gate & Duplicate-Commit Audit`** before Phase 1 in `standard` / `strict` profiles: checks `git status` (stops on dirty trees including `.gradle` locks without auto-stashing/discarding) and runs `git log --all --grep="<ISSUE-KEY>"` across `origin/staging` and `origin/develop`.
+  - Added **Flutter Windows & 2-Tier Visual Proof** guidance (self-contained with zero external skill dependencies): runs `flutter test --no-pub -r compact <file>` sequentially, feature-scoped `flutter analyze <feature_dir>` to avoid `custom_lint` noise, **Tier 4A — Widget PNG Proof** (`test/__tmp_ui_proof_delete_me_test.dart`, loading `Roboto` + `MaterialIcons` to avoid `Ahem` boxes, mandatory deletion + `git status` check), **Tier 4B — Emulator / Runtime Check** (enforces `status: PARTIAL` when runtime verification cannot run), and ASCII screenshot naming rule matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(png|jpe?g|webp)$`.
+  - Updated Phase 1 commit convention guidance to read `AGENTS.md` / `git log -n 5 --oneline` first (falling back to `[<KEY>] - <mô tả ngắn>` for Jira-key repositories).
+  - Added final Phase 5 `git status --porcelain` hygiene check excluding `.ai/`, out-of-scope lockfiles, and `test/__tmp_ui_proof_delete_me_test.dart` without auto-pushing.
+
 ## [1.2.13] - 2026-12-22
 
 ### Added
