@@ -35,6 +35,11 @@ import {
   type TaskPackInput,
 } from '../services/taskpack.service'
 import {
+  buildRelatedContextMarkdown,
+  findRelatedAiTasks,
+  type RelatedTaskMatch,
+} from '../utils/task-graph'
+import {
   buildMergedSubtaskDescription,
   buildMergedSubtaskSummary,
   pickCloseMergeTransition,
@@ -1619,7 +1624,46 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         dryRun: Boolean(raw.dryRun),
         promptProfile: profile,
         acceptanceCriteria: Array.isArray(raw.acceptanceCriteria) ? raw.acceptanceCriteria : [],
+        relatedFolderKeys: Array.isArray(raw.relatedFolderKeys) ? raw.relatedFolderKeys : [],
+        includeParentDossier: raw.includeParentDossier,
       }
+      const demoAllMatches = findRelatedAiTasks(
+        {
+          folderKey,
+          issueKey: normalizedInput.issue.key,
+          parentKey: normalizedInput.parent?.key ?? null,
+          summary: normalizedInput.issue.summary,
+          description: normalizedInput.issue.descriptionMarkdown,
+          components: normalizedInput.issue.components,
+          labels: normalizedInput.issue.labels,
+          jiraLinks: normalizedInput.issue.jiraLinks,
+        },
+        fx.taskGraphEntries,
+      )
+      const selectedKeys = new Set(
+        (normalizedInput.relatedFolderKeys ?? []).map((k) => k.trim().toUpperCase()).filter((k) => k && k !== folderKey),
+      )
+      const selectedMatches: RelatedTaskMatch[] = []
+      for (const k of selectedKeys) {
+        const hit = demoAllMatches.find((m) => m.entry.folderKey.toUpperCase() === k)
+        if (hit) selectedMatches.push(hit)
+      }
+      const otherMatches = demoAllMatches.filter((m) => !selectedKeys.has(m.entry.folderKey.toUpperCase()))
+      const parentUpper = (normalizedInput.parent?.key || '').trim().toUpperCase()
+      const dossierGroupKey =
+        normalizedInput.includeParentDossier !== false && parentUpper === 'ACME-1040' ? 'ACME-1040' : null
+      const relatedContextMarkdown =
+        selectedMatches.length > 0
+          ? buildRelatedContextMarkdown({
+              folderKey,
+              selectedMatches,
+              otherMatches,
+              handoverOverrides: fx.handoverMarkdownByFolder,
+              specOverrides: fx.specExcerptByFolder,
+              dossierGroupKey,
+              runtimeSecretsOverride: [],
+            })
+          : null
 
       const specMarkdown =
         typeof normalizedInput.specMarkdown === 'string'
@@ -1629,6 +1673,8 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         reposOverride: demoRepos,
         aiTasksRootOverride: fx.setupStatus.aiTasksRoot,
         runtimeSecretsOverride: [],
+        hasRelatedContext: Boolean(relatedContextMarkdown),
+        dossierGroupKey,
       })
       const bugReproEnforced = profile === 'strict' && isBugLikeIssue(normalizedInput.issue)
       const rawCheckBlob = `${normalizedInput.extraNotes ?? ''}\n${(normalizedInput.acceptanceCriteria ?? []).join('\n')}\n${normalizedInput.issue.summary}`
@@ -1646,6 +1692,67 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         promptProfile: profile,
         bugReproEnforced,
         secretsRedacted,
+        relatedContextPath:
+          !normalizedInput.dryRun && relatedContextMarkdown
+            ? `${fx.setupStatus.aiTasksRoot}/${folderKey}/related-context.md`
+            : null,
+        relatedContextMarkdown,
+        dossierPath: dossierGroupKey ? `C:/Workspace/.ai/dossiers/${dossierGroupKey}-dossier.md` : null,
+      })
+      return
+    }
+
+    if (method === 'GET' && p === '/task-pack/related') {
+      const issueKey = (typeof req.query.issueKey === 'string' ? req.query.issueKey.trim() : 'ACME-1042').toUpperCase()
+      const parentKey = typeof req.query.parentKey === 'string' ? req.query.parentKey.trim().toUpperCase() : ''
+      const folderKey = typeof req.query.folderKey === 'string' ? req.query.folderKey.trim().toUpperCase() : ''
+      const summary = typeof req.query.summary === 'string' ? req.query.summary : ''
+      const parseCsv = (val: unknown) =>
+        typeof val === 'string' ? val.split(',').map((s) => s.trim()).filter(Boolean) : []
+      const matches = findRelatedAiTasks(
+        {
+          folderKey: folderKey || undefined,
+          issueKey,
+          parentKey: parentKey || null,
+          summary,
+          components: parseCsv(req.query.components),
+          labels: parseCsv(req.query.labels),
+          devNoteBacklinks: issueKey === 'ACME-1042' || issueKey === 'ACME-1048' ? ['ACME-1041'] : [],
+        },
+        fx.taskGraphEntries,
+      )
+      const dossierAvailable = parentKey === 'ACME-1040' || issueKey === 'ACME-1042' || issueKey === 'ACME-1048'
+      res.json({
+        matches,
+        indexTotal: fx.taskGraphEntries.length,
+        dossierAvailable,
+        dossierGroupKey: dossierAvailable ? 'ACME-1040' : null,
+      })
+      return
+    }
+
+    if (method === 'POST' && (p === '/task-pack/knowledge/rebuild' || p === '/task-pack/graph/rebuild')) {
+      res.json({
+        ok: true,
+        indexPath: 'C:/Workspace/.dev-orchestrator-demo/data/task-graph.json',
+        totalEntries: fx.taskGraphEntries.length,
+        dossiersUpdated: ['C:/Workspace/.ai/dossiers/ACME-1040-dossier.md'],
+      })
+      return
+    }
+
+    if (method === 'GET' && p === '/task-pack/handover') {
+      const folderKey = (typeof req.query.folderKey === 'string' ? req.query.folderKey.trim() : '').toUpperCase()
+      if (!/^[A-Z][A-Z0-9]+-\d+$/.test(folderKey)) {
+        res.status(400).json({ error: 'folderKey không hợp lệ', detail: 'Chỉ nhận dạng ACME-1042', status: 400 })
+        return
+      }
+      const md = fx.handoverMarkdownByFolder.get(folderKey) ?? null
+      res.json({
+        folderKey,
+        exists: Boolean(md),
+        path: `${fx.setupStatus.aiTasksRoot}/${folderKey}/handover.md`,
+        markdown: md,
       })
       return
     }

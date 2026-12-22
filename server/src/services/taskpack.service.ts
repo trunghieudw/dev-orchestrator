@@ -9,6 +9,18 @@ import { ApiError } from '../utils/http'
 import { writeTextAtomic } from '../utils/json-file'
 import { redactText } from '../utils/secret-guard'
 import { SchemaVersionTooNewError } from '../utils/storage-guard'
+import {
+  buildRelatedContextMarkdown,
+  ensureTaskGraphBootstrapped,
+  extractTaskKeywords,
+  findRelatedAiTasks,
+  resolveKnowledgePaths,
+  safeDossierPath,
+  upsertTaskGraphEntry,
+  type RelatedTaskMatch,
+  type RelatedTaskNote,
+  type TaskGraphLink,
+} from '../utils/task-graph'
 import { attachRepoRuntimes } from './repo-runtime-store'
 import { fetchJiraAttachmentBinary } from './jira.service'
 
@@ -20,6 +32,9 @@ export type PackIssue = {
   status?: string
   estimate?: string | null
   descriptionMarkdown?: string
+  components?: string[]
+  labels?: string[]
+  jiraLinks?: TaskGraphLink[]
 }
 
 export type PackRepo = {
@@ -64,6 +79,8 @@ export type TaskPackInput = {
   dryRun?: boolean
   promptProfile?: PromptProfile
   acceptanceCriteria?: string[]
+  relatedFolderKeys?: string[]
+  includeParentDossier?: boolean
 }
 
 export type TaskPackResult = {
@@ -79,6 +96,9 @@ export type TaskPackResult = {
   promptProfile?: PromptProfile
   bugReproEnforced?: boolean
   secretsRedacted?: boolean
+  relatedContextPath?: string | null
+  relatedContextMarkdown?: string | null
+  dossierPath?: string | null
 }
 
 export type RepoWithRuntime = RepoConfig & {
@@ -89,6 +109,8 @@ export type RenderKickoffOptions = {
   reposOverride?: RepoWithRuntime[]
   aiTasksRootOverride?: string
   runtimeSecretsOverride?: readonly string[]
+  hasRelatedContext?: boolean
+  dossierGroupKey?: string | null
 }
 
 export type VerificationReportStatus = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'UNKNOWN'
@@ -124,6 +146,8 @@ export type VerificationReportSummary = {
 export type TaskPackIo = {
   tasksRootOverride?: string
   fetchJiraAttachmentBinary?: typeof fetchJiraAttachmentBinary
+  relatedNotes?: RelatedTaskNote[]
+  devNoteBacklinks?: string[]
 }
 
 function safeKey(raw: string, label: string): string {
@@ -559,6 +583,23 @@ function buildKickoffPayload(
     lines.push(`Hình ảnh tham chiếu (${totalImages} ảnh): \`.ai/tasks/${folderKey}/assets/\``)
   }
   lines.push('')
+  const showRelatedContext =
+    Boolean(options.hasRelatedContext) ||
+    Boolean(input.relatedFolderKeys && input.relatedFolderKeys.length > 0) ||
+    Boolean(options.dossierGroupKey)
+  if (showRelatedContext) {
+    lines.push('## Ngữ cảnh kế thừa từ các Task liên quan')
+    lines.push('')
+    if (Boolean(options.hasRelatedContext) || Boolean(input.relatedFolderKeys && input.relatedFolderKeys.length > 0)) {
+      lines.push(`- Đọc bối cảnh đã tổng hợp tại: \`./related-context.md\` (@.ai/tasks/${folderKey}/related-context.md)`)
+    }
+    if (options.dossierGroupKey) {
+      lines.push(`- Đọc hồ sơ nhóm US/Epic tại: \`../../dossiers/${options.dossierGroupKey}-dossier.md\``)
+    }
+    lines.push('')
+    lines.push('> *"Tài liệu trong `related-context.md` và `dossier.md` là bối cảnh lịch sử để kế thừa API/DTO/Gotchas. Mã nguồn thực tế trên nhánh Git hiện tại luôn là Source of Truth cao nhất — bắt buộc đối chiếu code thật trước khi sửa."*')
+    lines.push('')
+  }
   lines.push('## Phạm vi đã khóa')
   lines.push('')
   lines.push('Chỉ scan và (sau khi plan được duyệt) sửa các repo dưới đây. Không đụng repo khác. Không stage và không commit thư mục `.ai/`.')
@@ -898,6 +939,36 @@ function buildKickoffPayload(
     lines.push('- <Liệt kê nếu còn phần chưa tự verify được>')
     lines.push('```')
     lines.push('')
+    lines.push(`**Đồng thời tạo / cập nhật thẻ di sản \`.ai/tasks/${folderKey}/handover.md\` (~60 dòng tối đa, tuyệt đối KHÔNG chứa token/secret):**`)
+    lines.push('')
+    lines.push('```markdown')
+    lines.push('---')
+    lines.push(`issueKey: ${input.issue.key}`)
+    if (input.parent?.key) lines.push(`parentKey: ${input.parent.key}`)
+    lines.push('status: verified # draft | active | verified')
+    lines.push('touchedFiles: []')
+    lines.push('apiEndpoints: []')
+    lines.push('keywords: []')
+    lines.push('---')
+    lines.push('')
+    lines.push(`# Handover — ${input.issue.key}`)
+    lines.push('')
+    lines.push('## Đã triển khai')
+    lines.push('- <Tóm tắt ngắn gọn kết quả>')
+    lines.push('')
+    lines.push('## Contract đã chốt (API / DTO / Schema / UI Routes)')
+    lines.push('- <Method, URL, payload/response chính hoặc route UI>')
+    lines.push('')
+    lines.push('## File trọng tâm')
+    lines.push('- `<path/to/file>` — <vai trò>')
+    lines.push('')
+    lines.push('## Bẫy kỹ thuật & Quy tắc bất biến (Gotchas)')
+    lines.push('- <Điều bắt buộc task sau không được phá>')
+    lines.push('')
+    lines.push('## Để lại cho task tiếp theo')
+    lines.push('- <Việc còn mở / lưu ý kế thừa>')
+    lines.push('```')
+    lines.push('')
   }
 
   lines.push('## Figma')
@@ -947,15 +1018,89 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
   }
 
   const baseBranch = getConfig().defaultBaseBranch
+  const knowledgePaths = resolveKnowledgePaths(io.tasksRootOverride)
+  const parentGroupKey = (input.parent?.key || '').trim().toUpperCase()
+  const includeDossier = input.includeParentDossier !== false
+  let dossierGroupKey: string | null = null
+  let dossierPath: string | null = null
+  if (includeDossier && parentGroupKey && /^[A-Z][A-Z0-9]+-\d+$/.test(parentGroupKey)) {
+    const candidate = safeDossierPath(knowledgePaths.dossiersDir, parentGroupKey).filePath
+    if (fs.existsSync(candidate)) {
+      dossierGroupKey = parentGroupKey
+      dossierPath = candidate
+    }
+  }
+
+  const index = await ensureTaskGraphBootstrapped(io.tasksRootOverride).catch((err) => {
+    if (err instanceof SchemaVersionTooNewError) throw err
+    return {
+      schemaVersion: 1 as const,
+      workspaceRootHash: knowledgePaths.workspaceRootHash,
+      updatedAt: new Date().toISOString(),
+      entries: [],
+    }
+  })
+  const allMatches = findRelatedAiTasks(
+    {
+      folderKey,
+      issueKey: input.issue.key,
+      parentKey: input.parent?.key ?? null,
+      summary: input.issue.summary,
+      description: input.issue.descriptionMarkdown,
+      jiraLinks: input.issue.jiraLinks,
+      components: input.issue.components,
+      labels: input.issue.labels,
+      devNoteBacklinks: io.devNoteBacklinks,
+    },
+    index.entries,
+  )
+  const selectedKeySet = new Set(
+    (input.relatedFolderKeys ?? []).map((key) => key.trim().toUpperCase()).filter((key) => key && key !== folderKey),
+  )
+  const selectedMatches: RelatedTaskMatch[] = []
+  for (const rawKey of selectedKeySet) {
+    const existingMatch = allMatches.find((m) => m.entry.folderKey.toUpperCase() === rawKey)
+    if (existingMatch) {
+      selectedMatches.push(existingMatch)
+      continue
+    }
+    const indexEntry = index.entries.find((e) => e.folderKey.toUpperCase() === rawKey)
+    if (indexEntry) {
+      selectedMatches.push({
+        entry: indexEntry,
+        score: 0,
+        reasons: ['Đã chọn thủ công'],
+        handoverPath: indexEntry.hasHandover ? `../${indexEntry.folderKey}/handover.md` : null,
+        specPath: `../${indexEntry.folderKey}/spec.md`,
+      })
+    }
+  }
+  const otherMatches = allMatches.filter((m) => !selectedKeySet.has(m.entry.folderKey.toUpperCase()))
+  const shouldEmitRelatedContext = selectedMatches.length > 0
+  const relatedContextMarkdown = shouldEmitRelatedContext
+    ? buildRelatedContextMarkdown({
+        folderKey,
+        selectedMatches,
+        otherMatches,
+        tasksRootOverride: io.tasksRootOverride,
+        relatedNotes: io.relatedNotes,
+        dossierGroupKey,
+      })
+    : null
+
   const specMarkdown =
     typeof input.specMarkdown === 'string'
       ? appendTaskPackStamp(input.specMarkdown)
       : renderSpec(input, folderKey)
-  const kickoffBuild = buildKickoffPayload(input, folderKey, baseBranch)
+  const kickoffBuild = buildKickoffPayload(input, folderKey, baseBranch, {
+    hasRelatedContext: shouldEmitRelatedContext,
+    dossierGroupKey,
+  })
   const kickoffMarkdown = kickoffBuild.markdown
   const { dir } = packDir(folderKey, io.tasksRootOverride)
   const specPath = path.join(dir, 'spec.md')
   const kickoffPath = path.join(dir, 'kickoff-prompt.md')
+  const relatedContextPath = path.join(dir, 'related-context.md')
   const assetsPath = path.join(dir, 'assets')
 
   if (input.dryRun) {
@@ -970,6 +1115,9 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
       promptProfile: kickoffBuild.profile,
       bugReproEnforced: kickoffBuild.bugReproEnforced,
       secretsRedacted: kickoffBuild.secretsRedacted,
+      relatedContextPath: null,
+      relatedContextMarkdown,
+      dossierPath,
     }
   }
 
@@ -1004,6 +1152,40 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
 
   fs.writeFileSync(specPath, specMarkdown, 'utf8')
   fs.writeFileSync(kickoffPath, kickoffMarkdown, 'utf8')
+  let writtenRelatedPath: string | null = null
+  if (relatedContextMarkdown) {
+    await writeTextAtomic(relatedContextPath, relatedContextMarkdown)
+    writtenRelatedPath = relatedContextPath
+  }
+
+  // Upsert local Task Knowledge Graph index atomically (best-effort)
+  try {
+    const upsertRes = await upsertTaskGraphEntry(
+      {
+        folderKey,
+        issueKey: input.issue.key.toUpperCase(),
+        summary: input.issue.summary || input.issue.key,
+        issueType: input.issue.issueType || 'Task',
+        parentKey: input.parent?.key?.toUpperCase(),
+        jiraLinks: input.issue.jiraLinks,
+        components: input.issue.components,
+        labels: input.issue.labels,
+        repos: input.selectedRepos.map((repo) => repo.repoId),
+        keywords: extractTaskKeywords(`${input.issue.summary}\n${input.issue.descriptionMarkdown ?? ''}`),
+        status: 'active',
+        hasHandover: fs.existsSync(path.join(dir, 'handover.md')),
+        hasVerification: fs.existsSync(path.join(dir, 'verification-report.md')),
+        updatedAt: new Date().toISOString(),
+      },
+      io.tasksRootOverride,
+    )
+    if (!dossierPath && includeDossier && upsertRes.dossiersUpdated.length > 0 && parentGroupKey) {
+      dossierPath = upsertRes.dossiersUpdated.find((p) => path.basename(p).toUpperCase().startsWith(parentGroupKey)) ?? null
+    }
+  } catch (err) {
+    if (err instanceof SchemaVersionTooNewError) throw err
+    // Không chặn việc xuất Task Pack nếu cập nhật index gặp lỗi I/O tạm
+  }
 
   return {
     folderKey,
@@ -1018,6 +1200,9 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
     promptProfile: kickoffBuild.profile,
     bugReproEnforced: kickoffBuild.bugReproEnforced,
     secretsRedacted: kickoffBuild.secretsRedacted,
+    relatedContextPath: writtenRelatedPath,
+    relatedContextMarkdown,
+    dossierPath,
   }
 }
 

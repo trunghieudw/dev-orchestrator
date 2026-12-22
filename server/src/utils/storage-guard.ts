@@ -22,6 +22,7 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'jira-sync.config.json': SUPPORTED_SCHEMA_VERSION,
   'jira-notifications.json': SUPPORTED_SCHEMA_VERSION,
   'repo-runtime.json': SUPPORTED_SCHEMA_VERSION,
+  'task-graph.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {

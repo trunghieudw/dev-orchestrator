@@ -167,8 +167,18 @@ export type TaskAttachment = {
   thumbnailUrl: string
 }
 
+export type TaskIssueLink = {
+  type: string
+  key: string
+}
+
 export type TaskContext = {
-  issue: TaskSummary & { descriptionMarkdown: string; attachments: TaskAttachment[] }
+  issue: TaskSummary & {
+    descriptionMarkdown: string
+    attachments: TaskAttachment[]
+    labels?: string[]
+    jiraLinks?: TaskIssueLink[]
+  }
   parent: (TaskSummary & { descriptionMarkdown: string; attachments: TaskAttachment[] }) | null
   subtasks: ExistingSubtaskSummary[]
   folderKey: string
@@ -571,11 +581,25 @@ export async function getTaskContext(rawKey: string): Promise<TaskContext> {
     }
   })
 
+  const jiraLinks: TaskIssueLink[] = []
+  const seenLinkKey = new Set<string>()
+  for (const link of issue.fields.issuelinks ?? []) {
+    const targetKey = (link.outwardIssue?.key || link.inwardIssue?.key || '').trim().toUpperCase()
+    if (!targetKey || targetKey === key || seenLinkKey.has(targetKey)) continue
+    seenLinkKey.add(targetKey)
+    const label = link.outwardIssue
+      ? (link.type?.outward || link.type?.name || 'relates to')
+      : (link.type?.inward || link.type?.name || 'relates to')
+    jiraLinks.push({ type: label, key: targetKey })
+  }
+
   return {
     issue: {
       ...summary,
       descriptionMarkdown: descriptionMarkdown(issue),
       attachments: extractImageAttachments(issue.fields.attachment),
+      labels: issue.fields.labels ?? [],
+      jiraLinks,
     },
     parent: parentSummary
       ? {

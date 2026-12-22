@@ -9,6 +9,7 @@ import { reloadConfig, resetConfigCacheForTests } from '../config'
 import { resetBuildInfoCache } from './build-info'
 import { readJsonFile } from './json-file'
 import { readRepoRuntimeMap } from '../services/repo-runtime-store'
+import { readTaskGraphLedger } from './task-graph'
 import {
   assertSchemaNotNewer,
   auditStorageSchemas,
@@ -149,23 +150,29 @@ describe('storage-guard', () => {
     }
   })
 
-  it('nâng cấp êm từ data/ v1.2.11 (chưa có repo-runtime.json) và chặn schemaVersion=99 với HTTP 409', async () => {
+  it('nâng cấp êm từ data/ v1.2.12 (chưa có task-graph.json) và chặn schemaVersion=99 với HTTP 409', async () => {
     const home = makeTempHome()
-    // Simulate v1.2.11 data directory (workspace.config.json v2 + legacy timers.json, no repo-runtime.json)
+    // Simulate v1.2.12 data directory (workspace.config.json v2 + repo-runtime.json v1 + timers.json, no task-graph.json)
     fs.writeFileSync(path.join(home, 'data', 'timers.json'), JSON.stringify({ schemaVersion: 1, items: [] }))
+    fs.writeFileSync(path.join(home, 'data', 'repo-runtime.json'), JSON.stringify({ schemaVersion: 1, repos: {} }))
 
     assert.equal(auditStorageSchemas(home).ok, true)
     assert.deepEqual(readRepoRuntimeMap(path.join(home, 'data', 'repo-runtime.json')), {})
+    assert.deepEqual(readTaskGraphLedger(path.join(home, 'data', 'task-graph.json')).workspaces, {})
 
-    // Now simulate downgrade against future v99 repo-runtime.json
+    // Now simulate downgrade against future v99 files
     const rtPath = path.join(home, 'data', 'repo-runtime.json')
+    const tgPath = path.join(home, 'data', 'task-graph.json')
     fs.writeFileSync(rtPath, JSON.stringify({ schemaVersion: 99, repos: {} }))
+    fs.writeFileSync(tgPath, JSON.stringify({ schemaVersion: 99, workspaces: {} }))
 
     const audit = auditStorageSchemas(home)
     assert.equal(audit.ok, false)
     assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/repo-runtime.json' && c.foundVersion === 99), true)
+    assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/task-graph.json' && c.foundVersion === 99), true)
 
     assert.throws(() => readRepoRuntimeMap(rtPath), SchemaVersionTooNewError)
+    assert.throws(() => readTaskGraphLedger(tgPath), SchemaVersionTooNewError)
 
     process.env.DEV_ORCHESTRATOR_HOME = home
     process.env.DEV_ORCHESTRATOR_SKIP_LEGACY_MIGRATION = 'true'

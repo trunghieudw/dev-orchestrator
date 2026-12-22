@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.13] - 2026-12-22
+
+### Added
+
+- **Linked Task Knowledge Graph in `.ai/` (`task-graph.ts` + `TaskPackBuilder`):**
+  - Added isolated local ledger at `<homeDir>/data/task-graph.json` (`schemaVersion: 1`, `withFileLock('task-graph')` + `writeJsonAtomic`, registered in `storage-guard.ts` for automatic backup and `409 SCHEMA_VERSION_TOO_NEW` protection), partitioned per workspace via `workspaceRootHash` so multiple projects never collide.
+  - Added strictly read-only automatic bootstrap and `rebuildTaskGraphIndex()` across `.ai/tasks/*` (also reading `*-breakdown-subtasks.json` without modifying content or `mtime` of legacy files) plus 1-way `secret-guard.ts`-redacted export of `.ai/dossiers/<PARENT-KEY>-dossier.md`.
+  - Standardized the Phase 5 `handover.md` artifact in `kickoff-prompt.md` and added 100% local 4-signal task ranking (`findRelatedAiTasks()`, `normalizeVietnamese`, capped at top 10) with 2-tier `related-context.md` injection (`~16 KB` cap, Tier 1 max 5 tasks + max 2 `debug_recipe`/`playbook` notes, Tier 2 compact index table) and explicit Git Source-of-Truth rule.
+  - Added `GET /api/task-pack/related`, `GET /api/task-pack/handover`, `POST /api/task-pack/knowledge/rebuild` (with alias `POST /api/task-pack/graph/rebuild`), Jira `labels`/`jiraLinks` context extraction, and the **`Liên kết Task liên quan trong .ai/`** panel + `handover.md` preview modal in `TaskPackBuilder` (full Demo Mode support included).
+
 ## [1.2.12] - 2026-12-21
 
 ### Added

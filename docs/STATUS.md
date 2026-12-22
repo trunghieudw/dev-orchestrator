@@ -1,12 +1,12 @@
 # Project Status
 
-This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.12`**) and what remains planned for upcoming releases.
+This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.13`**) and what remains planned for upcoming releases.
 
 ---
 
-## Verified & Shipped on `main` (`v1.2.12` Stable — Latest)
+## Verified & Shipped on `main` (`v1.2.13` Stable — Latest)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**536/536 tests passing across 139 suites**: 324 server + 168 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**540/540 tests passing across 140 suites**: 328 server + 168 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
 
 | Area | Status | Notes |
 |---|---|---|
@@ -20,6 +20,7 @@ All capabilities below are implemented across `server/src/`, `client/src/`, `des
 | **Execution Assistant & Daily QoL (`v1.2.6`: `DO-042` → `DO-047`)** | Shipped | Local Zero-Chat Co-Pilot Engine (`note-assistant.ts`), Slash Action Commands (`/log`, `/qa`, `/pack`, `/find`), `onPaste` Smart Intake (checklist `- [ ]`, stacktrace Debug template, Secret Guard), `ExecutionAssistantWidget` on `OverviewPage`, `ShutdownCheckModal` 1-Click Fix, `Ctrl+V` screenshot attachments (`data/notes/attachments/`), `[[KEY-123]]` reverse Backlinks, and Workspace `US (Story)` / `Sub-task` / `Task` / `Bug` badges + `Ẩn US` filter & logwork guard |
 | **US Sub-task Breakdown, Merge & Short Git Branches (`v1.2.7`–`v1.2.9`)** | Shipped | Dedicated **`Phân rã US`** (`Alt+5`) Workspace tab, Jira DC `createmeta`, 2-way `.ai/tasks/` auto-sync, Draft Merge & Split (never emitting `0m`), **Merge Existing Jira Sub-tasks** (keep Target or create new Target, preserve `remainingEstimate`, safe transition close + dynamic `issueLinkType`, partial-failure safety), configured 1-day max task guard (`dailyTargetHours`), and compact `buildBranchSlug()` + `Chung US` presets in `TaskPackBuilder` |
 | **Self-Verifying Task Pack Engine (`v1.2.12`)** | Shipped | Isolated `data/repo-runtime.json` (`schemaVersion: 1`, `workspace.config.json` v2 untouched), read-only manifest auto-detector (`.NET` multi-project + `launchSettings.json` + `hasUnitTests`, `Angular` + `proxy.conf.json`, `React Vite`, `CRA PORT=`-only, `Next.js`, `Flutter`, `Expo`/`RN`, `.NET MAUI`, `Android Native`), 3-profile `kickoff-prompt.md` (`light`/`standard`/`strict` + Bug `Reproduce First` + Windows `MSB3027`/`CS2012` + Mobile Vision Audit), `verification-report.md` reader & screenshot lightbox gallery (`X-Content-Type-Options: nosniff`), full Demo Mode support |
+| **Linked Task Knowledge Graph (`v1.2.13`)** | Shipped | Isolated `data/task-graph.json` (`schemaVersion: 1`, `workspaceRootHash` per workspace, `storage-guard.ts` protected), read-only `.ai/tasks/*` bootstrap & `*-breakdown-subtasks.json` scan (zero mtime change), Phase 5 `handover.md`, 4-signal local ranking (top 10, `normalizeVietnamese`), 2-tier `related-context.md` (`~16 KB` cap, max 5 tasks & 2 notes), 1-way redacted `.ai/dossiers/<PARENT>-dossier.md`, `TaskPackBuilder` panel & modal, full Demo Mode support |
 | **Electron Desktop & App Update UX (`DO-041`)** | Shipped | NSIS Windows `.exe`, embedded `index.cjs`, Boot Watchdog, System Tray & DND, `electron-updater` (`Stable | Beta` channels, `deferred-busy` Jira submission lock, `installLaterOnQuit`, `justUpdatedFromVersion` welcome banner, direct update & install-over across `AboutModal`, `UpdateChangelogModal`, `OverviewPage`, `Sidebar`, `Settings`, and `StorageGuardScreen`) |
 | **Release Tooling & CI** | Shipped | `scripts/sign-and-hash.ps1`, `scripts/verify-zero-leak.mjs`, GitHub Actions CI (`windows-latest`), `.github/workflows/release.yml` (Authenticode `.pfx`, `SHA256SUMS.txt`, GitHub Release publish) & GitHub Pages `latest-release.json` |
 
