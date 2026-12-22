@@ -592,4 +592,70 @@ describe('self-verifying kickoff prompt engine & verification report', () => {
     assert.equal(md.includes('should_redact_runtime_note_777'), false)
     assert.match(md, /\[REDACTED\]/)
   })
+
+  it('adds Phase 0 Git gate, repo-aware commit convention, Flutter 4A/4B Windows guidance, ASCII screenshot rule, and Phase 5 porcelain hygiene check', () => {
+    const flutterMd = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        selectedRepos: [{ repoId: 'mob', branchName: 'bugfix/ACME-1042-ui', commitPrefix: '[ACME-1042]' }],
+      },
+      'ACME-1040',
+      'origin/staging',
+      {
+        reposOverride: [
+          {
+            id: 'mob',
+            name: 'acme-flutter',
+            path: '/tmp/acme-flutter',
+            matchKeywords: ['[MOB]'],
+            runtime: {
+              role: 'mobile',
+              stack: 'flutter',
+              buildCmd: 'flutter analyze',
+              testCmd: 'flutter test',
+              startCmd: 'flutter run',
+              mobile: { platform: 'android', appId: 'com.acme.app', uiTestTool: 'integration_test' },
+            },
+          },
+        ],
+      },
+    )
+
+    // 1. Phase 0 Git Gate & duplicate-commit audit
+    assert.match(flutterMd, /### Phase 0 — Git Gate & Duplicate-Commit Audit/)
+    assert.match(flutterMd, /git log --all --grep="ACME-1042"/)
+    assert.match(flutterMd, /origin\/staging.*origin\/develop/)
+    // 2. Flutter Windows + 4A/4B + ASCII filename rule
+    assert.match(flutterMd, /flutter test --no-pub -r compact <file>/)
+    assert.match(flutterMd, /custom_lint/)
+    assert.match(flutterMd, /Tầng 4A — Widget PNG Proof/)
+    assert.match(flutterMd, /Roboto.*MaterialIcons.*Ahem/)
+    assert.doesNotMatch(flutterMd, /\.gemini|flutter_ui_proof_template/)
+    assert.match(flutterMd, /test\/__tmp_ui_proof_delete_me_test\.dart/)
+    assert.match(flutterMd, /Tầng 4B — Emulator \/ Runtime Check/)
+    assert.match(flutterMd, /status: PARTIAL/)
+    assert.match(flutterMd, /01-before-error\.png/)
+    // 3. Repo-aware commit convention
+    assert.match(flutterMd, /AGENTS\.md.*git log -n 5 --oneline/)
+    assert.doesNotMatch(flutterMd, /mỗi mốc commit đúng cú pháp \[<KEY>\] - <mô tả ngắn>/)
+    // 4. Phase 5 porcelain hygiene check (no auto push)
+    assert.match(flutterMd, /git status --porcelain/)
+    assert.match(flutterMd, /không tự `git push`/)
+
+    // Non-Flutter repos should not receive Flutter-specific Phase 3/4A guidance
+    const beOnlyMd = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        selectedRepos: [{ repoId: 'be', branchName: 'feature/ACME-1042-api', commitPrefix: '[ACME-1042]' }],
+      },
+      'ACME-1040',
+      'origin/staging',
+    )
+    assert.match(beOnlyMd, /### Phase 0 — Git Gate & Duplicate-Commit Audit/)
+    assert.match(beOnlyMd, /git status --porcelain/)
+    assert.doesNotMatch(beOnlyMd, /Tầng 4A — Widget PNG Proof/)
+    assert.doesNotMatch(beOnlyMd, /flutter test --no-pub -r compact/)
+  })
 })

@@ -715,11 +715,16 @@ function buildKickoffPayload(
   } else {
     lines.push('## Quy trình 5 pha khép kín (Self-Verifying Execution Protocol)')
     lines.push('')
+    lines.push('### Phase 0 — Git Gate & Duplicate-Commit Audit')
+    lines.push('')
+    lines.push('1. Chạy `git status` trên từng repo đã chọn. Nếu working tree bẩn (kể cả file lock `.gradle` hay file tạm) → **DỪNG và hỏi user ngay**, tuyệt đối không tự `git stash` hay discard.')
+    lines.push(`2. Sau \`git fetch origin\`, rà trùng commit bằng \`git log --all --grep="${input.issue.key}" --oneline -n 20\` và kiểm tra nhanh \`origin/staging\` / \`origin/develop\` để chắc chắn không làm lại phần đã vá dở hoặc đã merge.`)
+    lines.push('')
     lines.push('### Phase 1 — Rà soát điểm nối (Seams & Failure Modes) & Lập `plan.md`')
     lines.push('')
     lines.push('1. Đọc `spec.md` và scan đúng các repo đã chọn. Lập bảng cross-check spec vs code (gap).')
     lines.push('2. **Liệt kê tối thiểu 4 điểm dễ gãy (Failure Modes)** trước khi viết code: hợp đồng API BE–FE, đồng bộ state/cache, validation dữ liệu đầu vào, và edge cases (dữ liệu rỗng, ký tự đặc biệt, bấm đúp, lỗi mạng/HTTP 4xx–5xx).')
-    lines.push('3. Chốt quyết định kỹ thuật (D1, D2, …), giả định và kế hoạch từng repo (mỗi mốc commit đúng cú pháp `[<KEY>] - <mô tả ngắn>`).')
+    lines.push('3. Chốt quyết định kỹ thuật (D1, D2, …), giả định và kế hoạch từng repo (đọc `AGENTS.md` nếu có và `git log -n 5 --oneline` để bám đúng commit convention của repo hiện tại; mặc định dùng `[<KEY>] - <mô tả ngắn>` cho repo Jira).')
     if (bothEnds) {
       lines.push('4. BE và FE tách nhánh và prefix commit. BE trước, FE sau.')
     }
@@ -764,6 +769,10 @@ function buildKickoffPayload(
             : 'tự đọc manifest để chạy unit test'
         lines.push(`- **${repo.repoName}:** Build: ${b} · Test: ${t} (bắt buộc exit code \`0\`).`)
       }
+    }
+    const hasFlutterRepo = mobileRepos.some((repo) => repo.runtime?.stack === 'flutter')
+    if (hasFlutterRepo) {
+      lines.push('- **Flutter trên Windows:** Chạy test **tuần tự theo từng file** (`flutter test --no-pub -r compact <file>`) để tránh treo; chạy `flutter analyze <feature_dir>` theo thư mục tính năng nếu analyze toàn repo dính lỗi giả `custom_lint`.')
     }
     lines.push('')
 
@@ -829,7 +838,17 @@ function buildKickoffPayload(
 
       lines.push('#### Phase 4 — Nhánh Mobile (Auto-Boot Emulator → UI Driver → Vision Screenshot Audit)')
       lines.push('')
-      lines.push('Thực thi sau khi các repo Backend (nếu có) đã sẵn sàng:')
+      if (hasFlutterRepo) {
+        lines.push('**Phân tách 2 tầng bắt buộc cho Flutter:**')
+        lines.push('- **Tầng 4A — Widget PNG Proof (bắt buộc cho mọi chỉnh sửa UI):** Render trực tiếp production widget nạp font thật (`Roboto` + `MaterialIcons`, tránh chữ ô vuông `Ahem`) bằng file test tạm cố định `test/__tmp_ui_proof_delete_me_test.dart` (chạy `flutter test --no-pub -r compact test/__tmp_ui_proof_delete_me_test.dart`), lưu ảnh ASCII vào `.ai/tasks/' + folderKey + '/screenshots/`, mở soi bằng Vision, sau đó **bắt buộc xóa `test/__tmp_ui_proof_delete_me_test.dart`** (kể cả khi fail) và kiểm lại `git status`.')
+        lines.push('- **Tầng 4B — Emulator / Runtime Check:** Nếu bug/thay đổi chạm API, DI/Provider, state sync, navigation hoặc bàn phím ảo mà không chạy được trên máy ảo/API thật → **bắt buộc ghi `status: PARTIAL`**, tuyệt đối cấm dùng mỗi ảnh Widget test để kết luận `PASS`.')
+        lines.push('')
+      }
+      lines.push(
+        hasFlutterRepo
+          ? 'Thực thi Tầng 4B sau khi các repo Backend (nếu có) đã sẵn sàng:'
+          : 'Thực thi sau khi các repo Backend (nếu có) đã sẵn sàng:',
+      )
       lines.push('')
       lines.push('**Bước 4.1 — Khởi chạy Emulator & Nối mạng Local:**')
       lines.push('- Kiểm tra `adb devices`. Nếu chưa có thiết bị ở trạng thái `device`, tự bật AVD ở chế độ nền và lưu `PID`:')
@@ -861,6 +880,7 @@ function buildKickoffPayload(
       lines.push('')
       lines.push('**Bước 4.3 — Chụp ảnh màn hình & Tự soi UI bằng Vision (Bắt buộc):**')
       lines.push(`- Chụp từng trạng thái chính (màn đầu, có dữ liệu, trạng thái rỗng/lỗi, khi mở bàn phím nếu có form) vào \`.ai/tasks/${folderKey}/screenshots/<ten-man>.png\`:`)
+      lines.push('- **Quy tắc tên ảnh (khớp gallery parser):** chỉ dùng ASCII không dấu, không khoảng trắng, không thư mục con (`^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.(png|jpe?g|webp)$`, vd `01-before-error.png`, `02-after-fix.png`).')
       lines.push(`  \`adb exec-out screencap -p > .ai/tasks/${folderKey}/screenshots/01-initial.png\` (kèm \`adb shell uiautomator dump\` nếu nghi ngờ tràn/che khuất).`)
       lines.push(`- **Bắt buộc mở đọc trực tiếp từng file ảnh \`.png\` vừa chụp bằng khả năng Vision**, đối chiếu với ảnh thiết kế/lỗi trong \`.ai/tasks/${folderKey}/assets/\` và \`spec.md\`, kiểm tra: tràn chữ/khung, chồng phần tử, nút bị cắt hoặc bàn phím che, đè status/nav bar, lệch căn lề, sai màu hoặc thiếu trạng thái loading.`)
       lines.push('- Nếu phát hiện bất kỳ lỗi UI nào dù unit/widget test đã PASS → coi là **FAIL** → sửa layout → hot reload / rebuild → chụp ảnh mới & soi lại (tối đa **3 vòng**).')
@@ -968,6 +988,9 @@ function buildKickoffPayload(
     lines.push('## Để lại cho task tiếp theo')
     lines.push('- <Việc còn mở / lưu ý kế thừa>')
     lines.push('```')
+    lines.push('')
+    lines.push('**Chốt vệ sinh Git trước khi commit (không tự `git push`):**')
+    lines.push('- Chạy `git status --porcelain` xác nhận đã loại trừ `.ai/`, lockfile ngoài phạm vi và `test/__tmp_ui_proof_delete_me_test.dart`; chỉ stage tường minh các file code/test đã sửa và commit theo convention của repo (`AGENTS.md` / `git log -n 5 --oneline`).')
     lines.push('')
   }
 
