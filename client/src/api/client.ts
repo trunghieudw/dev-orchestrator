@@ -54,6 +54,8 @@ import type {
   PickAndStartResult,
   PromptProfile,
   QaHandoffReport,
+  RebuildTaskGraphResponse,
+  RelatedTasksResponse,
   RepoRuntimeConfig,
   RepoRuntimeDetectionResult,
   SaveBreakdownPromptResult,
@@ -72,6 +74,7 @@ import type {
   SwaggerDiscoveryResponse,
   TaskApiSuite,
   VerificationReportSummary,
+  HandoverFileResponse,
   TaskAuditDetail,
   TaskAuditSummary,
   TaskCommitsResponse,
@@ -240,6 +243,9 @@ export type GenerateBody = {
     status?: string
     estimate?: string | null
     descriptionMarkdown?: string
+    components?: string[]
+    labels?: string[]
+    jiraLinks?: Array<{ type: string; key: string }>
   }
   parent?: GenerateBody['issue'] | null
   folderKey: string
@@ -253,6 +259,8 @@ export type GenerateBody = {
   dryRun?: boolean
   promptProfile?: PromptProfile
   acceptanceCriteria?: string[]
+  relatedFolderKeys?: string[]
+  includeParentDossier?: boolean
 }
 
 export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
@@ -262,6 +270,32 @@ export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
 export function getTaskPackVerificationReport(folderKey: string): Promise<VerificationReportSummary> {
   const params = new URLSearchParams({ folderKey })
   return request(`/api/task-pack/verification-report?${params.toString()}`)
+}
+
+export function getRelatedAiTasks(query: {
+  issueKey: string
+  parentKey?: string | null
+  folderKey?: string
+  summary?: string
+  components?: string[]
+  labels?: string[]
+}): Promise<RelatedTasksResponse> {
+  const params = new URLSearchParams({ issueKey: query.issueKey })
+  if (query.parentKey) params.set('parentKey', query.parentKey)
+  if (query.folderKey) params.set('folderKey', query.folderKey)
+  if (query.summary) params.set('summary', query.summary)
+  if (query.components?.length) params.set('components', query.components.join(','))
+  if (query.labels?.length) params.set('labels', query.labels.join(','))
+  return request(`/api/task-pack/related?${params.toString()}`)
+}
+
+export function rebuildTaskGraph(): Promise<RebuildTaskGraphResponse> {
+  return request('/api/task-pack/knowledge/rebuild', { method: 'POST' })
+}
+
+export function getTaskHandover(folderKey: string): Promise<HandoverFileResponse> {
+  const params = new URLSearchParams({ folderKey })
+  return request(`/api/task-pack/handover?${params.toString()}`)
 }
 
 export function appendNoteToTaskPack(body: {

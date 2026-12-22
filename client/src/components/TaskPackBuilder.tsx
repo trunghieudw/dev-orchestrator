@@ -28,16 +28,21 @@ import {
   createBranches,
   errorText,
   generateTaskPack,
+  getRelatedAiTasks,
+  getTaskHandover,
   getTaskPackVerificationReport,
   previewConfluence,
+  rebuildTaskGraph,
   type GenerateBody,
 } from '../api/client'
 import { useNotesContext } from '../contexts/NotesContext'
 import type {
   BranchResult,
   BranchType,
+  HandoverFileResponse,
   HealthRepo,
   PromptProfile,
+  RelatedTasksResponse,
   TaskAttachment,
   TaskContext,
   VerificationReportSummary,
@@ -331,6 +336,86 @@ export function TaskPackBuilder({
   const [verificationReport, setVerificationReport] = useState<VerificationReportSummary | null>(null)
   const [checkingReport, setCheckingReport] = useState(false)
   const [reportModalOpen, setReportModalOpen] = useState(false)
+  const [relatedState, setRelatedState] = useState<RelatedTasksResponse | null>(null)
+  const [selectedRelatedKeys, setSelectedRelatedKeys] = useState<string[]>([])
+  const [includeParentDossier, setIncludeParentDossier] = useState(true)
+  const [loadingRelated, setLoadingRelated] = useState(false)
+  const [rebuildingGraph, setRebuildingGraph] = useState(false)
+  const [handoverPreview, setHandoverPreview] = useState<HandoverFileResponse | null>(null)
+  const relatedAutoPickedRef = useRef(false)
+
+  const loadRelatedTasks = useCallback(async (targetFolderKey: string, silent = true) => {
+    setLoadingRelated(true)
+    try {
+      const resp = await getRelatedAiTasks({
+        issueKey: context.issue.key,
+        parentKey: context.parent?.key ?? null,
+        folderKey: targetFolderKey.trim().toUpperCase() || undefined,
+        summary: context.issue.summary,
+        components: context.issue.components,
+        labels: context.issue.labels,
+      })
+      setRelatedState(resp)
+      if (!relatedAutoPickedRef.current) {
+        relatedAutoPickedRef.current = true
+        const autoKeys = resp.matches
+          .filter((item) => item.score >= 60)
+          .slice(0, 3)
+          .map((item) => item.entry.folderKey)
+        setSelectedRelatedKeys(autoKeys)
+      }
+      if (!silent) {
+        onNotify(`Đã tìm thấy ${resp.matches.length} task liên quan trong data/task-graph.json`, 'ok')
+      }
+    } catch (error) {
+      if (!silent) onNotify(errorText(error), 'err')
+    } finally {
+      setLoadingRelated(false)
+    }
+  }, [context.issue.components, context.issue.key, context.issue.labels, context.issue.summary, context.parent?.key, onNotify])
+
+  useEffect(() => {
+    void loadRelatedTasks(folderKey, true)
+  }, [folderKey, loadRelatedTasks])
+
+  useEffect(() => {
+    if (!handoverPreview) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setHandoverPreview(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handoverPreview])
+
+  async function handleRebuildKnowledge() {
+    if (rebuildingGraph) return
+    setRebuildingGraph(true)
+    try {
+      const res = await rebuildTaskGraph()
+      onNotify(
+        `Đã quét lại .ai/: ${res.totalEntries} task, cập nhật ${res.dossiersUpdated.length} dossier.`,
+        'ok',
+      )
+      await loadRelatedTasks(folderKey, true)
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setRebuildingGraph(false)
+    }
+  }
+
+  async function handleOpenHandover(targetFolderKey: string) {
+    try {
+      const res = await getTaskHandover(targetFolderKey)
+      if (!res.exists || !res.markdown) {
+        onNotify(`Task ${targetFolderKey} chưa có file handover.md`, 'err')
+        return
+      }
+      setHandoverPreview(res)
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    }
+  }
 
   const acceptanceCriteria = useMemo(
     () =>
@@ -570,6 +655,9 @@ export function TaskPackBuilder({
         status: context.issue.status,
         estimate: context.issue.estimate,
         descriptionMarkdown: descriptionDraft,
+        components: context.issue.components,
+        labels: context.issue.labels,
+        jiraLinks: context.issue.jiraLinks,
       },
       parent: context.parent
         ? {
@@ -610,6 +698,8 @@ export function TaskPackBuilder({
       })),
       promptProfile,
       acceptanceCriteria,
+      relatedFolderKeys: selectedRelatedKeys,
+      includeParentDossier,
     }),
     [
       acceptanceCriteria,
@@ -618,11 +708,13 @@ export function TaskPackBuilder({
       docs,
       figmaUrls,
       folderKey,
+      includeParentDossier,
       jiraAttachments,
       notes,
       pastedImages,
       promptProfile,
       repos,
+      selectedRelatedKeys,
     ],
   )
 
@@ -1712,6 +1804,108 @@ export function TaskPackBuilder({
           </section>
         ) : null}
 
+        {/* Local Task Knowledge Graph — Related AI Tasks */}
+        <section className="rounded-[14px] border border-[#EBEBEB] bg-[#F5F5F5] px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#111111] dark:text-zinc-100">
+                <Database size={14} strokeWidth={1.5} className="text-[#52525B]" />
+                <span>Liên kết Task liên quan trong .ai/</span>
+              </span>
+              {relatedState ? (
+                <span className="rounded-full border border-[#E4E4E7] bg-white px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-[#52525B] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
+                  {selectedRelatedKeys.length}/{relatedState.matches.length} đã chọn · {relatedState.indexTotal} task trong index
+                </span>
+              ) : null}
+              {relatedState?.dossierAvailable && relatedState.dossierGroupKey ? (
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#BAE6FD] bg-[#F0F9FF] px-2 py-0.5 text-[10.5px] font-medium text-[#0369A1] dark:border-sky-500/30 dark:bg-sky-950/30 dark:text-sky-300">
+                  <input
+                    type="checkbox"
+                    checked={includeParentDossier}
+                    onChange={(event) => setIncludeParentDossier(event.target.checked)}
+                    className="h-3 w-3"
+                  />
+                  <span>Kèm Hồ sơ US/Epic {relatedState.dossierGroupKey}</span>
+                </label>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              disabled={rebuildingGraph || loadingRelated}
+              onClick={() => void handleRebuildKnowledge()}
+              className="btn btn-xs bg-white dark:bg-zinc-950"
+              title="Quét lại toàn bộ thư mục .ai/tasks/* (chỉ đọc) để cập nhật data/task-graph.json và xuất dossier.md"
+            >
+              <RefreshCw size={12} strokeWidth={1.5} className={rebuildingGraph || loadingRelated ? 'animate-spin' : ''} />
+              <span>Quét lại .ai/</span>
+            </button>
+          </div>
+
+          {relatedState && relatedState.matches.length > 0 ? (
+            <ul className="mt-2 space-y-1.5">
+              {relatedState.matches.slice(0, 6).map((match) => {
+                const checked = selectedRelatedKeys.includes(match.entry.folderKey)
+                return (
+                  <li
+                    key={match.entry.folderKey}
+                    className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-[12px] dark:border-zinc-800 dark:bg-zinc-950"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(event) => {
+                        setSelectedRelatedKeys((prev) =>
+                          event.target.checked
+                            ? prev.includes(match.entry.folderKey)
+                              ? prev
+                              : [...prev, match.entry.folderKey]
+                            : prev.filter((key) => key !== match.entry.folderKey),
+                        )
+                      }}
+                      aria-label={`Nhúng ngữ cảnh ${match.entry.issueKey}`}
+                    />
+                    <span className="font-mono text-[11.5px] font-semibold text-[#111111] dark:text-zinc-100">
+                      {match.entry.issueKey}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[#3F3F46] dark:text-zinc-300" title={match.entry.summary}>
+                      {match.entry.summary}
+                    </span>
+                    <span className="shrink-0 rounded bg-[#F5F5F5] px-1.5 py-0.5 text-[10.5px] tabular-nums text-[#52525B] dark:bg-zinc-800 dark:text-zinc-300">
+                      {match.score}đ
+                    </span>
+                    {match.reasons.slice(0, 2).map((reason) => (
+                      <span
+                        key={reason}
+                        className="shrink-0 rounded-full border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-0.5 text-[10.5px] text-[#52525B] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                      >
+                        {reason}
+                      </span>
+                    ))}
+                    {match.entry.hasHandover ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenHandover(match.entry.folderKey)}
+                        className="shrink-0 rounded-full border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[10.5px] font-medium text-[#166534] hover:opacity-85 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-300"
+                        title="Xem nhanh nội dung handover.md"
+                      >
+                        Có Handover ✓
+                      </button>
+                    ) : (
+                      <StatusBadge tone="neutral">Chỉ có Spec</StatusBadge>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="mt-1.5 text-[11.5px] text-[#71717A] dark:text-zinc-400">
+              {loadingRelated
+                ? 'Đang tìm task liên quan trong data/task-graph.json...'
+                : 'Chưa phát hiện task cũ liên quan — bấm "Quét lại .ai/" để lập chỉ mục các task pack trước đây.'}
+            </p>
+          )}
+        </section>
+
         <section className="panel overflow-hidden">
           <div className="flex min-h-[38px] items-center gap-2 border-b border-[var(--tab-underline-border)] px-3.5">
             <SlidingTabs
@@ -1782,6 +1976,57 @@ export function TaskPackBuilder({
         onConfirm={resetToServer}
         onCancel={() => setResetConfirmOpen(false)}
       />
+
+      {handoverPreview && handoverPreview.markdown
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Handover ${handoverPreview.folderKey}`}
+              className="fixed inset-0 z-[135] flex items-center justify-center bg-black/50 p-4"
+              onClick={() => setHandoverPreview(null)}
+            >
+              <div
+                className="panel-enter flex max-h-[80vh] w-full max-w-[720px] flex-col overflow-hidden rounded-[16px] border border-[#E4E4E7] bg-white dark:border-zinc-800 dark:bg-zinc-950"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#EBEBEB] px-4 py-3 dark:border-zinc-800">
+                  <div className="min-w-0">
+                    <h3 className="truncate text-[14px] font-semibold text-[#111111] dark:text-zinc-100">
+                      Handover — {handoverPreview.folderKey}
+                    </h3>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-[#71717A] dark:text-zinc-400">
+                      {handoverPreview.path}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-soft"
+                      onClick={() => onCopy(handoverPreview.markdown ?? '', 'Đã copy handover.md')}
+                    >
+                      Copy Markdown
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Đóng xem handover"
+                      onClick={() => setHandoverPreview(null)}
+                      className="icon-btn icon-btn-sm"
+                    >
+                      <X size={16} strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </header>
+                <div className="scroll-stable min-h-0 flex-1 overflow-y-auto p-4">
+                  <pre className="whitespace-pre-wrap break-words rounded-[12px] border border-[#EBEBEB] bg-[#FAFAFA] p-3.5 font-mono text-[12px] leading-relaxed text-[#18181B] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+                    {handoverPreview.markdown}
+                  </pre>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
       {reportModalOpen && verificationReport?.previewMarkdown
         ? createPortal(

@@ -468,10 +468,69 @@ export type BreakdownSyncState = {
   error: string | null
 }
 
+export type TaskIssueLink = {
+  type: string
+  key: string
+}
+
+export type TaskGraphStatus = 'legacy' | 'draft' | 'active' | 'verified'
+
+export type TaskGraphEntry = {
+  folderKey: string
+  issueKey: string
+  summary: string
+  issueType: string
+  parentKey?: string
+  epicKey?: string
+  jiraLinks?: TaskIssueLink[]
+  components?: string[]
+  labels?: string[]
+  repos?: string[]
+  touchedFiles?: string[]
+  apiEndpoints?: string[]
+  keywords?: string[]
+  status: TaskGraphStatus
+  hasHandover: boolean
+  hasVerification: boolean
+  linkedFromKeys?: string[]
+  updatedAt: string
+}
+
+export type RelatedTaskMatch = {
+  entry: TaskGraphEntry
+  score: number
+  reasons: string[]
+  handoverPath: string | null
+  specPath: string | null
+}
+
+export type RelatedTasksResponse = {
+  matches: RelatedTaskMatch[]
+  indexTotal: number
+  dossierAvailable: boolean
+  dossierGroupKey: string | null
+}
+
+export type HandoverFileResponse = {
+  folderKey: string
+  exists: boolean
+  path: string
+  markdown: string | null
+}
+
+export type RebuildTaskGraphResponse = {
+  ok: true
+  indexPath: string
+  totalEntries: number
+  dossiersUpdated: string[]
+}
+
 export type TaskContext = {
   issue: TaskSummary & {
     descriptionMarkdown: string
     attachments?: TaskAttachment[]
+    labels?: string[]
+    jiraLinks?: TaskIssueLink[]
   }
   parent: (TaskSummary & { descriptionMarkdown: string; attachments?: TaskAttachment[] }) | null
   subtasks?: ExistingSubtaskSummary[]
@@ -497,6 +556,9 @@ export type PackResult = {
   promptProfile?: PromptProfile
   bugReproEnforced?: boolean
   secretsRedacted?: boolean
+  relatedContextPath?: string | null
+  relatedContextMarkdown?: string | null
+  dossierPath?: string | null
 }
 
 export type BranchResult = {

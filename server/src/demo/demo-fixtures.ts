@@ -16,6 +16,7 @@ import {
 import { evaluateLeaderCapabilities } from '../utils/leader-permissions'
 import { buildLeaderStandupDigest, type LeaderStandupDigestMode } from '../utils/leader-standup-digest'
 import type { NoteView } from '../services/notes.service'
+import type { TaskGraphEntry } from '../utils/task-graph'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -1299,6 +1300,86 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     }
   }
 
+  const taskGraphEntries: TaskGraphEntry[] = [
+    {
+      folderKey: 'ACME-1041',
+      issueKey: 'ACME-1041',
+      summary: '[DEV][BE] Implement Batch Receipt API & Idempotency Guard',
+      issueType: 'Sub-task',
+      parentKey: 'ACME-1040',
+      jiraLinks: [{ type: 'blocks', key: 'ACME-1042' }],
+      components: ['Inventory'],
+      labels: ['batch-receipt'],
+      repos: ['be'],
+      touchedFiles: ['server/src/services/receipt.service.ts', 'server/src/routes/receipt.route.ts'],
+      apiEndpoints: ['POST /api/receipts', 'GET /api/receipts/:id'],
+      keywords: ['receipt', 'batch', 'idempotency', 'ton', 'kho'],
+      status: 'verified',
+      hasHandover: true,
+      hasVerification: true,
+      updatedAt: new Date(now.getTime() - 2 * 3600_000).toISOString(),
+    },
+    {
+      folderKey: 'ACME-1039',
+      issueKey: 'ACME-1039',
+      summary: '[APP] Prepare warehouse batch receipt validation schema',
+      issueType: 'Task',
+      components: ['Inventory'],
+      labels: ['batch-receipt'],
+      repos: ['be'],
+      keywords: ['warehouse', 'receipt', 'validation', 'schema'],
+      status: 'active',
+      hasHandover: false,
+      hasVerification: false,
+      updatedAt: new Date(now.getTime() - 26 * 3600_000).toISOString(),
+    },
+  ]
+
+  const handoverMarkdownByFolder = new Map<string, string>([
+    [
+      'ACME-1041',
+      [
+        '---',
+        'issueKey: ACME-1041',
+        'parentKey: ACME-1040',
+        'status: verified',
+        'touchedFiles:',
+        '  - server/src/services/receipt.service.ts',
+        '  - server/src/routes/receipt.route.ts',
+        'apiEndpoints:',
+        '  - POST /api/receipts',
+        '  - GET /api/receipts/:id',
+        'keywords: [receipt, batch, idempotency]',
+        '---',
+        '',
+        '# Handover — ACME-1041',
+        '',
+        '## Đã triển khai',
+        '- Hoàn tất endpoint tạo phiếu nhập kho theo lô có khóa chống gửi trùng `X-Idempotency-Key`.',
+        '',
+        '## Contract đã chốt (API / DTO / Schema / UI Routes)',
+        '- `POST /api/receipts` — Header `X-Idempotency-Key` (string <= 64 chars), body `{ warehouseId, items: [{ sku, qty }] }`, trả `200 OK` với `{ receiptNo, itemCount, duplicate }`.',
+        '',
+        '## File trọng tâm',
+        '- `server/src/services/receipt.service.ts` — Xử lý transaction & kiểm tra idempotency.',
+        '- `server/src/routes/receipt.route.ts` — Validate Zod DTO & mapping mã lỗi 400.',
+        '',
+        '## Bẫy kỹ thuật & Quy tắc bất biến (Gotchas)',
+        '- Không retry tự động khi nhận `400 Bad Request`; giữ nguyên `X-Idempotency-Key` khi người dùng bấm đúp.',
+        '',
+        '## Để lại cho task tiếp theo',
+        '- FE (`ACME-1042` / `ACME-1048`) cần disable nút Lưu trong lúc đang chờ response và hiển thị `receiptNo` sau khi thành công.',
+      ].join('\n'),
+    ],
+  ])
+
+  const specExcerptByFolder = new Map<string, string>([
+    [
+      'ACME-1039',
+      '# Prepare warehouse batch receipt validation schema\n\n## Nguồn\n- **Jira:** [ACME-1039](https://jira.acme.local/browse/ACME-1039)\n\n## Mô tả\nĐịnh nghĩa quy tắc kiểm tra số lượng thập phân (tối đa 3 chữ số lẻ) và mã SKU trước khi tạo phiếu nhập theo lô.',
+    ],
+  ])
+
   return {
     today,
     yesterday,
@@ -1313,6 +1394,9 @@ export function buildDemoFixtures(now = new Date(), options?: { runtimeMode?: 's
     notes,
     dailyReport,
     dailyPlan,
+    taskGraphEntries,
+    handoverMarkdownByFolder,
+    specExcerptByFolder,
     dailyConfig,
     sprintReport,
     taskContextByKey,

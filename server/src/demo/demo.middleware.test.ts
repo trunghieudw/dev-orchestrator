@@ -564,6 +564,62 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       }
       assert.equal(getRuntimesJson.schemaVersion, 1)
       assert.equal(getRuntimesJson.runtimes.be?.readyTimeoutSec, 55)
+
+      // Local Task Knowledge Graph endpoints in Demo Mode
+      const relatedRes = await fetch(
+        `${baseUrl}/api/task-pack/related?issueKey=ACME-1042&parentKey=ACME-1040&folderKey=ACME-1040&components=Inventory`,
+      )
+      assert.equal(relatedRes.status, 200)
+      const relatedJson = (await relatedRes.json()) as {
+        matches: Array<{ entry: { issueKey: string; hasHandover: boolean }; score: number }>
+        dossierAvailable: boolean
+        dossierGroupKey: string | null
+      }
+      assert.equal(relatedJson.dossierAvailable, true)
+      assert.equal(relatedJson.dossierGroupKey, 'ACME-1040')
+      assert.equal(relatedJson.matches[0]?.entry.issueKey, 'ACME-1041')
+      assert.equal(relatedJson.matches[0]?.entry.hasHandover, true)
+      assert.ok((relatedJson.matches[0]?.score ?? 0) >= 100)
+
+      const handoverRes = await fetch(`${baseUrl}/api/task-pack/handover?folderKey=ACME-1041`)
+      assert.equal(handoverRes.status, 200)
+      const handoverJson = (await handoverRes.json()) as { exists: boolean; markdown: string }
+      assert.equal(handoverJson.exists, true)
+      assert.match(handoverJson.markdown, /POST \/api\/receipts/)
+
+      const badHandoverRes = await fetch(`${baseUrl}/api/task-pack/handover?folderKey=../etc`)
+      assert.equal(badHandoverRes.status, 400)
+
+      const rebuildRes = await fetch(`${baseUrl}/api/task-pack/knowledge/rebuild`, { method: 'POST' })
+      assert.equal(rebuildRes.status, 200)
+      const rebuildJson = (await rebuildRes.json()) as { ok: boolean; totalEntries: number }
+      assert.equal(rebuildJson.ok, true)
+      assert.equal(rebuildJson.totalEntries, 2)
+
+      const rebuildAliasRes = await fetch(`${baseUrl}/api/task-pack/graph/rebuild`, { method: 'POST' })
+      assert.equal(rebuildAliasRes.status, 200)
+
+      const linkedPackRes = await fetch(`${baseUrl}/api/task-pack/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issue: { key: 'ACME-1042', summary: 'FE Receipt modal', issueType: 'Sub-task' },
+          parent: { key: 'ACME-1040', summary: 'Batch receipt US' },
+          folderKey: 'ACME-1040',
+          confluenceDocs: [],
+          figmaUrls: [],
+          selectedRepos: [{ repoId: 'admin', branchName: 'feature/ACME-1042-ui', commitPrefix: '[ACME-1042]' }],
+          relatedFolderKeys: ['ACME-1041'],
+          includeParentDossier: true,
+          dryRun: true,
+        }),
+      })
+      assert.equal(linkedPackRes.status, 200)
+      const linkedPackJson = (await linkedPackRes.json()) as { kickoffMarkdown: string; relatedContextMarkdown: string | null }
+      assert.match(linkedPackJson.kickoffMarkdown, /related-context\.md/)
+      assert.match(linkedPackJson.kickoffMarkdown, /ACME-1040-dossier\.md/)
+      assert.match(linkedPackJson.kickoffMarkdown, /handover\.md/)
+      assert.match(linkedPackJson.relatedContextMarkdown ?? '', /POST \/api\/receipts/)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))
