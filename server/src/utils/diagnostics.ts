@@ -39,6 +39,7 @@ export type DiagnosticsBundle = {
     repoCount: number
     hasJiraBaseUrl: boolean
     hasConfluenceBaseUrl: boolean
+    hasGitlabBaseUrl?: boolean
     allowSelfSignedSsl: boolean
   }
   recentLogs: DiagnosticLogEntry[]
@@ -67,8 +68,10 @@ function collectRuntimeSecrets(): string[] {
     if (config.jiraPat) secrets.push(config.jiraPat)
     if (config.confluencePat) secrets.push(config.confluencePat)
     if (config.postmanApiKey) secrets.push(config.postmanApiKey)
+    if (config.gitlabPat) secrets.push(config.gitlabPat)
     if (config.jiraBaseUrl) secrets.push(config.jiraBaseUrl)
     if (config.confluenceBaseUrl) secrets.push(config.confluenceBaseUrl)
+    if (config.gitlabBaseUrl) secrets.push(config.gitlabBaseUrl)
     if (config.aiTasksRoot) pushPathVariants(secrets, config.aiTasksRoot)
     for (const repo of config.repos) {
       const repoName = repo.name.trim()
@@ -183,6 +186,7 @@ export function buildDiagnosticsBundle(options?: {
       repoCount: config.repos.length,
       hasJiraBaseUrl: Boolean(config.jiraBaseUrl),
       hasConfluenceBaseUrl: Boolean(config.confluenceBaseUrl),
+      hasGitlabBaseUrl: Boolean(config.gitlabBaseUrl),
       allowSelfSignedSsl: config.allowSelfSignedSsl,
     }
   } catch (error) {

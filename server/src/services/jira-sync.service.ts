@@ -11,6 +11,8 @@ import {
   type JiraSyncConfig,
   type JiraSyncEventType,
 } from './jira-sync-config.service'
+import { resolveEffectiveStgFreeze, type LiveHotfixTicket } from '../utils/hotfix-rules'
+import { readWorkflowPolicy } from './workflow-policy.service'
 
 // ---------------------------------------------------------------------------
 // Hằng số
@@ -628,12 +630,70 @@ export class JiraSyncService {
     }
 
     this.pruneMutations(startedAt)
+    await this.syncActiveHotfixesForStgFreeze(auth, startedAt)
     this.lastSyncStartedAt = startedAt
     this.lastSuccessAt = this.deps.now()
     this.consecutiveFailures = 0
     this.lastError = null
     this.state = 'idle'
     return intervalMs
+  }
+
+  private async syncActiveHotfixesForStgFreeze(auth: JiraAuth, nowMs: number): Promise<void> {
+    if (liveHotfixTestOverride !== null) return
+    let policy
+    try {
+      policy = readWorkflowPolicy()
+    } catch {
+      return
+    }
+    if (!policy.enabled || policy.stgFreeze?.autoSyncFromJiraHotfix === false) {
+      if (liveActiveHotfixes.length > 0) {
+        liveActiveHotfixes = []
+      }
+      return
+    }
+    if (nowMs - liveHotfixLastFetchedAt < LIVE_HOTFIX_CACHE_TTL_MS) {
+      return
+    }
+    liveHotfixLastFetchedAt = nowMs
+    const hotfixTag = (policy.jiraStatuses.hotfixIssueType || 'Hotfix').trim()
+    if (!hotfixTag) return
+
+    try {
+      const prevFreeze = resolveEffectiveStgFreeze(policy, liveActiveHotfixes)
+      const jql = buildLiveHotfixJql(hotfixTag)
+      const { issues } = await this.deps.searchIssues(auth, jql, { maxPages: 1 })
+      const baseUrl = auth.baseUrl.replace(/\/+$/, '')
+      const next: LiveHotfixTicket[] = issues
+        .map((issue): LiveHotfixTicket | null => {
+          const key = String(issue.key ?? '').trim().toUpperCase()
+          if (!key) return null
+          const summary = String(issue.fields?.summary ?? key).trim()
+          const status = String(issue.fields?.status?.name ?? 'In Progress').trim()
+          const updated = String(issue.fields?.updated ?? new Date(nowMs).toISOString())
+          const severity = /critical|p0|sev1|khẩn/i.test(summary.toLowerCase()) ? 'critical' : 'high'
+          return {
+            issueKey: key,
+            summary,
+            status,
+            severity,
+            createdAt: updated,
+            url: `${baseUrl}/browse/${key}`,
+          }
+        })
+        .filter((x): x is LiveHotfixTicket => x !== null)
+      liveActiveHotfixes = next
+      const nextFreeze = resolveEffectiveStgFreeze(policy, liveActiveHotfixes)
+      if (
+        prevFreeze.active !== nextFreeze.active ||
+        prevFreeze.activeHotfixKeys.join(',') !== nextFreeze.activeHotfixKeys.join(',')
+      ) {
+        this.publishStatus()
+      }
+    } catch {
+      // Degrade êm nếu Jira không có issuetype/label Hotfix — không làm gián đoạn poll chính.
+    }
   }
 
   /**
@@ -786,6 +846,28 @@ export class JiraSyncService {
 }
 
 export const jiraSyncService = new JiraSyncService()
+
+const LIVE_HOTFIX_CACHE_TTL_MS = 60_000
+let liveActiveHotfixes: LiveHotfixTicket[] = []
+let liveHotfixLastFetchedAt = 0
+let liveHotfixTestOverride: LiveHotfixTicket[] | null = null
+
+export function buildLiveHotfixJql(hotfixTypeOrLabel: string): string {
+  const escaped = hotfixTypeOrLabel.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return `(issuetype = "${escaped}" OR labels = "${escaped}") AND statusCategory != Done ORDER BY updated DESC`
+}
+
+export function getLiveActiveHotfixes(): LiveHotfixTicket[] {
+  return liveHotfixTestOverride !== null ? [...liveHotfixTestOverride] : [...liveActiveHotfixes]
+}
+
+export function setLiveActiveHotfixesForTests(list: LiveHotfixTicket[] | null): void {
+  liveHotfixTestOverride = list ? [...list] : null
+  if (list === null) {
+    liveActiveHotfixes = []
+    liveHotfixLastFetchedAt = 0
+  }
+}
 
 /** Gọi sau mỗi thao tác ghi Jira thành công để poller không tự báo lại thao tác của chính người dùng. */
 export function recordLocalMutation(issueKey: string, change: LocalMutationChange = {}): void {

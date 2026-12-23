@@ -23,6 +23,7 @@ import {
 } from '../utils/task-graph'
 import { attachRepoRuntimes } from './repo-runtime-store'
 import { fetchJiraAttachmentBinary } from './jira.service'
+import { readWorkflowPolicy } from './workflow-policy.service'
 
 export type PackIssue = {
   key: string
@@ -111,6 +112,7 @@ export type RenderKickoffOptions = {
   runtimeSecretsOverride?: readonly string[]
   hasRelatedContext?: boolean
   dossierGroupKey?: string | null
+  workflowPolicyEnabled?: boolean
 }
 
 export type VerificationReportStatus = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'UNKNOWN'
@@ -148,6 +150,7 @@ export type TaskPackIo = {
   fetchJiraAttachmentBinary?: typeof fetchJiraAttachmentBinary
   relatedNotes?: RelatedTaskNote[]
   devNoteBacklinks?: string[]
+  workflowPolicyEnabled?: boolean
 }
 
 function safeKey(raw: string, label: string): string {
@@ -989,6 +992,36 @@ function buildKickoffPayload(
     lines.push('- <Việc còn mở / lưu ý kế thừa>')
     lines.push('```')
     lines.push('')
+
+    const workflowEnabled =
+      options.workflowPolicyEnabled ??
+      (() => {
+        try {
+          return readWorkflowPolicy().enabled
+        } catch {
+          return false
+        }
+      })()
+
+    if (workflowEnabled) {
+      lines.push(
+        `**Nếu Workspace đang bật Enterprise Workflow Policy, đồng thời sinh nháp \`.ai/tasks/${folderKey}/deployment-manifest.draft.json\` (JSON thuần, KHÔNG bọc markdown fence, tuyệt đối KHÔNG chứa token/secret):**`,
+      )
+      lines.push('')
+      lines.push('```json')
+      lines.push('{')
+      lines.push('  "checklist": { "localBuildPass": true, "unitTestsPass": true, "selfTestedAc": true },')
+      lines.push('  "dependencyOrder": ["<repo-be>", "<repo-fe>"],')
+      lines.push('  "migration": { "hasMigration": false, "scripts": [], "rollbackSteps": "" },')
+      lines.push('  "configChange": { "hasConfigChange": false, "keys": [], "note": "" },')
+      lines.push('  "releaseNotesInternal": "<Tóm tắt kỹ thuật cho nhóm Dev/DevOps>",')
+      lines.push('  "releaseNotesUser": "<Mô tả ngắn gọn giá trị nghiệp vụ nếu có>",')
+      lines.push('  "rollbackPlan": "<Các bước hoàn tác an toàn nếu deploy lỗi>"')
+      lines.push('}')
+      lines.push('```')
+      lines.push('')
+    }
+
     lines.push('**Chốt vệ sinh Git trước khi commit (không tự `git push`):**')
     lines.push('- Chạy `git status --porcelain` xác nhận đã loại trừ `.ai/`, lockfile ngoài phạm vi và `test/__tmp_ui_proof_delete_me_test.dart`; chỉ stage tường minh các file code/test đã sửa và commit theo convention của repo (`AGENTS.md` / `git log -n 5 --oneline`).')
     lines.push('')
@@ -1118,6 +1151,7 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
   const kickoffBuild = buildKickoffPayload(input, folderKey, baseBranch, {
     hasRelatedContext: shouldEmitRelatedContext,
     dossierGroupKey,
+    workflowPolicyEnabled: io.workflowPolicyEnabled,
   })
   const kickoffMarkdown = kickoffBuild.markdown
   const { dir } = packDir(folderKey, io.tasksRootOverride)

@@ -23,6 +23,8 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'jira-notifications.json': SUPPORTED_SCHEMA_VERSION,
   'repo-runtime.json': SUPPORTED_SCHEMA_VERSION,
   'task-graph.json': SUPPORTED_SCHEMA_VERSION,
+  'workflow-policy.json': SUPPORTED_SCHEMA_VERSION,
+  'release-manifests.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {

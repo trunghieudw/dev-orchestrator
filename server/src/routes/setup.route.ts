@@ -4,9 +4,11 @@ import { findDuplicateRepoId, repoBaseBranchSchema, repoRuntimeSchema } from '..
 import { detectRepoRuntime } from '../services/repo-runtime.service'
 import {
   getSetupStatus,
+  saveGitLabSetup,
   saveReposRuntime,
   saveSetup,
   testConfluenceSetup,
+  testGitLabSetup,
   testJiraSetup,
   validateSetupRepo,
 } from '../services/setup.service'
@@ -36,6 +38,12 @@ const saveSchema = z.object({
   jiraPat: z.string().optional(),
   confluenceBaseUrl: z.string().trim().url('Confluence Base URL không hợp lệ'),
   confluencePat: z.string().optional(),
+  gitlabBaseUrl: z
+    .string()
+    .trim()
+    .optional()
+    .refine((value) => !value || /^https?:\/\/.+/i.test(value), { message: 'GitLab Base URL không hợp lệ' }),
+  gitlabPat: z.string().optional(),
   allowSelfSignedSsl: z.boolean().default(true),
   aiTasksRoot: z.string().trim().optional(),
   defaultBaseBranch: z
@@ -81,6 +89,31 @@ setupRouter.post('/test-confluence', async (req, res, next) => {
   try {
     const body = testConnectionSchema.parse(req.body ?? {})
     res.json(await testConfluenceSetup(body))
+  } catch (error) {
+    next(error)
+  }
+})
+
+const saveGitlabSchema = z.object({
+  gitlabBaseUrl: z.string().trim().optional(),
+  gitlabPat: z.string().optional(),
+  clearPat: z.boolean().optional(),
+  allowSelfSignedSsl: z.boolean().optional(),
+})
+
+setupRouter.post('/gitlab/test', async (req, res, next) => {
+  try {
+    const body = testConnectionSchema.parse(req.body ?? {})
+    res.json(await testGitLabSetup(body))
+  } catch (error) {
+    next(error)
+  }
+})
+
+setupRouter.put('/gitlab', async (req, res, next) => {
+  try {
+    const body = saveGitlabSchema.parse(req.body ?? {})
+    res.json(await saveGitLabSetup(body))
   } catch (error) {
     next(error)
   }

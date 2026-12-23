@@ -152,7 +152,7 @@ describe('storage-guard', () => {
 
   it('nâng cấp êm từ data/ v1.2.12 (chưa có task-graph.json) và chặn schemaVersion=99 với HTTP 409', async () => {
     const home = makeTempHome()
-    // Simulate v1.2.12 data directory (workspace.config.json v2 + repo-runtime.json v1 + timers.json, no task-graph.json)
+    // Simulate v1.2.14 data directory (workspace.config.json v2 + repo-runtime.json v1 + timers.json, no task-graph.json / workflow-policy.json / release-manifests.json)
     fs.writeFileSync(path.join(home, 'data', 'timers.json'), JSON.stringify({ schemaVersion: 1, items: [] }))
     fs.writeFileSync(path.join(home, 'data', 'repo-runtime.json'), JSON.stringify({ schemaVersion: 1, repos: {} }))
 
@@ -160,16 +160,28 @@ describe('storage-guard', () => {
     assert.deepEqual(readRepoRuntimeMap(path.join(home, 'data', 'repo-runtime.json')), {})
     assert.deepEqual(readTaskGraphLedger(path.join(home, 'data', 'task-graph.json')).workspaces, {})
 
+    // Verify workflow-policy.json & release-manifests.json schemaVersion=1 pass and schemaVersion=2/99 trigger SchemaVersionTooNewError
+    assert.doesNotThrow(() => assertSchemaNotNewer({ schemaVersion: SUPPORTED_SCHEMA_VERSION }, 'workflow-policy.json'))
+    assert.doesNotThrow(() => assertSchemaNotNewer({ schemaVersion: SUPPORTED_SCHEMA_VERSION }, 'release-manifests.json'))
+    assert.throws(() => assertSchemaNotNewer({ schemaVersion: 2 }, 'workflow-policy.json'), SchemaVersionTooNewError)
+    assert.throws(() => assertSchemaNotNewer({ schemaVersion: 2 }, 'release-manifests.json'), SchemaVersionTooNewError)
+
     // Now simulate downgrade against future v99 files
     const rtPath = path.join(home, 'data', 'repo-runtime.json')
     const tgPath = path.join(home, 'data', 'task-graph.json')
+    const wpPath = path.join(home, 'data', 'workflow-policy.json')
+    const rmPath = path.join(home, 'data', 'release-manifests.json')
     fs.writeFileSync(rtPath, JSON.stringify({ schemaVersion: 99, repos: {} }))
     fs.writeFileSync(tgPath, JSON.stringify({ schemaVersion: 99, workspaces: {} }))
+    fs.writeFileSync(wpPath, JSON.stringify({ schemaVersion: 2 }))
+    fs.writeFileSync(rmPath, JSON.stringify({ schemaVersion: 2 }))
 
     const audit = auditStorageSchemas(home)
     assert.equal(audit.ok, false)
     assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/repo-runtime.json' && c.foundVersion === 99), true)
     assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/task-graph.json' && c.foundVersion === 99), true)
+    assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/workflow-policy.json' && c.foundVersion === 2), true)
+    assert.equal(audit.conflicts.some((c) => c.relativePath === 'data/release-manifests.json' && c.foundVersion === 2), true)
 
     assert.throws(() => readRepoRuntimeMap(rtPath), SchemaVersionTooNewError)
     assert.throws(() => readTaskGraphLedger(tgPath), SchemaVersionTooNewError)

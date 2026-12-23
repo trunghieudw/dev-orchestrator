@@ -657,5 +657,19 @@ describe('self-verifying kickoff prompt engine & verification report', () => {
     assert.match(beOnlyMd, /git status --porcelain/)
     assert.doesNotMatch(beOnlyMd, /Tầng 4A — Widget PNG Proof/)
     assert.doesNotMatch(beOnlyMd, /flutter test --no-pub -r compact/)
+    assert.doesNotMatch(beOnlyMd, /deployment-manifest\.draft\.json/)
+
+    const wfEnabledMd = renderKickoff(
+      {
+        ...input,
+        promptProfile: 'standard',
+        selectedRepos: [{ repoId: 'be', branchName: 'feat/ACME-1042-api', commitPrefix: '[ACME-1042]' }],
+      },
+      'ACME-1040',
+      'origin/staging',
+      { workflowPolicyEnabled: true },
+    )
+    assert.match(wfEnabledMd, /\.ai\/tasks\/ACME-1040\/deployment-manifest\.draft\.json/)
+    assert.match(wfEnabledMd, /"releaseNotesInternal"/)
   })
 })

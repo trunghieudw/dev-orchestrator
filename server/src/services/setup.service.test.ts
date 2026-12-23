@@ -7,10 +7,12 @@ import { resetConfigCacheForTests } from '../config'
 import {
   getSetupStatus,
   maskSecret,
+  saveGitLabSetup,
   saveReposRuntime,
   saveSetup,
   setSetupRootForTests,
   testConfluenceSetup,
+  testGitLabSetup,
   testJiraSetup,
   upsertEnvText,
 } from './setup.service'
@@ -36,6 +38,8 @@ describe('setup.service', () => {
     DEV_ORCHESTRATOR_HOME: process.env.DEV_ORCHESTRATOR_HOME,
     JIRA_PAT: process.env.JIRA_PAT,
     CONFLUENCE_PAT: process.env.CONFLUENCE_PAT,
+    GITLAB_PAT: process.env.GITLAB_PAT,
+    GITLAB_BASE_URL: process.env.GITLAB_BASE_URL,
     ALLOW_SELF_SIGNED_SSL: process.env.ALLOW_SELF_SIGNED_SSL,
   }
   const tempDirs: string[] = []
@@ -312,5 +316,37 @@ describe('setup.service', () => {
     await assert.rejects(() =>
       saveReposRuntime([{ id: 'be', runtime: { readyTimeoutSec: 999 } }]),
     )
+  })
+
+  it('saveGitLabSetup stores masked GITLAB_PAT in .env and testGitLabSetup enforces host-origin guard', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-gitlab-'))
+    tempDirs.push(dir)
+    process.env.DEV_ORCHESTRATOR_HOME = dir
+    setSetupRootForTests(dir)
+
+    await fs.writeFile(path.join(dir, '.env'), 'PORT=3456\nJIRA_PAT=keep-jira\n', 'utf8')
+    await fs.writeFile(path.join(dir, 'workspace.config.json'), JSON.stringify(WORKSPACE_SAMPLE, null, 2), 'utf8')
+
+    const saved = await saveGitLabSetup({
+      gitlabBaseUrl: 'https://gitlab.example.com/',
+      gitlabPat: 'glpat-synthetic00001234',
+    })
+    assert.equal(saved.hasGitlabPat, true)
+    assert.equal(saved.maskedGitlabPat, '••••1234')
+    assert.equal(saved.gitlabBaseUrl, 'https://gitlab.example.com')
+
+    const envText = await fs.readFile(path.join(dir, '.env'), 'utf8')
+    assert.match(envText, /GITLAB_BASE_URL=https:\/\/gitlab\.example\.com/)
+    assert.match(envText, /GITLAB_PAT=glpat-synthetic00001234/)
+
+    // Host-origin guard: changing host without entering a new PAT MUST be rejected
+    const guardRes = await testGitLabSetup({
+      baseUrl: 'https://evil-gitlab.attacker.local',
+      allowSelfSignedSsl: true,
+    })
+    assert.equal(guardRes.ok, false)
+    if (!guardRes.ok) {
+      assert.match(guardRes.error, /đổi máy chủ|nhập GITLAB_PAT mới/i)
+    }
   })
 })

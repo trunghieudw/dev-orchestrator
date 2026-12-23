@@ -620,6 +620,445 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.match(linkedPackJson.kickoffMarkdown, /ACME-1040-dossier\.md/)
       assert.match(linkedPackJson.kickoffMarkdown, /handover\.md/)
       assert.match(linkedPackJson.relatedContextMarkdown ?? '', /POST \/api\/receipts/)
+
+      // Enterprise Workflow Policy, Git Guardrails & Release Manifest in Demo Mode
+      const wfPolicyInitial = (await (await fetch(`${baseUrl}/api/workflow/policy`)).json()) as {
+        policy: { enabled: boolean; gitlab: { baseUrl: string } }
+      }
+      assert.equal(wfPolicyInitial.policy.enabled, false)
+      assert.equal(wfPolicyInitial.policy.gitlab.baseUrl, 'https://gitlab.example.com')
+
+      const wfDisabledState = (await (await fetch(`${baseUrl}/api/workflow/task-state/ACME-1042`)).json()) as {
+        enabled: boolean
+        steps: unknown[]
+      }
+      assert.equal(wfDisabledState.enabled, false)
+      assert.equal(wfDisabledState.steps.length, 0)
+
+      // Enable Workflow Policy in Demo Mode
+      const wfEnableRes = await fetch(`${baseUrl}/api/workflow/policy`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+      assert.equal(wfEnableRes.status, 200)
+
+      const wfEnabledState = (await (await fetch(`${baseUrl}/api/workflow/task-state/ACME-1042`)).json()) as {
+        enabled: boolean
+        steps: unknown[]
+        nextBestAction: { kind: string } | null
+        manifest: { aiDraftUsed: boolean; approvedByUser: boolean } | null
+      }
+      assert.equal(wfEnabledState.enabled, true)
+      assert.equal(wfEnabledState.steps.length, 7)
+      assert.equal(wfEnabledState.manifest?.aiDraftUsed, true)
+      assert.equal(wfEnabledState.manifest?.approvedByUser, false)
+      assert.equal(wfEnabledState.nextBestAction?.kind, 'review_manifest')
+
+      // Approve Manifest in Demo Mode
+      const wfApproveRes = await fetch(`${baseUrl}/api/workflow/manifest/ACME-1042/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rollbackPlan: 'Redeploy v2026.12.10 on orders-api',
+        }),
+      })
+      assert.equal(wfApproveRes.status, 200)
+      const wfApprovedJson = (await wfApproveRes.json()) as {
+        ok: boolean
+        manifest: { approvedByUser: boolean }
+        state: { nextBestAction: { kind: string } | null }
+      }
+      assert.equal(wfApprovedJson.ok, true)
+      assert.equal(wfApprovedJson.manifest.approvedByUser, true)
+      // ACME-1042 is a Story that still has open sub-task ACME-1051, so subtask_gate blocks direct handoff
+      assert.equal(wfApprovedJson.state.nextBestAction?.kind, 'handoff_qc')
+      const usPreviewRes = await fetch(`${baseUrl}/api/workflow/actions/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1042', actionKind: 'handoff_qc' }),
+      })
+      assert.equal(usPreviewRes.status, 200)
+      const usPreviewJson = (await usPreviewRes.json()) as {
+        canExecute: boolean
+        subtaskGate: { remainingSubtasks: Array<{ key: string }> } | null
+      }
+      assert.equal(usPreviewJson.canExecute, false)
+      assert.ok(usPreviewJson.subtaskGate?.remainingSubtasks.some((s) => s.key === 'ACME-1051'))
+
+      // Scenario: ACME-1054 (To Do Story without branch) -> start_task
+      const startTaskState = (await (await fetch(`${baseUrl}/api/workflow/task-state/ACME-1054`)).json()) as {
+        nextBestAction: { kind: string } | null
+      }
+      assert.equal(startTaskState.nextBestAction?.kind, 'start_task')
+      const startTaskExec = (await (
+        await fetch(`${baseUrl}/api/workflow/actions/start-task`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ issueKey: 'ACME-1054', createBranches: true }),
+        })
+      ).json()) as { ok: boolean; steps: Array<{ id: string; status: string }> }
+      assert.equal(startTaskExec.ok, true)
+
+      // Scenario: ACME-1051 (last open Sub-task of ACME-1042) -> Partial Success simulation & Retry recovery!
+      const subPreviewRes = await fetch(`${baseUrl}/api/workflow/actions/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1051' }),
+      })
+      assert.equal(subPreviewRes.status, 200)
+      const subPreviewJson = (await subPreviewRes.json()) as {
+        actionKind: string
+        canCombineParentHandoff: boolean
+        commentPreview: string
+      }
+      assert.equal(subPreviewJson.actionKind, 'complete_subtask_and_handoff_us')
+      assert.equal(subPreviewJson.canCombineParentHandoff, true)
+      assert.match(subPreviewJson.commentPreview, /\[QC Handoff 6\.4\] ACME-1042/)
+
+      const partialExec = (await (
+        await fetch(`${baseUrl}/api/workflow/actions/complete-subtask`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            issueKey: 'ACME-1051',
+            alsoHandoffParentStory: true,
+            simulatePartialFailure: true,
+          }),
+        })
+      ).json()) as {
+        ok: boolean
+        partialSuccess: boolean
+        steps: Array<{ id: string; status: string; retryable: boolean }>
+      }
+      assert.equal(partialExec.ok, false)
+      assert.equal(partialExec.partialSuccess, true)
+      assert.equal(partialExec.steps.find((s) => s.id === 'transition_subtask_done')?.status, 'done')
+      assert.equal(partialExec.steps.find((s) => s.id === 'transition_story_review')?.retryable, true)
+
+      const retryExec = (await (
+        await fetch(`${baseUrl}/api/workflow/actions/complete-subtask`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            issueKey: 'ACME-1051',
+            alsoHandoffParentStory: true,
+            skipStepIds: ['transition_subtask_done'],
+          }),
+        })
+      ).json()) as { ok: boolean; steps: Array<{ id: string; status: string }> }
+      assert.equal(retryExec.ok, true)
+      assert.equal(retryExec.steps.find((s) => s.id === 'transition_subtask_done')?.status, 'skipped')
+      assert.equal(retryExec.steps.find((s) => s.id === 'transition_story_review')?.status, 'done')
+
+      // Check contaminated ACME-1048 (including Pre-Staging Gatekeeper block), then rebuild-v2 -> clean!
+      const contaminatedState = (await (await fetch(`${baseUrl}/api/workflow/task-state/ACME-1048`)).json()) as {
+        nextBestAction: { kind: string } | null
+        reopen: { reopenDetected: boolean }
+      }
+      assert.equal(contaminatedState.nextBestAction?.kind, 'rebuild_v2')
+      assert.equal(contaminatedState.reopen.reopenDetected, true)
+
+      const contaminatedGateRes = await fetch(`${baseUrl}/api/gitlab/pre-staging-gate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', branchName: 'fix/ACME-1048-decimal-rounding', expectedIssueKey: 'ACME-1048' }),
+      })
+      assert.equal(contaminatedGateRes.status, 200)
+      const contaminatedGateJson = (await contaminatedGateRes.json()) as { blocked: boolean; recommendedAction: string }
+      assert.equal(contaminatedGateJson.blocked, true)
+      assert.equal(contaminatedGateJson.recommendedAction, 'rebuild_v2')
+
+      const rebuildV2Res = await fetch(`${baseUrl}/api/git-guard/rebuild-v2`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', sourceBranch: 'fix/ACME-1048-decimal-rounding' }),
+      })
+      assert.equal(rebuildV2Res.status, 200)
+      const rebuildV2Json = (await rebuildV2Res.json()) as { status: string; v2Branch: string }
+      assert.equal(rebuildV2Json.status, 'rebuilt_clean')
+      assert.equal(rebuildV2Json.v2Branch, 'fix/ACME-1048-decimal-rounding-v2')
+
+      const tagsRes = await fetch(`${baseUrl}/api/git-guard/tags?repoId=be`)
+      assert.equal(tagsRes.status, 200)
+      const tagsJson = (await tagsRes.json()) as { latestQcTag: string; previousStableProdTag: string }
+      assert.equal(tagsJson.latestQcTag, 'qc-v1.4.2')
+      assert.equal(tagsJson.previousStableProdTag, 'v2026.12.10')
+
+      const conflictRes = await fetch(`${baseUrl}/api/git-guard/conflict-branch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', sourceBranch: 'feat/ACME-1042-inventory-receipt' }),
+      })
+      assert.equal(conflictRes.status, 200)
+      const conflictJson = (await conflictRes.json()) as { conflictBranch: string }
+      assert.equal(conflictJson.conflictBranch, 'feat/ACME-1042-inventory-receipt-develop')
+
+      const auditRes = await fetch(`${baseUrl}/api/git-guard/audit-staging`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', branchName: 'feat/ACME-1042-inventory-receipt', expectedIssueKey: 'ACME-1042' }),
+      })
+      assert.equal(auditRes.status, 200)
+      const auditJson = (await auditRes.json()) as { clean: boolean }
+      assert.equal(auditJson.clean, true)
+
+      const resetRes = await fetch(`${baseUrl}/api/workflow/policy/reset`, { method: 'POST' })
+      assert.equal(resetRes.status, 200)
+
+      // Phase 3 Demo: Setup GitLab Host-Origin Guard, MR 5.6 preview/create/revert, Pre-Staging Gatekeeper & promote-staging
+      const gitlabHostGuardRes = await fetch(`${baseUrl}/api/setup/gitlab/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: 'https://other-host.attacker.local' }),
+      })
+      assert.equal(gitlabHostGuardRes.status, 400)
+
+      const gitlabTestOkRes = await fetch(`${baseUrl}/api/setup/gitlab/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: 'https://gitlab.example.com' }),
+      })
+      assert.equal(gitlabTestOkRes.status, 200)
+
+      const cleanGateRes = await fetch(`${baseUrl}/api/gitlab/pre-staging-gate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', branchName: 'fix/ACME-1048-decimal-rounding-v2', expectedIssueKey: 'ACME-1048' }),
+      })
+      assert.equal(cleanGateRes.status, 200)
+      const cleanGateJson = (await cleanGateRes.json()) as { blocked: boolean; recommendedAction: string }
+      assert.equal(cleanGateJson.blocked, false)
+      assert.equal(cleanGateJson.recommendedAction, 'create_staging_mr')
+
+      const mrPreviewRes = await fetch(`${baseUrl}/api/gitlab/mr/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1042', targetKind: 'staging', repoId: 'be' }),
+      })
+      assert.equal(mrPreviewRes.status, 200)
+      const mrPreviewJson = (await mrPreviewRes.json()) as { mrPreview?: { title: string; targetBranch: string } }
+      assert.equal(mrPreviewJson.mrPreview?.targetBranch, 'staging')
+      assert.match(mrPreviewJson.mrPreview?.title ?? '', /ACME-1042/)
+
+      const createMrRes = await fetch(`${baseUrl}/api/gitlab/mr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1042', repoId: 'be', targetKind: 'staging' }),
+      })
+      assert.equal(createMrRes.status, 200)
+      const createMrJson = (await createMrRes.json()) as { ok: boolean; mr: { iid: number; targetBranch: string } }
+      assert.equal(createMrJson.ok, true)
+      assert.equal(createMrJson.mr.iid, 109)
+
+      const promotePartialRes = await fetch(`${baseUrl}/api/workflow/actions/promote-staging`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1042', tagName: 'qc-v1.4.3', repoIds: ['be'], simulatePartialFailure: true }),
+      })
+      assert.equal(promotePartialRes.status, 200)
+      const promotePartialJson = (await promotePartialRes.json()) as {
+        partialSuccess: boolean
+        steps: Array<{ id: string; status: string }>
+      }
+      assert.equal(promotePartialJson.partialSuccess, true)
+      assert.equal(promotePartialJson.steps.find((s) => s.id === 'create_qc_tag')?.status, 'done')
+      assert.equal(promotePartialJson.steps.find((s) => s.id === 'transition_story_on_staging')?.status, 'failed')
+
+      const promoteRetryRes = await fetch(`${baseUrl}/api/workflow/actions/promote-staging`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issueKey: 'ACME-1042',
+          tagName: 'qc-v1.4.3',
+          repoIds: ['be'],
+          skipStepIds: ['create_qc_tag'],
+        }),
+      })
+      assert.equal(promoteRetryRes.status, 200)
+      const promoteRetryJson = (await promoteRetryRes.json()) as { ok: boolean; qcTag: string; steps: Array<{ id: string; status: string }> }
+      assert.equal(promoteRetryJson.ok, true)
+      assert.equal(promoteRetryJson.qcTag, 'qc-v1.4.3')
+      assert.equal(promoteRetryJson.steps.find((s) => s.id === 'create_qc_tag')?.status, 'skipped')
+      assert.equal(promoteRetryJson.steps.find((s) => s.id === 'transition_story_on_staging')?.status, 'done')
+
+      // Phase 4 Demo: Release Readiness, Inline DoR patch, Bulk Build Subtasks (Dedupe + Partial Success Retry) & PROD Deploy Pack
+      const readinessRes = await fetch(`${baseUrl}/api/release/readiness`)
+      assert.equal(readinessRes.status, 200)
+      const readinessJson = (await readinessRes.json()) as {
+        readyForProd: Array<{ issueKey: string; dor: { status: string } }>
+        onStagingWatch: Array<{ issueKey: string }>
+        services: Array<{ serviceName: string; dor: { status: string } }>
+      }
+      assert.equal(readinessJson.readyForProd.some((s) => s.issueKey === 'ACME-1042' && s.dor.status === 'ready'), true)
+      assert.equal(readinessJson.readyForProd.some((s) => s.issueKey === 'ACME-1055' && s.dor.status === 'blocked'), true)
+      assert.equal(readinessJson.onStagingWatch.some((s) => s.issueKey === 'ACME-1048'), true)
+      assert.equal(
+        readinessJson.services.find((s) => s.serviceName === 'acme-billing-worker')?.dor.status,
+        'blocked',
+      )
+
+      const patchDorRes = await fetch(`${baseUrl}/api/release/manifest/ACME-1055`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          migration: { rollbackSteps: 'DROP TABLE IF EXISTS billing_ledger_sync;' },
+        }),
+      })
+      assert.equal(patchDorRes.status, 200)
+      const patchDorJson = (await patchDorRes.json()) as {
+        ok: boolean
+        readiness: { services: Array<{ serviceName: string; dor: { status: string } }> }
+      }
+      assert.equal(patchDorJson.ok, true)
+      assert.equal(
+        patchDorJson.readiness.services.find((s) => s.serviceName === 'acme-billing-worker')?.dor.status,
+        'ready',
+      )
+
+      const buildPreviewRes = await fetch(`${baseUrl}/api/release/build-subtasks/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentIssueKey: 'ACME-1100' }),
+      })
+      assert.equal(buildPreviewRes.status, 200)
+      const buildPreviewJson = (await buildPreviewRes.json()) as {
+        items: Array<{ serviceName: string; alreadyExists: boolean; existingKey: string | null }>
+      }
+      assert.equal(
+        buildPreviewJson.items.find((i) => i.serviceName === 'acme-admin-web')?.alreadyExists,
+        true,
+      )
+
+      // Test Partial Success + Retry on ACME-1199
+      const partialBuildRes = await fetch(`${baseUrl}/api/release/build-subtasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentIssueKey: 'ACME-1199' }),
+      })
+      assert.equal(partialBuildRes.status, 200)
+      const partialBuildJson = (await partialBuildRes.json()) as {
+        partialSuccess: boolean
+        createdCount: number
+        failedCount: number
+        items: Array<{ serviceName: string; status: string; retryable: boolean }>
+      }
+      assert.equal(partialBuildJson.partialSuccess, true)
+      assert.equal(partialBuildJson.failedCount, 1)
+      const failedServices = partialBuildJson.items.filter((i) => i.status === 'failed').map((i) => i.serviceName)
+      assert.equal(failedServices.length, 1)
+
+      // Normal create on ACME-1100 skips acme-admin-web and creates remaining cleanly
+      const execBuildRes = await fetch(`${baseUrl}/api/release/build-subtasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentIssueKey: 'ACME-1100' }),
+      })
+      assert.equal(execBuildRes.status, 200)
+      const execBuildJson = (await execBuildRes.json()) as {
+        ok: boolean
+        skippedCount: number
+        createdCount: number
+      }
+      assert.equal(execBuildJson.ok, true)
+      assert.equal(execBuildJson.skippedCount, 1)
+      assert.equal(execBuildJson.createdCount >= 2, true)
+
+      const prodPackRes = await fetch(`${baseUrl}/api/release/prod-deploy-pack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ releaseTitle: '[PROD Deploy] Sprint 42 Demo', publishToIssueKey: 'ACME-1100' }),
+      })
+      assert.equal(prodPackRes.status, 200)
+      const prodPackJson = (await prodPackRes.json()) as { ok: boolean; markdown: string; publishedIssueKey: string | null }
+      assert.equal(prodPackJson.ok, true)
+      assert.equal(prodPackJson.publishedIssueKey, 'ACME-1100')
+      assert.match(prodPackJson.markdown, /\[PROD Deploy\] Sprint 42 Demo/)
+      assert.match(prodPackJson.markdown, /acme-billing-worker/)
+
+      // Phase 5 Demo: Hotfix Command Mode, STG Freeze Live Sync + Override, 3-Way Backport, Rollback Card, Follow-up & Post-Mortem
+      const hotfixOverviewRes = await fetch(`${baseUrl}/api/hotfix/overview`)
+      assert.equal(hotfixOverviewRes.status, 200)
+      const hotfixOverviewJson = (await hotfixOverviewRes.json()) as {
+        effectiveStgFreeze: { active: boolean; source: string; activeHotfixKeys: string[] }
+        activeHotfixes: Array<{ issueKey: string; sla: { status: string } }>
+        rollbackCandidates: Array<{ issueKey: string }>
+      }
+      assert.equal(hotfixOverviewJson.effectiveStgFreeze.active, true)
+      assert.equal(hotfixOverviewJson.effectiveStgFreeze.source, 'jira_live_sync')
+      assert.equal(hotfixOverviewJson.effectiveStgFreeze.activeHotfixKeys.includes('ACME-1099'), true)
+      assert.equal(hotfixOverviewJson.activeHotfixes.some((h) => h.issueKey === 'ACME-1099'), true)
+
+      const unfreezeRes = await fetch(`${baseUrl}/api/hotfix/freeze-override`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ manualUnfreezeOverride: true, reason: 'Isolated checkout service' }),
+      })
+      assert.equal(unfreezeRes.status, 200)
+      const unfreezeJson = (await unfreezeRes.json()) as { effectiveStgFreeze: { active: boolean; overriddenOff: boolean } }
+      assert.equal(unfreezeJson.effectiveStgFreeze.active, false)
+      assert.equal(unfreezeJson.effectiveStgFreeze.overriddenOff, true)
+
+      const startMissingRes = await fetch(`${baseUrl}/api/hotfix/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1099', severity: 'critical', hotfixMeta: { reason: 'Only reason' } }),
+      })
+      assert.equal(startMissingRes.status, 400)
+
+      const backportInspectRes = await fetch(`${baseUrl}/api/hotfix/backport/inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', issueKey: 'ACME-1099' }),
+      })
+      assert.equal(backportInspectRes.status, 200)
+      const backportInspectJson = (await backportInspectRes.json()) as {
+        complete3Way: boolean
+        branches: Array<{ key: string; merged: boolean }>
+      }
+      assert.equal(backportInspectJson.complete3Way, false)
+      assert.equal(backportInspectJson.branches.find((b) => b.key === 'production')?.merged, true)
+      assert.equal(backportInspectJson.branches.find((b) => b.key === 'staging')?.merged, false)
+
+      const backportMrRes = await fetch(`${baseUrl}/api/hotfix/backport/mr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be', issueKey: 'ACME-1099', sourceBranch: 'hotfix/ACME-1099-null-guard', targetBranchKey: 'staging' }),
+      })
+      assert.equal(backportMrRes.status, 200)
+      const backportMrJson = (await backportMrRes.json()) as { ok: boolean; mr: { iid: number } }
+      assert.equal(backportMrJson.ok, true)
+      assert.ok(backportMrJson.mr.iid >= 120)
+
+      const rollbackRes = await fetch(`${baseUrl}/api/hotfix/rollback-card/ACME-1042`)
+      assert.equal(rollbackRes.status, 200)
+      const rollbackJson = (await rollbackRes.json()) as {
+        servicesOrderedForRollback: Array<{ serviceName: string }>
+        markdown: string
+      }
+      assert.equal(rollbackJson.servicesOrderedForRollback[0]?.serviceName, 'acme-admin-web')
+      assert.match(rollbackJson.markdown, /\[EMERGENCY ROLLBACK\] ACME-1042/)
+
+      const followupRes = await fetch(`${baseUrl}/api/hotfix/followup-ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hotfixIssueKey: 'ACME-1099', summary: 'Add integration test for zero-tax receipts', description: 'Prevent regression' }),
+      })
+      assert.equal(followupRes.status, 200)
+      const followupJson = (await followupRes.json()) as { ok: boolean; createdKey: string }
+      assert.equal(followupJson.ok, true)
+      assert.equal(followupJson.createdKey, 'ACME-1120')
+
+      const postMortemRes = await fetch(`${baseUrl}/api/hotfix/post-mortem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hotfixIssueKey: 'ACME-1099', summary: 'Checkout null guard', followupIssueKey: 'ACME-1120' }),
+      })
+      assert.equal(postMortemRes.status, 200)
+      const postMortemJson = (await postMortemRes.json()) as { ok: boolean; noteId: string; markdown: string }
+      assert.equal(postMortemJson.ok, true)
+      assert.ok(postMortemJson.noteId)
+      assert.match(postMortemJson.markdown, /ACME-1120/)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

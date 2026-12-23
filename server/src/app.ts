@@ -27,6 +27,11 @@ import { apiTestRouter } from './routes/api-test.route'
 import { taskAuditRouter } from './routes/task-audit.route'
 import { leaderRouter } from './routes/leader.route'
 import { eventsRouter, syncRouter } from './routes/sync.route'
+import { workflowRouter } from './routes/workflow.route'
+import { gitGuardRouter } from './routes/git-guard.route'
+import { gitlabRouter } from './routes/gitlab.route'
+import { releaseRouter } from './routes/release.route'
+import { hotfixRouter } from './routes/hotfix.route'
 
 export type CreateAppOptions = {
   clientDistDir?: string
@@ -258,6 +263,11 @@ export function createApp(options?: CreateAppOptions): {
   app.use('/api/api-test', apiTestRouter)
   app.use('/api/task-audit', taskAuditRouter)
   app.use('/api/leader', leaderRouter)
+  app.use('/api/workflow', workflowRouter)
+  app.use('/api/git-guard', gitGuardRouter)
+  app.use('/api/gitlab', gitlabRouter)
+  app.use('/api/release', releaseRouter)
+  app.use('/api/hotfix', hotfixRouter)
   app.use('/api/events', eventsRouter)
   app.use('/api/sync', syncRouter)
 
