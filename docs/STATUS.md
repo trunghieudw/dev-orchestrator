@@ -1,12 +1,12 @@
 # Project Status
 
-This document tracks what is **verified and shipped** in the latest stable release (**`v1.2.14`**) and what remains planned for upcoming releases.
+This document tracks what is **verified and shipped** in the latest release (**`v1.3.0-beta.1`**) and what remains planned for upcoming releases.
 
 ---
 
-## Verified & Shipped on `main` (`v1.2.14` Stable — Latest)
+## Verified on `feat/v1.3.0-enterprise-delivery-suite` (`v1.3.0-beta.1` Beta — Latest)
 
-All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**541/541 tests passing across 140 suites**: 329 server + 168 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
+All capabilities below are implemented across `server/src/`, `client/src/`, `desktop/src/`, `scripts/`, and `.github/workflows/`, and verified by `npm test` (**588/588 tests passing**: 376 server + 168 client + 44 desktop), `npm run build`, `npm run desktop:build`, `npm run verify:zero-leak`, and live smoke tests (**ST-05**, **ST-07**, **ST-10** PASS):
 
 | Area | Status | Notes |
 |---|---|---|
@@ -21,6 +21,7 @@ All capabilities below are implemented across `server/src/`, `client/src/`, `des
 | **US Sub-task Breakdown, Merge & Short Git Branches (`v1.2.7`–`v1.2.9`)** | Shipped | Dedicated **`Phân rã US`** (`Alt+5`) Workspace tab, Jira DC `createmeta`, 2-way `.ai/tasks/` auto-sync, Draft Merge & Split (never emitting `0m`), **Merge Existing Jira Sub-tasks** (keep Target or create new Target, preserve `remainingEstimate`, safe transition close + dynamic `issueLinkType`, partial-failure safety), configured 1-day max task guard (`dailyTargetHours`), and compact `buildBranchSlug()` + `Chung US` presets in `TaskPackBuilder` |
 | **Self-Verifying Task Pack Engine (`v1.2.12` + `v1.2.14`)** | Shipped | Isolated `data/repo-runtime.json` (`schemaVersion: 1`, `workspace.config.json` v2 untouched), read-only manifest auto-detector (`.NET` multi-project + `launchSettings.json` + `hasUnitTests`, `Angular` + `proxy.conf.json`, `React Vite`, `CRA PORT=`-only, `Next.js`, `Flutter`, `Expo`/`RN`, `.NET MAUI`, `Android Native`), Phase 0 Git Gate & duplicate-commit audit, 3-profile `kickoff-prompt.md` (`light`/`standard`/`strict` + Bug `Reproduce First` + Windows `MSB3027`/`CS2012` + self-contained Flutter Windows 4A/4B Proof + ASCII screenshot rule + repo-aware commit convention + Phase 5 `git status --porcelain` guard), `verification-report.md` reader & screenshot lightbox gallery (`X-Content-Type-Options: nosniff`), full Demo Mode support |
 | **Linked Task Knowledge Graph (`v1.2.13`)** | Shipped | Isolated `data/task-graph.json` (`schemaVersion: 1`, `workspaceRootHash` per workspace, `storage-guard.ts` protected), read-only `.ai/tasks/*` bootstrap & `*-breakdown-subtasks.json` scan (zero mtime change), Phase 5 `handover.md`, 4-signal local ranking (top 10, `normalizeVietnamese`), 2-tier `related-context.md` (`~16 KB` cap, max 5 tasks & 2 notes), 1-way redacted `.ai/dossiers/<PARENT>-dossier.md`, `TaskPackBuilder` panel & modal, full Demo Mode support |
+| **Enterprise Delivery Lifecycle (`v1.3.0-beta.1`: `DO-067`–`DO-076`)** | Beta (`ST-18`–`ST-22` pending) | Isolated `data/workflow-policy.json` & `data/release-manifests.json` (`schemaVersion: 1`, `enabled: false` Progressive Disclosure), Git Guardrails (`-develop`/`-v2`/Tag Scanner), `WorkflowStateResolver` + `TaskWorkflowBar` + Dry-Run `ActionReviewDrawer`, Jira Dual State Machine + Comment 6.4, `GITLAB_PAT` Connector (Host-Origin Guard) + MR 5.6 + Pre-Staging Gatekeeper + `qc-v*` Promote, independent `ReleaseHubPage` (Prod DoR, idempotent `[Build]` subtasks, `[PROD Deploy]` pack), Hotfix Command Mode (4 mandatory fields, SLA, 3-Way Backport Tracker), Jira Live Sync `STG Freeze` + global Banner, Emergency Rollback Card, Follow-up Root Cause Ticket & Playbook Post-Mortem, full `ACME-*` Demo Mode support |
 | **Electron Desktop & App Update UX (`DO-041`)** | Shipped | NSIS Windows `.exe`, embedded `index.cjs`, Boot Watchdog, System Tray & DND, `electron-updater` (`Stable | Beta` channels, `deferred-busy` Jira submission lock, `installLaterOnQuit`, `justUpdatedFromVersion` welcome banner, direct update & install-over across `AboutModal`, `UpdateChangelogModal`, `OverviewPage`, `Sidebar`, `Settings`, and `StorageGuardScreen`) |
 | **Release Tooling & CI** | Shipped | `scripts/sign-and-hash.ps1`, `scripts/verify-zero-leak.mjs`, GitHub Actions CI (`windows-latest`), `.github/workflows/release.yml` (Authenticode `.pfx`, `SHA256SUMS.txt`, GitHub Release publish) & GitHub Pages `latest-release.json` |
 
