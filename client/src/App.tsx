@@ -16,8 +16,10 @@ import {
   getSchedulerStatus,
   getSetupStatus,
   getSprintReport,
+  getStgFreezeStatus,
   getTaskContext,
   getTimers,
+  getWorkflowPolicy,
   listWipSnapshots,
   markAllJiraNotificationsRead,
   markJiraNotificationRead,
@@ -42,6 +44,7 @@ import { LeaderBoardPage } from './components/LeaderBoardPage'
 import { LiveSyncBanner } from './components/LiveSyncBanner'
 import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
+import { ReleaseHubPage } from './components/ReleaseHubPage'
 import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
@@ -74,7 +77,7 @@ import {
 import { isTypingTarget } from './notes'
 import { issueTypeMeta, jiraStatusTone } from './semantic'
 import { primaryAction } from './task-priority'
-import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, LeaderCapabilities, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
+import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, EffectiveStgFreezeState, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, LeaderCapabilities, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
 type Toast = { message: string; tone: 'ok' | 'err' }
 type GitModal = {
@@ -150,6 +153,9 @@ function AppContent() {
   const [jiraNotifications, setJiraNotifications] = useState<JiraNotificationItem[]>([])
   const [leaderCapabilities, setLeaderCapabilities] = useState<LeaderCapabilities | null>(null)
   const [leaderTriageCount, setLeaderTriageCount] = useState<number | null>(null)
+  const [workflowEnabled, setWorkflowEnabled] = useState(false)
+  const [stgFreeze, setStgFreeze] = useState<EffectiveStgFreezeState | null>(null)
+  const [releaseHubTab, setReleaseHubTab] = useState<'release-pack' | 'hotfix'>('release-pack')
   const jiraUnreadCount = useMemo(() => countUnreadNotifications(jiraNotifications), [jiraNotifications])
   const [openNotifSignal, setOpenNotifSignal] = useState(0)
   const [liveAlert, setLiveAlert] = useState<LiveNotificationAlert | null>(null)
@@ -486,6 +492,23 @@ function AppContent() {
     }
   }, [])
 
+  const refreshWorkflowPolicyMeta = useCallback(async () => {
+    try {
+      const res = await getWorkflowPolicy()
+      const enabled = Boolean(res.policy.enabled)
+      setWorkflowEnabled(enabled)
+      setView((current) => (!enabled && current === 'release' ? 'overview' : current))
+      if (enabled) {
+        const freeze = await getStgFreezeStatus().catch(() => null)
+        if (freeze) setStgFreeze(freeze)
+      } else {
+        setStgFreeze(null)
+      }
+    } catch {
+      // Bỏ qua nếu server chưa khởi động xong.
+    }
+  }, [])
+
   const handleLeaderCapabilitiesChanged = useCallback(
     (caps: LeaderCapabilities) => {
       setLeaderCapabilities(caps)
@@ -515,6 +538,7 @@ function AppContent() {
     void refreshSprintBadge()
     void refreshDailyBadge()
     void refreshLeaderMeta()
+    void refreshWorkflowPolicyMeta()
     if (inboxMode === 'done' && health?.jira.ok) void refreshDoneAuditSilently(doneRange)
   }
   const silentRefreshRef = useRef<ReturnType<typeof createRefreshCoalescer> | null>(null)
@@ -673,7 +697,8 @@ function AppContent() {
     void refreshSprintBadge()
     void refreshScheduler()
     void refreshLeaderMeta()
-  }, [refreshDailyBadge, refreshLeaderMeta, refreshScheduler, refreshSprintBadge])
+    void refreshWorkflowPolicyMeta()
+  }, [refreshDailyBadge, refreshLeaderMeta, refreshScheduler, refreshSprintBadge, refreshWorkflowPolicyMeta])
 
   useEffect(() => {
     let cancelled = false
@@ -715,13 +740,41 @@ function AppContent() {
     void refreshLastConflicts()
     void refreshJiraNotifications()
     void refreshLeaderMeta()
+    void refreshWorkflowPolicyMeta()
+    const onPolicyUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean }>).detail
+      if (typeof detail?.enabled === 'boolean') {
+        const nextEnabled = detail.enabled
+        setWorkflowEnabled(nextEnabled)
+        if (!nextEnabled) {
+          setStgFreeze(null)
+          setView((current) => (current === 'release' ? 'overview' : current))
+        } else {
+          void getStgFreezeStatus().then(setStgFreeze).catch(() => undefined)
+        }
+      } else {
+        void refreshWorkflowPolicyMeta()
+      }
+    }
+    const onStgFreezeUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<EffectiveStgFreezeState>).detail
+      if (detail && typeof detail.active === 'boolean') {
+        setStgFreeze(detail)
+      } else {
+        void getStgFreezeStatus().then(setStgFreeze).catch(() => undefined)
+      }
+    }
+    window.addEventListener('workflow-policy-updated', onPolicyUpdated)
+    window.addEventListener('stg-freeze-updated', onStgFreezeUpdated)
     const timersId = window.setInterval(() => void refreshTimers(), 15000)
     const schedulerId = window.setInterval(() => void refreshScheduler(), 30000)
     return () => {
+      window.removeEventListener('workflow-policy-updated', onPolicyUpdated)
+      window.removeEventListener('stg-freeze-updated', onStgFreezeUpdated)
       window.clearInterval(timersId)
       window.clearInterval(schedulerId)
     }
-  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts, refreshJiraNotifications, refreshLeaderMeta])
+  }, [refreshHealth, refreshInbox, refreshTimers, refreshScheduler, refreshDailyBadge, refreshSprintBadge, refreshWipSnapshots, refreshLastConflicts, refreshJiraNotifications, refreshLeaderMeta, refreshWorkflowPolicyMeta])
 
   useEffect(() => {
     if (typeof Notification === 'undefined') {
@@ -993,9 +1046,32 @@ function AppContent() {
     ),
   }
 
-  // LiveSync (nếu đang hiện) render trong pane chi tiết; slot trên cùng chỉ chứa nhắc nhở logwork/ghi chú.
+  // LiveSync (nếu đang hiện) render trong pane chi tiết; slot trên cùng chỉ chứa STG Freeze + nhắc nhở logwork/ghi chú.
   const banners = (
     <>
+      {workflowEnabled && stgFreeze?.active ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-1.5 text-[12px] text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/60 dark:text-rose-100">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle size={14} className="shrink-0 text-rose-600 dark:text-rose-400" />
+            <span className="font-semibold">STG FREEZE ĐANG BẬT</span>
+            <span className="truncate text-rose-800 dark:text-rose-200">
+              {stgFreeze.activeHotfixKeys.length > 0
+                ? `Hotfix ${stgFreeze.activeHotfixKeys.join(', ')}`
+                : stgFreeze.reason || 'Khóa thủ công'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setReleaseHubTab('hotfix')
+              setView('release')
+            }}
+            className="btn btn-xs bg-rose-700 text-white hover:bg-rose-800"
+          >
+            Mở Hotfix Hub
+          </button>
+        </div>
+      ) : null}
       {bannerBudget.visibleIds.map((id) => (id === 'logwork' || id === 'due-notes' ? topBannerRows[id]() : null))}
     </>
   )
@@ -1011,6 +1087,7 @@ function AppContent() {
             sprintRemaining={sprintRemaining}
             leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
             leaderTriageCount={leaderTriageCount}
+            releaseEnabled={workflowEnabled}
             noteCounts={noteCounts}
             savedWipCount={wipSnapshots.length}
             lastConflicts={lastConflicts}
@@ -1033,6 +1110,7 @@ function AppContent() {
               void refreshLastConflicts()
               void refreshJiraNotifications()
               void refreshLeaderMeta()
+              void refreshWorkflowPolicyMeta()
               bumpNotes()
             }}
             onView={(next) => {
@@ -1188,6 +1266,35 @@ function AppContent() {
             }}
             onNotify={notify}
             onBoardLoaded={handleLeaderBoardLoaded}
+          />
+        ) : view === 'release' && workflowEnabled ? (
+          <ReleaseHubPage
+            reloadKey={reloadKey}
+            initialTab={releaseHubTab}
+            onOpenTask={(key) => {
+              setPane('pack')
+              setContext((current) => (current?.issue.key === key ? current : null))
+              void openTask(key)
+            }}
+            onOpenPlaybookNote={(noteId) => {
+              void refreshNotes()
+              setSelectedNoteId(noteId)
+              setView('notes')
+            }}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'workflow')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
+            onJiraChanged={() => {
+              void refreshInbox()
+              void refreshOpenContext()
+              void refreshSprintBadge()
+            }}
+            onNotify={notify}
           />
         ) : view === 'settings' ? (
           <AutoConfigSettingsPage
@@ -1520,6 +1627,10 @@ function AppContent() {
                       onNotify={notify}
                       onCopy={(text, message) => void copyText(text, message)}
                       onGitResult={setGitModal}
+                      onJiraMutated={() => {
+                        void refreshInbox()
+                        void refreshOpenContext()
+                      }}
                     />
                   ) : pane === 'api' ? (
                     <ApiTestPanel
@@ -1674,6 +1785,7 @@ function AppContent() {
         open={paletteOpen}
         issues={issues}
         leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
+        releaseEnabled={workflowEnabled}
         onClose={() => setPaletteOpen(false)}
         onNavigate={(next) => {
           if (next === 'daily') setDailySeed(null)

@@ -4,11 +4,13 @@ import { errorText, getDailyConfig, putDailyConfig } from '../api/client'
 import { QUICK_CAPTURE_HOTKEY_OPTIONS, type DesktopUpdateChannel, type UseDesktopBridgeResult } from '../hooks/useDesktopBridge'
 import { formatRelativeUpdateTime, resolveAboutUpdateCheckOutcome } from '../utils/desktop-update'
 import type { DailyConfig, LeaderCapabilities } from '../types'
+import { GitLabSettingsCard } from './GitLabSettingsCard'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 import { LeaderSettingsSection } from './LeaderSettingsSection'
 import { RepoRuntimeSettingsSection } from './RepoRuntimeSettingsSection'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
+import { WorkflowPolicySettingsSection } from './WorkflowPolicySettingsSection'
 
 type Props = {
   reloadKey: number
@@ -33,7 +35,7 @@ type SettingRowItem = {
 
 const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 
-type SettingsTab = 'logwork' | 'sync' | 'repos' | 'leader'
+type SettingsTab = 'logwork' | 'sync' | 'repos' | 'leader' | 'workflow'
 
 const SETTINGS_TAB_KEY = 'orchestrator-settings-tab'
 
@@ -58,13 +60,18 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: s
     label: 'Leader Mode',
     subtitle: 'Quản lý Team Hub, thành viên nhóm, nguồn BA và ngưỡng cảnh báo.',
   },
+  {
+    id: 'workflow',
+    label: 'Quy trình Enterprise',
+    subtitle: 'Cấu hình nhánh chuẩn Staging/Hotfix, tag QC/Prod, cutoff và Deployment Manifest.',
+  },
 ]
 
 // Nhớ tab cuối theo từng người xem; storage có thể bị chặn nên luôn try/catch.
 function readStoredTab(): SettingsTab {
   try {
     const raw = localStorage.getItem(SETTINGS_TAB_KEY)
-    if (raw === 'sync' || raw === 'repos' || raw === 'leader') return raw
+    if (raw === 'sync' || raw === 'repos' || raw === 'leader' || raw === 'workflow') return raw
     return 'logwork'
   } catch {
     return 'logwork'
@@ -601,6 +608,19 @@ export function AutoConfigSettingsPage({
               reloadKey={reloadKey}
               onNotify={onNotify}
               onCapabilitiesChanged={onLeaderCapabilitiesChanged}
+            />
+          </div>
+          <div
+            id="settings-panel-workflow"
+            role="tabpanel"
+            hidden={tab !== 'workflow'}
+            className={tab === 'workflow' ? 'settings-panel-active space-y-4' : 'space-y-4'}
+          >
+            <GitLabSettingsCard reloadKey={reloadKey} onNotify={onNotify} onSaved={onSaved} />
+            <WorkflowPolicySettingsSection
+              reloadKey={reloadKey}
+              onNotify={onNotify}
+              onPolicyChanged={onSaved}
             />
           </div>
         </div>

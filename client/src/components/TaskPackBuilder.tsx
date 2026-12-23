@@ -24,27 +24,34 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  abortGitOperation,
   appendNoteToTaskPack,
   createBranches,
+  createGuardedBranch,
   errorText,
   generateTaskPack,
   getRelatedAiTasks,
   getTaskHandover,
   getTaskPackVerificationReport,
+  getTaskWorkflowState,
   previewConfluence,
   rebuildTaskGraph,
   type GenerateBody,
 } from '../api/client'
+import { ActionReviewDrawer } from './ActionReviewDrawer'
+import { TaskWorkflowBar, type ActionReviewDrawerTab } from './TaskWorkflowBar'
 import { useNotesContext } from '../contexts/NotesContext'
 import type {
   BranchResult,
   BranchType,
   HandoverFileResponse,
   HealthRepo,
+  PreflightChipAction,
   PromptProfile,
   RelatedTasksResponse,
   TaskAttachment,
   TaskContext,
+  TaskWorkflowState,
   VerificationReportSummary,
 } from '../types'
 import { SelectDropdown } from './SelectDropdown'
@@ -130,6 +137,7 @@ type Props = {
   onNotify: (message: string, tone: 'ok' | 'err') => void
   onGitResult: (payload: { specPath: string | null; kickoffPath: string | null; kickoff: string; results: BranchResult[] }) => void
   onCopy: (text: string, successMessage?: string) => void
+  onJiraMutated?: () => void
 }
 
 function formatBytes(bytes: number): string {
@@ -278,6 +286,7 @@ export function TaskPackBuilder({
   onNotify,
   onGitResult,
   onCopy,
+  onJiraMutated,
 }: Props) {
   const issueKey = context.issue.key
   // Khôi phục bản nháp của task này (nếu có) khi đổi task làm component mount lại.
@@ -343,6 +352,112 @@ export function TaskPackBuilder({
   const [rebuildingGraph, setRebuildingGraph] = useState(false)
   const [handoverPreview, setHandoverPreview] = useState<HandoverFileResponse | null>(null)
   const relatedAutoPickedRef = useRef(false)
+  const [workflowState, setWorkflowState] = useState<TaskWorkflowState | null>(null)
+  const [loadingWorkflow, setLoadingWorkflow] = useState(false)
+  const [busyWorkflowPrimary, setBusyWorkflowPrimary] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerTab, setDrawerTab] = useState<ActionReviewDrawerTab>('manifest')
+  const [drawerFocusAction, setDrawerFocusAction] = useState<PreflightChipAction | null>(null)
+
+  const selectedRepoIds = useMemo(
+    () => repos.filter((r) => r.selected).map((r) => r.id),
+    [repos],
+  )
+
+  const refreshWorkflowState = useCallback(async () => {
+    setLoadingWorkflow(true)
+    try {
+      const next = await getTaskWorkflowState(context.issue.key, {
+        folderKey: folderKey.trim().toUpperCase() || context.issue.key,
+        summary: context.issue.summary,
+        issueType: context.issue.issueType,
+        repoIds: selectedRepoIds.length > 0 ? selectedRepoIds : undefined,
+      })
+      setWorkflowState(next)
+    } catch {
+      // Non-fatal: keep existing state cleanly
+    } finally {
+      setLoadingWorkflow(false)
+    }
+  }, [context.issue.issueType, context.issue.key, context.issue.summary, folderKey, selectedRepoIds])
+
+  useEffect(() => {
+    void refreshWorkflowState()
+  }, [refreshWorkflowState])
+
+  function handleOpenWorkflowDrawer(nextTab: ActionReviewDrawerTab, focusAction?: PreflightChipAction) {
+    setDrawerTab(nextTab)
+    setDrawerFocusAction(focusAction ?? null)
+    setDrawerOpen(true)
+  }
+
+  async function handleRunWorkflowPrimary() {
+    if (!workflowState?.nextBestAction || busyWorkflowPrimary) return
+    const action = workflowState.nextBestAction.kind
+    if (action === 'review_manifest') {
+      handleOpenWorkflowDrawer('manifest', 'review_manifest')
+      return
+    }
+    if (
+      action === 'start_task' ||
+      action === 'complete_subtask' ||
+      action === 'complete_subtask_and_handoff_us' ||
+      action === 'handoff_qc' ||
+      action === 'create_dev_mr' ||
+      action === 'create_stg_mr' ||
+      action === 'promote_staging' ||
+      action === 'open_gitlab_mr' ||
+      action === 'configure_gitlab'
+    ) {
+      handleOpenWorkflowDrawer('execute', action)
+      return
+    }
+    if (action === 'copy_kickoff_hint') {
+      onCopy(kickoffDraft || specDraft || context.issue.key, 'Đã copy hướng dẫn Kickoff / Verification')
+      return
+    }
+    if (action === 'create_guarded_branch') {
+      const targetRepos = workflowState.repos.filter((r) => r.exists && !r.branchExistsForIssue)
+      if (targetRepos.length === 0) {
+        handleOpenWorkflowDrawer('git', 'create_guarded_branch')
+        return
+      }
+      setBusyWorkflowPrimary(true)
+      try {
+        for (const repo of targetRepos) {
+          const res = await createGuardedBranch({
+            repoId: repo.repoId,
+            branchName: repo.expectedBranch,
+            isHotfix: repo.isHotfix,
+            fetch: true,
+          })
+          onNotify(res.message, res.status === 'created' || res.status === 'checked_out' ? 'ok' : 'err')
+        }
+        await refreshWorkflowState()
+      } catch (err) {
+        onNotify(errorText(err), 'err')
+      } finally {
+        setBusyWorkflowPrimary(false)
+      }
+      return
+    }
+    if (action === 'abort_git_op') {
+      const conflictRepo = workflowState.repos.find((r) => r.inProgress !== null)
+      if (!conflictRepo) return
+      setBusyWorkflowPrimary(true)
+      try {
+        const res = await abortGitOperation(conflictRepo.repoId)
+        onNotify(res.message, res.status === 'error' ? 'err' : 'ok')
+        await refreshWorkflowState()
+      } catch (err) {
+        onNotify(errorText(err), 'err')
+      } finally {
+        setBusyWorkflowPrimary(false)
+      }
+      return
+    }
+    handleOpenWorkflowDrawer('git', action)
+  }
 
   const loadRelatedTasks = useCallback(async (targetFolderKey: string, silent = true) => {
     setLoadingRelated(true)
@@ -992,6 +1107,15 @@ export function TaskPackBuilder({
             ))}
           </ul>
         ) : null}
+
+        <TaskWorkflowBar
+          state={workflowState}
+          loading={loadingWorkflow}
+          busyPrimary={busyWorkflowPrimary}
+          onRunPrimaryAction={() => void handleRunWorkflowPrimary()}
+          onOpenDrawer={handleOpenWorkflowDrawer}
+          onRefresh={() => void refreshWorkflowState()}
+        />
 
         {/* Section 1: Jira Description + Jira Attached Screenshots */}
         <section className="panel space-y-3 p-3.5">
@@ -2232,6 +2356,21 @@ export function TaskPackBuilder({
             document.body,
           )
         : null}
+
+      {workflowState?.enabled ? (
+        <ActionReviewDrawer
+          open={drawerOpen}
+          initialTab={drawerTab}
+          focusAction={drawerFocusAction}
+          state={workflowState}
+          parentKey={context.parent?.key ?? null}
+          onClose={() => setDrawerOpen(false)}
+          onStateUpdated={(next) => setWorkflowState(next)}
+          onRefreshState={refreshWorkflowState}
+          onJiraMutated={onJiraMutated}
+          onNotify={onNotify}
+        />
+      ) : null}
     </section>
   )
 }

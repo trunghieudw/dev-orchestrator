@@ -17,6 +17,7 @@ import {
   PanelLeft,
   Plug,
   RefreshCw,
+  Rocket,
   Search,
   Settings,
   Sparkles,
@@ -44,7 +45,7 @@ import { getLatestVersionLabel, getUpdatePercent } from '../utils/desktop-update
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { NotificationInboxPanel } from './NotificationInboxPanel'
 
-export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'leader' | 'settings'
+export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'leader' | 'release' | 'settings'
 
 type Props = {
   view: AppView
@@ -52,6 +53,7 @@ type Props = {
   sprintRemaining: number | null
   leaderEnabled?: boolean
   leaderTriageCount?: number | null
+  releaseEnabled?: boolean
   noteCounts: { open: number; urgent: number; running?: boolean }
   savedWipCount?: number
   lastConflicts?: ConflictCheckResponse | null
@@ -118,6 +120,7 @@ export function Sidebar({
   sprintRemaining,
   leaderEnabled = false,
   leaderTriageCount = null,
+  releaseEnabled = false,
   noteCounts,
   savedWipCount = 0,
   lastConflicts = null,
@@ -573,6 +576,7 @@ export function Sidebar({
                 ) : null,
               )
             : null}
+          {releaseEnabled ? renderNavItem('release', 'Release & Hotfix', Rocket) : null}
         </div>
 
         {groupLabel('Hệ thống')}

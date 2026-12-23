@@ -13,9 +13,9 @@ import {
   Terminal,
   X,
 } from 'lucide-react'
-import { checkGitConflicts, errorText } from '../api/client'
+import { checkGitConflicts, errorText, evaluatePreStagingGate, getWorkflowPolicy } from '../api/client'
 import type { BadgeTone } from '../semantic'
-import type { ConflictCheckResponse, ConflictFileDetail, RepoConflictCheckResult } from '../types'
+import type { ConflictCheckResponse, ConflictFileDetail, PreStagingGateResult, RepoConflictCheckResult } from '../types'
 import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
 
@@ -84,10 +84,12 @@ export function ConflictRepoCard({
   repo,
   copiedCmd,
   onCopyCommand,
+  preStagingGate,
 }: {
   repo: RepoConflictCheckResult
   copiedCmd: string | null
   onCopyCommand: (command: string, id: string) => void
+  preStagingGate?: PreStagingGateResult | null
 }) {
   const badge = conflictStatusBadgeMeta(repo)
   const allFlaggedFiles: ConflictFileDetail[] = [
@@ -164,6 +166,35 @@ export function ConflictRepoCard({
       {repo.error ? (
         <div className="rounded-[10px] border border-[var(--badge-danger-border)] bg-[var(--badge-danger-bg)] px-3 py-2 text-[11.5px] text-[var(--badge-danger-text)]">
           {repo.error}
+        </div>
+      ) : null}
+
+      {preStagingGate ? (
+        <div
+          className={`rounded-[10px] border px-3 py-2 text-[11.5px] ${
+            preStagingGate.blocked
+              ? 'border-[var(--badge-danger-border)] bg-[var(--badge-danger-bg)] text-[var(--badge-danger-text)]'
+              : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+            <span>
+              Pre-Staging Gatekeeper:{' '}
+              {preStagingGate.blocked ? 'Chặn tạo MR Staging' : 'Đạt điều kiện lên Staging'}
+            </span>
+            <span className="font-mono text-[10.5px]">
+              action: {preStagingGate.recommendedAction}
+            </span>
+          </div>
+          {preStagingGate.checks.some((c) => c.severity !== 'pass') ? (
+            <ul className="mt-1 space-y-0.5 text-[11px]">
+              {preStagingGate.checks
+                .filter((c) => c.severity !== 'pass')
+                .map((c) => (
+                  <li key={c.id}>• {c.label}: {c.message}</li>
+                ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
 
@@ -280,6 +311,35 @@ export function ConflictCheckModal({
   const [fetchOrigin, setFetchOrigin] = useState(true)
   const [targetBranch, setTargetBranch] = useState<'origin/staging' | 'origin/develop'>('origin/staging')
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null)
+  const [preStagingGates, setPreStagingGates] = useState<Record<string, PreStagingGateResult>>({})
+
+  const loadPreStagingGates = useCallback(async (repos: RepoConflictCheckResult[]) => {
+    try {
+      const policyRes = await getWorkflowPolicy()
+      if (!policyRes.policy.enabled) {
+        setPreStagingGates({})
+        return
+      }
+      const entries = await Promise.allSettled(
+        repos.map(async (repo) => {
+          const gate = await evaluatePreStagingGate({
+            repoId: repo.repoId,
+            branchName: repo.currentBranch ?? undefined,
+          })
+          return [repo.repoId, gate] as const
+        }),
+      )
+      const next: Record<string, PreStagingGateResult> = {}
+      for (const item of entries) {
+        if (item.status === 'fulfilled') {
+          next[item.value[0]] = item.value[1]
+        }
+      }
+      setPreStagingGates(next)
+    } catch {
+      setPreStagingGates({})
+    }
+  }, [])
 
   const runCheck = useCallback(
     async (shouldFetch: boolean, target: 'origin/staging' | 'origin/develop' = targetBranch) => {
@@ -289,13 +349,18 @@ export function ConflictCheckModal({
         const res = await checkGitConflicts({ repoIds, fetch: shouldFetch, targetBranch: target })
         setData(res)
         onChecked?.(res)
+        if (target === 'origin/staging') {
+          void loadPreStagingGates(res.repos)
+        } else {
+          setPreStagingGates({})
+        }
       } catch (err) {
         setError(errorText(err))
       } finally {
         setLoading(false)
       }
     },
-    [onChecked, repoIds, targetBranch],
+    [loadPreStagingGates, onChecked, repoIds, targetBranch],
   )
 
   useEffect(() => {
@@ -444,7 +509,13 @@ export function ConflictCheckModal({
               </div>
 
               {data.repos.map((repo) => (
-                <ConflictRepoCard key={repo.repoId} repo={repo} copiedCmd={copiedCmd} onCopyCommand={handleCopy} />
+                <ConflictRepoCard
+                  key={repo.repoId}
+                  repo={repo}
+                  copiedCmd={copiedCmd}
+                  onCopyCommand={handleCopy}
+                  preStagingGate={preStagingGates[repo.repoId] ?? null}
+                />
               ))}
             </>
           ) : null}

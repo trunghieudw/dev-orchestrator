@@ -8,9 +8,13 @@ import type {
   AuditRange,
   AuthMeta,
   BreakdownSyncState,
+  BuildSubtasksExecutionResult,
+  BuildSubtasksPreviewResponse,
   BulkCreateSubtasksResult,
   BulkSubtaskItemPayload,
   ConflictCheckResponse,
+  CreateBackportMrResult,
+  CreateGitLabMrResult,
   DailyConfig,
   DailyHistoryRun,
   DailyPlan,
@@ -20,8 +24,17 @@ import type {
   DevNote,
   DiagnosticsResponse,
   DirectHandoffResult,
+  EffectiveStgFreezeState,
+  FollowupRootCauseResult,
+  GitLabMergeRequestInspection,
+  GitLabResolvedProject,
+  GitLabRevertResult,
+  GitLabStatusResponse,
   GitResponse,
   HealthResponse,
+  HotfixMandatoryMeta,
+  HotfixOverviewResponse,
+  HotfixSeverity,
   HttpMethod,
   JiraNotificationsListResponse,
   JiraSyncConfig,
@@ -44,6 +57,11 @@ import type {
   LeaderStandupDigestResponse,
   LogWorkBody,
   LogWorkResult,
+  AbortGitOperationResult,
+  ConflictBranchResult,
+  GuardedBranchResult,
+  ManifestChecklist,
+  ManifestServiceImpact,
   MergeExistingSubtasksPreviewResponse,
   MergeExistingSubtasksResult,
   MorningReportResponse,
@@ -52,22 +70,41 @@ import type {
   NotePatch,
   PackResult,
   PickAndStartResult,
+  PostMortemPlaybookResult,
+  PreStagingGateResult,
+  ProdDeployPackResult,
+  PromoteStagingResult,
   PromptProfile,
   QaHandoffReport,
   RebuildTaskGraphResponse,
+  RebuildV2Result,
   RelatedTasksResponse,
+  ReleaseManifestProdPatch,
+  ReleaseManifestRecord,
+  ReleaseReadinessResponse,
   RepoRuntimeConfig,
   RepoRuntimeDetectionResult,
+  RepoTagScanResult,
+  RollbackRunbookResult,
   SaveBreakdownPromptResult,
   SchedulerStatus,
   SetupRepoConfig,
   SetupRepoValidation,
   SetupStatus,
   SetupTestConfluenceResult,
+  SetupTestGitLabResult,
   SetupTestJiraResult,
   ShutdownCompleteResult,
   ShutdownStatus,
   ShutdownStopTimersResult,
+  StagingCommitAuditResult,
+  TaskWorkflowState,
+  ThreeWayBackportInspection,
+  WorkflowActionDryRunPreview,
+  WorkflowActionExecutionResult,
+  WorkflowExecutionActionKind,
+  WorkflowPolicy,
+  WorkflowPolicyInput,
   SprintReport,
   StandupSummary,
   SubtaskCreateMeta,
@@ -831,6 +868,23 @@ export function testConfluenceSetup(body: {
   return request('/api/setup/test-confluence', { method: 'POST', body: JSON.stringify(body) })
 }
 
+export function testGitLabSetup(body: {
+  baseUrl?: string
+  pat?: string
+  allowSelfSignedSsl?: boolean
+}): Promise<SetupTestGitLabResult> {
+  return request('/api/setup/gitlab/test', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function saveGitLabSetup(body: {
+  gitlabBaseUrl: string
+  gitlabPat?: string
+  clearPat?: boolean
+  allowSelfSignedSsl?: boolean
+}): Promise<SetupStatus> {
+  return request('/api/setup/gitlab', { method: 'PUT', body: JSON.stringify(body) })
+}
+
 export function validateSetupRepo(path: string): Promise<SetupRepoValidation> {
   return request('/api/setup/validate-repo', { method: 'POST', body: JSON.stringify({ path }) })
 }
@@ -850,6 +904,8 @@ export function saveSetup(body: {
   jiraPat?: string
   confluenceBaseUrl: string
   confluencePat?: string
+  gitlabBaseUrl?: string
+  gitlabPat?: string
   allowSelfSignedSsl: boolean
   aiTasksRoot?: string
   defaultBaseBranch?: string
@@ -990,6 +1046,465 @@ export function executeLeaderQuickAction(
   body: LeaderQuickActionBody,
 ): Promise<LeaderActionResult> {
   return request(`/api/leader/tasks/${encodeURIComponent(issueKey)}/quick-action`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getWorkflowPolicy(): Promise<{ policy: WorkflowPolicy }> {
+  return request('/api/workflow/policy')
+}
+
+export function saveWorkflowPolicy(patch: WorkflowPolicyInput): Promise<{ ok: true; policy: WorkflowPolicy }> {
+  return request('/api/workflow/policy', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  })
+}
+
+export function resetWorkflowPolicy(): Promise<{ ok: true; policy: WorkflowPolicy }> {
+  return request('/api/workflow/policy/reset', {
+    method: 'POST',
+  })
+}
+
+export function getTaskWorkflowState(
+  issueKey: string,
+  params?: { folderKey?: string; summary?: string; issueType?: string; repoIds?: string[] },
+): Promise<TaskWorkflowState> {
+  const sp = new URLSearchParams()
+  if (params?.folderKey) sp.set('folderKey', params.folderKey)
+  if (params?.summary) sp.set('summary', params.summary)
+  if (params?.issueType) sp.set('issueType', params.issueType)
+  if (params?.repoIds?.length) sp.set('repoIds', params.repoIds.join(','))
+  const qs = sp.toString()
+  return request(`/api/workflow/task-state/${encodeURIComponent(issueKey)}${qs ? `?${qs}` : ''}`)
+}
+
+export function approveReleaseManifest(
+  issueKey: string,
+  body: {
+    parentKey?: string | null
+    folderKey?: string
+    checklist?: Partial<ManifestChecklist>
+    services?: ManifestServiceImpact[]
+    dependencyOrder?: string[]
+    migration?: { hasMigration?: boolean; scripts?: string[]; rollbackSteps?: string }
+    configChange?: { hasConfigChange?: boolean; keys?: string[]; note?: string }
+    releaseNotesInternal?: string
+    releaseNotesUser?: string
+    rollbackPlan?: string
+    rollbackTag?: string | null
+    qcTag?: string | null
+  },
+): Promise<{ ok: true; manifest: ReleaseManifestRecord; state: TaskWorkflowState }> {
+  return request(`/api/workflow/manifest/${encodeURIComponent(issueKey)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function scanGitGuardTags(opts?: {
+  repoId?: string
+  fetch?: boolean
+}): Promise<{ repos?: RepoTagScanResult[] } & Partial<RepoTagScanResult>> {
+  const sp = new URLSearchParams()
+  if (opts?.repoId) sp.set('repoId', opts.repoId)
+  if (opts?.fetch) sp.set('fetch', '1')
+  const qs = sp.toString()
+  return request(`/api/git-guard/tags${qs ? `?${qs}` : ''}`)
+}
+
+export function createGuardedBranch(body: {
+  repoId: string
+  branchName: string
+  isHotfix?: boolean
+  baseBranch?: string
+  fetch?: boolean
+  allowExisting?: boolean
+}): Promise<GuardedBranchResult> {
+  return request('/api/git-guard/create-branch', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createConflictBranch(body: {
+  repoId: string
+  sourceBranch?: string
+  targetBranch?: string
+  conflictSuffix?: string
+  fetch?: boolean
+}): Promise<ConflictBranchResult> {
+  return request('/api/git-guard/conflict-branch', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function rebuildCleanBranchV2(body: {
+  repoId: string
+  sourceBranch?: string
+  baseRef?: string
+  commitShas?: string[]
+  rebuildSuffix?: string
+  fetch?: boolean
+}): Promise<RebuildV2Result> {
+  return request('/api/git-guard/rebuild-v2', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function abortGitOperation(repoId: string): Promise<AbortGitOperationResult> {
+  return request('/api/git-guard/abort', {
+    method: 'POST',
+    body: JSON.stringify({ repoId }),
+  })
+}
+
+export function auditStagingCommits(body: {
+  repoId: string
+  branchName?: string
+  expectedIssueKey?: string
+}): Promise<StagingCommitAuditResult> {
+  return request('/api/git-guard/audit-staging', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function previewWorkflowAction(body: {
+  issueKey: string
+  actionKind?: WorkflowExecutionActionKind
+  repoId?: string
+  sourceBranch?: string
+  targetBranch?: string
+  folderKey?: string
+  mrUrls?: string[]
+  impactedModulesNote?: string
+  summaryPoints?: string[]
+}): Promise<WorkflowActionDryRunPreview> {
+  return request('/api/workflow/actions/preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function startWorkflowTask(body: {
+  issueKey: string
+  createBranches?: boolean
+  repoIds?: string[]
+  branchNamesByRepo?: Record<string, string>
+  isHotfix?: boolean
+}): Promise<WorkflowActionExecutionResult> {
+  return request('/api/workflow/actions/start-task', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function completeSubtaskAction(body: {
+  issueKey: string
+  folderKey?: string
+  alsoHandoffParentStory?: boolean
+  commentOverride?: string
+  reviewerUsername?: string | null
+  overrideSubtaskGate?: boolean
+  overrideVerification?: boolean
+  overrideReason?: string
+  skipStepIds?: string[]
+}): Promise<WorkflowActionExecutionResult> {
+  return request('/api/workflow/actions/complete-subtask', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function handoffStoryToQcAction(body: {
+  issueKey: string
+  folderKey?: string
+  commentOverride?: string
+  reviewerUsername?: string | null
+  overrideSubtaskGate?: boolean
+  overrideVerification?: boolean
+  overrideReason?: string
+  skipStepIds?: string[]
+}): Promise<WorkflowActionExecutionResult> {
+  return request('/api/workflow/actions/handoff-qc', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function promoteToStagingAction(body: {
+  issueKey: string
+  tagName: string
+  repoIds?: string[]
+  mrUrls?: string[]
+  notes?: string
+  commentOverride?: string
+  folderKey?: string
+  skipStepIds?: string[]
+}): Promise<PromoteStagingResult> {
+  return request('/api/workflow/actions/promote-staging', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getGitLabStatus(): Promise<GitLabStatusResponse> {
+  return request('/api/gitlab/status')
+}
+
+export function resolveGitLabProject(body: {
+  repoId?: string
+  repoPath?: string
+}): Promise<GitLabResolvedProject> {
+  return request('/api/gitlab/resolve-project', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function previewGitLabMr(body: {
+  issueKey: string
+  targetKind: 'develop' | 'staging'
+  repoId?: string
+  sourceBranch?: string
+  targetBranch?: string
+  folderKey?: string
+  impactNote?: string
+}): Promise<WorkflowActionDryRunPreview> {
+  return request('/api/gitlab/mr/preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createGitLabMr(body: {
+  issueKey: string
+  repoId: string
+  targetKind: 'develop' | 'staging'
+  sourceBranch?: string
+  targetBranch?: string
+  titleOverride?: string
+  descriptionOverride?: string
+  pushBranch?: boolean
+  folderKey?: string
+  impactNote?: string
+}): Promise<CreateGitLabMrResult> {
+  return request('/api/gitlab/mr', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getGitLabMrStatus(params: {
+  repoId: string
+  sourceBranch: string
+  targetBranch: string
+}): Promise<{ found: boolean; projectId: string; mr: GitLabMergeRequestInspection | null }> {
+  const qs = new URLSearchParams({
+    repoId: params.repoId,
+    sourceBranch: params.sourceBranch,
+    targetBranch: params.targetBranch,
+  })
+  return request(`/api/gitlab/mr-status?${qs.toString()}`)
+}
+
+export function revertGitLabMr(body: {
+  repoId: string
+  mrIid: number
+  targetBranch?: string
+}): Promise<GitLabRevertResult> {
+  return request('/api/gitlab/mr/revert', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createGitLabTag(body: {
+  repoId: string
+  tagName: string
+  ref?: string
+  message?: string
+}): Promise<{ ok: boolean; repoId: string; projectId: string; tag: { name: string; targetCommitSha: string | null; message: string; alreadyExisted: boolean } }> {
+  return request('/api/gitlab/tag', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function evaluatePreStagingGate(body: {
+  repoId: string
+  branchName?: string
+  expectedIssueKey?: string
+}): Promise<PreStagingGateResult> {
+  return request('/api/gitlab/pre-staging-gate', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getReleaseReadiness(params?: {
+  projectKey?: string
+  issueKeys?: string[]
+  refresh?: boolean
+}): Promise<ReleaseReadinessResponse> {
+  const qs = new URLSearchParams()
+  if (params?.projectKey?.trim()) qs.set('projectKey', params.projectKey.trim())
+  if (params?.issueKeys && params.issueKeys.length > 0) qs.set('issueKeys', params.issueKeys.join(','))
+  if (params?.refresh) qs.set('refresh', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request(`/api/release/readiness${suffix}`)
+}
+
+export function patchReleaseManifestProd(
+  issueKey: string,
+  patch: ReleaseManifestProdPatch,
+): Promise<{ ok: boolean; manifest: ReleaseManifestRecord; readiness: ReleaseReadinessResponse }> {
+  return request(`/api/release/manifest/${encodeURIComponent(issueKey)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export function previewReleaseBuildSubtasks(body: {
+  parentIssueKey: string
+  issueKeys?: string[]
+  serviceNames?: string[]
+  projectKey?: string
+  releaseTitle?: string
+}): Promise<BuildSubtasksPreviewResponse> {
+  return request('/api/release/build-subtasks/preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createReleaseBuildSubtasks(body: {
+  parentIssueKey: string
+  issueKeys?: string[]
+  serviceNames?: string[]
+  issueTypeId?: string | null
+  assigneeUsername?: string | null
+  inheritComponents?: boolean
+  inheritPriority?: boolean
+  releaseTitle?: string
+}): Promise<BuildSubtasksExecutionResult> {
+  return request('/api/release/build-subtasks', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function generateProdDeployPack(body: {
+  issueKeys?: string[]
+  releaseTitle?: string
+  releaseWindowOverride?: string
+  publishToIssueKey?: string | null
+  projectKey?: string
+}): Promise<ProdDeployPackResult> {
+  return request('/api/release/prod-deploy-pack', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getHotfixOverview(): Promise<HotfixOverviewResponse> {
+  return request('/api/hotfix/overview')
+}
+
+export function getStgFreezeStatus(): Promise<EffectiveStgFreezeState> {
+  return request('/api/hotfix/freeze-status')
+}
+
+export function updateStgFreezeOverride(body: {
+  manualOverride?: boolean
+  manualUnfreezeOverride?: boolean
+  autoSyncFromJiraHotfix?: boolean
+  reason?: string
+}): Promise<{ ok: boolean; effectiveStgFreeze: EffectiveStgFreezeState; policy: WorkflowPolicy }> {
+  return request('/api/hotfix/freeze-override', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+}
+
+export function startHotfixSession(body: {
+  issueKey: string
+  severity: HotfixSeverity
+  summary?: string
+  repoId?: string
+  createBranch?: boolean
+  hotfixMeta: HotfixMandatoryMeta
+}): Promise<{
+  ok: boolean
+  issueKey: string
+  manifest: ReleaseManifestRecord
+  branchResult: GuardedBranchResult | null
+}> {
+  return request('/api/hotfix/start', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function inspectThreeWayBackport(body: {
+  repoId?: string
+  repoPath?: string
+  commitHash?: string
+  branchName?: string
+  issueKey?: string
+}): Promise<ThreeWayBackportInspection> {
+  return request('/api/hotfix/backport/inspect', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createBackportMr(body: {
+  repoId?: string
+  issueKey: string
+  sourceBranch: string
+  targetBranchKey: 'staging' | 'develop'
+  commitHash?: string
+}): Promise<CreateBackportMrResult> {
+  return request('/api/hotfix/backport/mr', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getRollbackCard(issueKey: string, reason?: string): Promise<RollbackRunbookResult> {
+  const qs = reason?.trim() ? `?reason=${encodeURIComponent(reason.trim())}` : ''
+  return request(`/api/hotfix/rollback-card/${encodeURIComponent(issueKey)}${qs}`)
+}
+
+export function createFollowupRootCauseTicket(body: {
+  hotfixIssueKey: string
+  projectKey?: string
+  summary: string
+  description: string
+  issueTypeName?: string
+  priorityName?: string
+  assigneeUsername?: string | null
+  linkToHotfix?: boolean
+}): Promise<FollowupRootCauseResult> {
+  return request('/api/hotfix/followup-ticket', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function savePostMortemToPlaybook(body: {
+  hotfixIssueKey: string
+  summary: string
+  hotfixMeta?: Partial<HotfixMandatoryMeta>
+  followupIssueKey?: string | null
+}): Promise<PostMortemPlaybookResult> {
+  return request('/api/hotfix/post-mortem', {
     method: 'POST',
     body: JSON.stringify(body),
   })
