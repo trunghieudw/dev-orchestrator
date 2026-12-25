@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0-beta.2] - 2026-12-25
+
+### Added
+
+- **Diverged Develop Flow (`-dev` Cherry-Pick + Draft Staging MR + `-staging` + Pre-Undraft Audit):**
+  - Added `workflowMode` (`standard` | `diverged_dev_draft`), `mrTitleFormat` (`bracket` | `dash`), `devBranchSuffix` (`-dev`), `stagingConflictSuffix` (`-staging`), `story.readyForStaging`, and `buildDivergedDevDraftPreset()` in `workflow-policy.ts` (`schemaVersion: 1` preserved).
+  - Added safe `execFile('git', args, { shell: false })` Git Engine helpers (`inspectStagingDevelopDependency`, `syncCherryPickDevBranch` with `git cherry` Re-Open sync & `CONFLICT_IN_PROGRESS` safe-stop, `createStagingConflictBranch`, `evaluatePreUndraftAudit` checking 4a/4b/4c + `.NET`/`FE` reminders).
+  - Added GitLab Draft MR flow (`Draft:` prefix, `undraftMergeRequest`, `closeMergeRequest`, `createDualMrsAction`, `undraftStagingMrAction`, `replaceStagingMrWithConflictBranchAction`), AI Agent rules in `kickoff-prompt.md`, UI controls in `WorkflowPolicySettingsSection` & `ActionReviewDrawer` (resetting state on `issueKey` change), and full `ACME-*` Demo Mode support.
+
 ## [1.3.0-beta.1] - 2026-12-23
 
 ### Added
