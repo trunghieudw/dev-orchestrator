@@ -1965,6 +1965,75 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       })
       return
     }
+    if (method === 'POST' && p === '/git-guard/check-dependency') {
+      res.json({
+        repoId: 'be',
+        hasDivergence: false,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        changedFiles: [],
+        developOnlyCommits: [],
+        fileOwners: [],
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/sync-dev') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'synced',
+        sourceBranch,
+        devBranch: `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        baseRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        appliedCommits: ['a1b2c3d'],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: 'a1b2c3d4e5f6',
+        log: ['Cherry-picked a1b2c3d'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/staging-conflict-branch') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'created',
+        sourceBranch,
+        stagingConflictBranch: `${sourceBranch}${demoWorkflowPolicy.branches.stagingConflictSuffix || '-staging'}`,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        conflictedFiles: [],
+        headSha: 'b2c3d4e5f6a1',
+        log: ['Merged origin/staging cleanly'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/pre-undraft-audit') {
+      const body = (req.body ?? {}) as { branchName?: string }
+      const activeBranch = (body.branchName ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        activeBranch,
+        isUsingStagingConflictBranch: activeBranch.endsWith('-staging'),
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        developCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        stagingPendingCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        missingOnStagingFromDevelop: [],
+        touchedFiles: ['src/Controllers/ReceiptController.cs'],
+        mergeTreeSupported: true,
+        mergeTreeConflict: false,
+        stagingVsDevelopDiffs: [],
+        stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+        readyToUndraft: true,
+        blockingReasons: [],
+        warnings: [],
+      })
+      return
+    }
 
     const wlMatch = p.match(/^\/jira\/tasks\/([^/]+)\/worklogs$/)
     if (method === 'GET' && wlMatch) {
@@ -4048,6 +4117,75 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       })
       return
     }
+    if (method === 'POST' && p === '/git-guard/check-dependency') {
+      res.json({
+        repoId: 'be',
+        hasDivergence: false,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        changedFiles: [],
+        developOnlyCommits: [],
+        fileOwners: [],
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/sync-dev') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'synced',
+        sourceBranch,
+        devBranch: `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        baseRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        appliedCommits: ['a1b2c3d'],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: 'a1b2c3d4e5f6',
+        log: ['Cherry-picked a1b2c3d'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/staging-conflict-branch') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'created',
+        sourceBranch,
+        stagingConflictBranch: `${sourceBranch}${demoWorkflowPolicy.branches.stagingConflictSuffix || '-staging'}`,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        conflictedFiles: [],
+        headSha: 'b2c3d4e5f6a1',
+        log: ['Merged origin/staging cleanly'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/pre-undraft-audit') {
+      const body = (req.body ?? {}) as { branchName?: string }
+      const activeBranch = (body.branchName ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        activeBranch,
+        isUsingStagingConflictBranch: activeBranch.endsWith('-staging'),
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        developCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        stagingPendingCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        missingOnStagingFromDevelop: [],
+        touchedFiles: ['src/Controllers/ReceiptController.cs'],
+        mergeTreeSupported: true,
+        mergeTreeConflict: false,
+        stagingVsDevelopDiffs: [],
+        stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+        readyToUndraft: true,
+        blockingReasons: [],
+        warnings: [],
+      })
+      return
+    }
     if (method === 'POST' && p === '/hotfix/backport/mr') {
       const body = (req.body ?? {}) as { issueKey?: string; sourceBranch?: string; targetBranchKey?: string }
       const issueKey = (body.issueKey || 'ACME-1099').trim().toUpperCase()
@@ -4077,6 +4215,75 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         },
         fallbackCommand: null,
         redactedCount: 0,
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/check-dependency') {
+      res.json({
+        repoId: 'be',
+        hasDivergence: false,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        changedFiles: [],
+        developOnlyCommits: [],
+        fileOwners: [],
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/sync-dev') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'synced',
+        sourceBranch,
+        devBranch: `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        baseRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        appliedCommits: ['a1b2c3d'],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: 'a1b2c3d4e5f6',
+        log: ['Cherry-picked a1b2c3d'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/staging-conflict-branch') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'created',
+        sourceBranch,
+        stagingConflictBranch: `${sourceBranch}${demoWorkflowPolicy.branches.stagingConflictSuffix || '-staging'}`,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        conflictedFiles: [],
+        headSha: 'b2c3d4e5f6a1',
+        log: ['Merged origin/staging cleanly'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/pre-undraft-audit') {
+      const body = (req.body ?? {}) as { branchName?: string }
+      const activeBranch = (body.branchName ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        activeBranch,
+        isUsingStagingConflictBranch: activeBranch.endsWith('-staging'),
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        developCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        stagingPendingCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        missingOnStagingFromDevelop: [],
+        touchedFiles: ['src/Controllers/ReceiptController.cs'],
+        mergeTreeSupported: true,
+        mergeTreeConflict: false,
+        stagingVsDevelopDiffs: [],
+        stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+        readyToUndraft: true,
+        blockingReasons: [],
         warnings: [],
       })
       return
@@ -4289,6 +4496,171 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         found: Boolean(found),
         projectId: repoId === 'admin' ? '102' : '101',
         mr: found,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/gitlab/mr/dual') {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const issueKey = (typeof body.issueKey === 'string' ? body.issueKey.trim() : 'ACME-1042').toUpperCase()
+      const repoId = (typeof body.repoId === 'string' ? body.repoId.trim() : 'be') || 'be'
+      const sourceBranch =
+        (typeof body.sourceBranch === 'string' ? body.sourceBranch.trim() : '') ||
+        `feature/${issueKey}-inventory-receipt`
+      const devBranch = `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`
+      const devMr: GitLabMergeRequestInspection = {
+        iid: 201,
+        id: 2001,
+        title: `[${issueKey}] - Demo task ${issueKey}`,
+        description: `MR develop cho ${issueKey}`,
+        state: 'opened',
+        sourceBranch: devBranch,
+        targetBranch: demoWorkflowPolicy.branches.develop,
+        webUrl: `https://gitlab.example.com/acme/${repoId}/-/merge_requests/201`,
+        hasConflicts: false,
+        draft: false,
+        mergeCommitSha: null,
+        approvalsCount: 1,
+        approvalsRequired: 1,
+        approved: true,
+        unresolvedDiscussionsCount: 0,
+        pipeline: { id: 9201, status: 'success', webUrl: `https://gitlab.example.com/acme/${repoId}/-/pipelines/9201` },
+      }
+      const stagingMr: GitLabMergeRequestInspection = {
+        iid: 202,
+        id: 2002,
+        title: `Draft: [${issueKey}] - Demo task ${issueKey}`,
+        description: body.dependsOnIssueKey ? `Phụ thuộc: ${String(body.dependsOnIssueKey).toUpperCase()}\n\nDraft MR` : 'Draft MR',
+        state: 'opened',
+        sourceBranch,
+        targetBranch: demoWorkflowPolicy.branches.staging,
+        webUrl: `https://gitlab.example.com/acme/${repoId}/-/merge_requests/202`,
+        hasConflicts: false,
+        draft: true,
+        mergeCommitSha: null,
+        approvalsCount: 0,
+        approvalsRequired: 1,
+        approved: false,
+        unresolvedDiscussionsCount: 0,
+        pipeline: { id: 9202, status: 'success', webUrl: `https://gitlab.example.com/acme/${repoId}/-/pipelines/9202` },
+      }
+      demoMergeRequests.set(mrStoreKey(repoId, devBranch, demoWorkflowPolicy.branches.develop), devMr)
+      demoMergeRequests.set(mrStoreKey(repoId, sourceBranch, demoWorkflowPolicy.branches.staging), stagingMr)
+      res.json({
+        ok: true,
+        issueKey,
+        repoId,
+        projectId: repoId === 'admin' ? '102' : '101',
+        devBranch,
+        sourceBranch,
+        devMr,
+        stagingMr,
+        jiraCommented: true,
+        redactedCount: 0,
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/gitlab/mr/undraft') {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const issueKey = (typeof body.issueKey === 'string' ? body.issueKey.trim() : 'ACME-1042').toUpperCase()
+      const repoId = (typeof body.repoId === 'string' ? body.repoId.trim() : 'be') || 'be'
+      const mrIid = Number(body.mrIid || 202)
+      let matched: GitLabMergeRequestInspection | null = null
+      for (const mr of demoMergeRequests.values()) {
+        if (mr.iid === mrIid) {
+          matched = {
+            ...mr,
+            draft: false,
+            title: mr.title.replace(/^(?:Draft|WIP)\s*:\s*/i, '').trim(),
+          }
+          demoMergeRequests.set(mrStoreKey(repoId, mr.sourceBranch, mr.targetBranch), matched)
+          break
+        }
+      }
+      res.json({
+        ok: true,
+        issueKey,
+        repoId,
+        mr: matched ?? {
+          iid: mrIid,
+          id: 2002,
+          title: `[${issueKey}] - Demo task ${issueKey}`,
+          description: '',
+          state: 'opened',
+          sourceBranch: `feature/${issueKey}-inventory-receipt`,
+          targetBranch: demoWorkflowPolicy.branches.staging,
+          webUrl: `https://gitlab.example.com/acme/${repoId}/-/merge_requests/${mrIid}`,
+          hasConflicts: false,
+          draft: false,
+          mergeCommitSha: null,
+        },
+        audit: {
+          activeBranch: matched?.sourceBranch ?? `feature/${issueKey}-inventory-receipt`,
+          isUsingStagingConflictBranch: false,
+          stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+          developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+          developCommits: [{ sha: 'a1b2c3d', subject: `[${issueKey}] - Demo commit` }],
+          stagingPendingCommits: [{ sha: 'a1b2c3d', subject: `[${issueKey}] - Demo commit` }],
+          missingOnStagingFromDevelop: [],
+          touchedFiles: ['src/Controllers/ReceiptController.cs'],
+          mergeTreeSupported: true,
+          mergeTreeConflict: false,
+          stagingVsDevelopDiffs: [],
+          stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+          readyToUndraft: true,
+          blockingReasons: [],
+          warnings: [],
+        },
+      })
+      return
+    }
+    if (method === 'POST' && p === '/gitlab/mr/replace-staging') {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const issueKey = (typeof body.issueKey === 'string' ? body.issueKey.trim() : 'ACME-1042').toUpperCase()
+      const repoId = (typeof body.repoId === 'string' ? body.repoId.trim() : 'be') || 'be'
+      const stagingConflictBranch =
+        (typeof body.stagingConflictBranch === 'string' ? body.stagingConflictBranch.trim() : '') ||
+        `feature/${issueKey}-inventory-receipt-staging`
+      const oldMrIid = typeof body.oldMrIid === 'number' ? body.oldMrIid : 202
+      const newMr: GitLabMergeRequestInspection = {
+        iid: 203,
+        id: 2003,
+        title: `Draft: [${issueKey}] - Demo task ${issueKey}`,
+        description: 'Draft MR từ nhánh -staging',
+        state: 'opened',
+        sourceBranch: stagingConflictBranch,
+        targetBranch: demoWorkflowPolicy.branches.staging,
+        webUrl: `https://gitlab.example.com/acme/${repoId}/-/merge_requests/203`,
+        hasConflicts: false,
+        draft: true,
+        mergeCommitSha: null,
+        approvalsCount: 0,
+        approvalsRequired: 1,
+        approved: false,
+        unresolvedDiscussionsCount: 0,
+        pipeline: { id: 9203, status: 'success', webUrl: `https://gitlab.example.com/acme/${repoId}/-/pipelines/9203` },
+      }
+      demoMergeRequests.set(mrStoreKey(repoId, stagingConflictBranch, demoWorkflowPolicy.branches.staging), newMr)
+      res.json({
+        ok: true,
+        issueKey,
+        repoId,
+        newMr,
+        closedOldMr: {
+          iid: oldMrIid,
+          id: 2002,
+          title: `Draft: [${issueKey}] - Demo task ${issueKey}`,
+          description: '',
+          state: 'closed',
+          sourceBranch: `feature/${issueKey}-inventory-receipt`,
+          targetBranch: demoWorkflowPolicy.branches.staging,
+          webUrl: `https://gitlab.example.com/acme/${repoId}/-/merge_requests/${oldMrIid}`,
+          hasConflicts: false,
+          draft: true,
+          mergeCommitSha: null,
+        },
+        jiraCommented: true,
+        warnings: [],
       })
       return
     }
@@ -4525,6 +4897,75 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       })
       return
     }
+    if (method === 'POST' && p === '/git-guard/check-dependency') {
+      res.json({
+        repoId: 'be',
+        hasDivergence: false,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        changedFiles: [],
+        developOnlyCommits: [],
+        fileOwners: [],
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/sync-dev') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'synced',
+        sourceBranch,
+        devBranch: `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        baseRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        appliedCommits: ['a1b2c3d'],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: 'a1b2c3d4e5f6',
+        log: ['Cherry-picked a1b2c3d'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/staging-conflict-branch') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'created',
+        sourceBranch,
+        stagingConflictBranch: `${sourceBranch}${demoWorkflowPolicy.branches.stagingConflictSuffix || '-staging'}`,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        conflictedFiles: [],
+        headSha: 'b2c3d4e5f6a1',
+        log: ['Merged origin/staging cleanly'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/pre-undraft-audit') {
+      const body = (req.body ?? {}) as { branchName?: string }
+      const activeBranch = (body.branchName ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        activeBranch,
+        isUsingStagingConflictBranch: activeBranch.endsWith('-staging'),
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        developCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        stagingPendingCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        missingOnStagingFromDevelop: [],
+        touchedFiles: ['src/Controllers/ReceiptController.cs'],
+        mergeTreeSupported: true,
+        mergeTreeConflict: false,
+        stagingVsDevelopDiffs: [],
+        stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+        readyToUndraft: true,
+        blockingReasons: [],
+        warnings: [],
+      })
+      return
+    }
 
     if (method === 'GET' && p === '/leader/priorities') {
       res.json({ priorities: fx.leader.priorities })
@@ -4558,6 +4999,75 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       })
       return
     }
+    if (method === 'POST' && p === '/git-guard/check-dependency') {
+      res.json({
+        repoId: 'be',
+        hasDivergence: false,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        changedFiles: [],
+        developOnlyCommits: [],
+        fileOwners: [],
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/sync-dev') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'synced',
+        sourceBranch,
+        devBranch: `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        baseRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        appliedCommits: ['a1b2c3d'],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: 'a1b2c3d4e5f6',
+        log: ['Cherry-picked a1b2c3d'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/staging-conflict-branch') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'created',
+        sourceBranch,
+        stagingConflictBranch: `${sourceBranch}${demoWorkflowPolicy.branches.stagingConflictSuffix || '-staging'}`,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        conflictedFiles: [],
+        headSha: 'b2c3d4e5f6a1',
+        log: ['Merged origin/staging cleanly'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/pre-undraft-audit') {
+      const body = (req.body ?? {}) as { branchName?: string }
+      const activeBranch = (body.branchName ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        activeBranch,
+        isUsingStagingConflictBranch: activeBranch.endsWith('-staging'),
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        developCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        stagingPendingCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        missingOnStagingFromDevelop: [],
+        touchedFiles: ['src/Controllers/ReceiptController.cs'],
+        mergeTreeSupported: true,
+        mergeTreeConflict: false,
+        stagingVsDevelopDiffs: [],
+        stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+        readyToUndraft: true,
+        blockingReasons: [],
+        warnings: [],
+      })
+      return
+    }
     const leaderQuickMatch = p.match(/^\/leader\/tasks\/([^/]+)\/quick-action$/)
     if (method === 'POST' && leaderQuickMatch) {
       const key = (safeDecode(leaderQuickMatch[1]!) ?? '').toUpperCase()
@@ -4570,6 +5080,75 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
           body.action === 'transition'
             ? { transition: { ok: true } }
             : { assign: { ok: true, detail: body.assigneeUsername || 'minh.nguyen' } },
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/check-dependency') {
+      res.json({
+        repoId: 'be',
+        hasDivergence: false,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        changedFiles: [],
+        developOnlyCommits: [],
+        fileOwners: [],
+        warnings: [],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/sync-dev') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'synced',
+        sourceBranch,
+        devBranch: `${sourceBranch}${demoWorkflowPolicy.branches.devBranchSuffix || '-dev'}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        baseRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        appliedCommits: ['a1b2c3d'],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: 'a1b2c3d4e5f6',
+        log: ['Cherry-picked a1b2c3d'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/staging-conflict-branch') {
+      const body = (req.body ?? {}) as { sourceBranch?: string }
+      const sourceBranch = (body.sourceBranch ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        status: 'created',
+        sourceBranch,
+        stagingConflictBranch: `${sourceBranch}${demoWorkflowPolicy.branches.stagingConflictSuffix || '-staging'}`,
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        conflictedFiles: [],
+        headSha: 'b2c3d4e5f6a1',
+        log: ['Merged origin/staging cleanly'],
+      })
+      return
+    }
+    if (method === 'POST' && p === '/git-guard/pre-undraft-audit') {
+      const body = (req.body ?? {}) as { branchName?: string }
+      const activeBranch = (body.branchName ?? 'feature/ACME-1042-inventory-receipt').trim()
+      res.json({
+        repoId: 'be',
+        activeBranch,
+        isUsingStagingConflictBranch: activeBranch.endsWith('-staging'),
+        stagingRef: `origin/${demoWorkflowPolicy.branches.staging}`,
+        developRef: `origin/${demoWorkflowPolicy.branches.develop}`,
+        developCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        stagingPendingCommits: [{ sha: 'a1b2c3d', subject: '[ACME-1042] - enforce X-Idempotency-Key' }],
+        missingOnStagingFromDevelop: [],
+        touchedFiles: ['src/Controllers/ReceiptController.cs'],
+        mergeTreeSupported: true,
+        mergeTreeConflict: false,
+        stagingVsDevelopDiffs: [],
+        stackReminders: ['BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.'],
+        readyToUndraft: true,
+        blockingReasons: [],
         warnings: [],
       })
       return

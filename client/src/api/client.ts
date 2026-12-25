@@ -12,8 +12,10 @@ import type {
   BuildSubtasksPreviewResponse,
   BulkCreateSubtasksResult,
   BulkSubtaskItemPayload,
+  CherryPickDevResult,
   ConflictCheckResponse,
   CreateBackportMrResult,
+  CreateDualMrsResult,
   CreateGitLabMrResult,
   DailyConfig,
   DailyHistoryRun,
@@ -21,8 +23,13 @@ import type {
   DailyReportConfig,
   DailyReportDraft,
   DeferRemindersResult,
+  DependencyCheckResult,
   DevNote,
   DiagnosticsResponse,
+  PreUndraftAuditResult,
+  ReplaceStagingMrResult,
+  StagingConflictBranchResult,
+  UndraftStagingMrResult,
   DirectHandoffResult,
   EffectiveStgFreezeState,
   FollowupRootCauseResult,
@@ -1174,6 +1181,56 @@ export function auditStagingCommits(body: {
   })
 }
 
+export function checkStagingDevelopDependency(body: {
+  repoId: string
+  files?: string[]
+  fetch?: boolean
+}): Promise<DependencyCheckResult> {
+  return request('/api/git-guard/check-dependency', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function syncCherryPickDevBranch(body: {
+  repoId: string
+  sourceBranch?: string
+  baseRef?: string
+  commitShas?: string[]
+  devSuffix?: string
+  fetch?: boolean
+}): Promise<CherryPickDevResult> {
+  return request('/api/git-guard/sync-dev', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function createStagingConflictBranch(body: {
+  repoId: string
+  sourceBranch?: string
+  stagingSuffix?: string
+  fetch?: boolean
+}): Promise<StagingConflictBranchResult> {
+  return request('/api/git-guard/staging-conflict-branch', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function evaluatePreUndraftAudit(body: {
+  repoId: string
+  branchName?: string
+  expectedIssueKey?: string
+  repoStack?: string
+  fetch?: boolean
+}): Promise<PreUndraftAuditResult> {
+  return request('/api/git-guard/pre-undraft-audit', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
 export function previewWorkflowAction(body: {
   issueKey: string
   actionKind?: WorkflowExecutionActionKind
@@ -1311,6 +1368,57 @@ export function getGitLabMrStatus(params: {
     targetBranch: params.targetBranch,
   })
   return request(`/api/gitlab/mr-status?${qs.toString()}`)
+}
+
+export function createDualGitLabMrs(body: {
+  issueKey: string
+  repoId: string
+  sourceBranch?: string
+  devBranch?: string
+  baseRef?: string
+  commitShas?: string[]
+  syncDevBranch?: boolean
+  pushBranches?: boolean
+  commentOnJira?: boolean
+  repoRole?: string
+  dependsOnIssueKey?: string | null
+  folderKey?: string
+  impactNote?: string
+}): Promise<CreateDualMrsResult> {
+  return request('/api/gitlab/mr/dual', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function undraftGitLabStagingMr(body: {
+  issueKey: string
+  repoId: string
+  mrIid: number
+  sourceBranch?: string
+  currentTitle?: string
+  repoStack?: string
+}): Promise<UndraftStagingMrResult> {
+  return request('/api/gitlab/mr/undraft', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function replaceStagingGitLabMr(body: {
+  issueKey: string
+  repoId: string
+  stagingConflictBranch: string
+  oldMrIid?: number
+  pushBranch?: boolean
+  commentOnJira?: boolean
+  repoRole?: string
+  folderKey?: string
+}): Promise<ReplaceStagingMrResult> {
+  return request('/api/gitlab/mr/replace-staging', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 export function revertGitLabMr(body: {

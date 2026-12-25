@@ -1059,6 +1059,60 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(postMortemJson.ok, true)
       assert.ok(postMortemJson.noteId)
       assert.match(postMortemJson.markdown, /ACME-1120/)
+
+      // Diverged Develop Demo: 2-MR (Draft staging), Pre-Undraft Audit, Undraft & replace with -staging
+      const depCheckRes = await fetch(`${baseUrl}/api/git-guard/check-dependency`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoId: 'be' }),
+      })
+      assert.equal(depCheckRes.status, 200)
+
+      const dualMrRes = await fetch(`${baseUrl}/api/gitlab/mr/dual`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1042', repoId: 'be', dependsOnIssueKey: 'ACME-1040' }),
+      })
+      assert.equal(dualMrRes.status, 200)
+      const dualMrJson = (await dualMrRes.json()) as {
+        ok: boolean
+        devBranch: string
+        devMr: { iid: number; draft: boolean }
+        stagingMr: { iid: number; draft: boolean; title: string }
+      }
+      assert.equal(dualMrJson.ok, true)
+      assert.equal(dualMrJson.devBranch, 'feature/ACME-1042-inventory-receipt-dev')
+      assert.equal(dualMrJson.devMr.draft, false)
+      assert.equal(dualMrJson.stagingMr.draft, true)
+      assert.match(dualMrJson.stagingMr.title, /^Draft: /)
+
+      const undraftRes = await fetch(`${baseUrl}/api/gitlab/mr/undraft`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueKey: 'ACME-1042', repoId: 'be', mrIid: 202 }),
+      })
+      assert.equal(undraftRes.status, 200)
+      const undraftJson = (await undraftRes.json()) as { ok: boolean; mr: { draft: boolean; title: string }; audit: { readyToUndraft: boolean } }
+      assert.equal(undraftJson.ok, true)
+      assert.equal(undraftJson.mr.draft, false)
+      assert.equal(undraftJson.mr.title.startsWith('Draft:'), false)
+      assert.equal(undraftJson.audit.readyToUndraft, true)
+
+      const replaceRes = await fetch(`${baseUrl}/api/gitlab/mr/replace-staging`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issueKey: 'ACME-1042',
+          repoId: 'be',
+          stagingConflictBranch: 'feature/ACME-1042-inventory-receipt-staging',
+          oldMrIid: 202,
+        }),
+      })
+      assert.equal(replaceRes.status, 200)
+      const replaceJson = (await replaceRes.json()) as { ok: boolean; newMr: { iid: number; draft: boolean }; closedOldMr: { state: string } }
+      assert.equal(replaceJson.ok, true)
+      assert.equal(replaceJson.newMr.draft, true)
+      assert.equal(replaceJson.closedOldMr.state, 'closed')
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

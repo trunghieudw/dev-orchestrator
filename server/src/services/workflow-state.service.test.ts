@@ -333,5 +333,56 @@ describe('workflow-state.service (WorkflowStateResolver)', () => {
     assert.equal(liveSyncFrozenState.nextBestAction?.kind, 'create_stg_mr')
     assert.equal(liveSyncFrozenState.nextBestAction?.disabled, true)
     assert.ok(liveSyncFrozenState.chips.some((c) => c.id === 'stg_freeze' && c.label.includes('ACME-1099')))
+
+    // 6. Diverged Develop + Draft Staging MR mode
+    const divergedPolicy = {
+      ...policy,
+      workflowMode: 'diverged_dev_draft' as const,
+      mrTitleFormat: 'dash' as const,
+    }
+    const divergedCreateDualState = resolveTaskWorkflowState({
+      ...baseStgReady,
+      policy: divergedPolicy,
+      gitlab: { configured: true, baseUrl: 'https://gitlab.example.com', developMr: null, stagingMr: null, preStagingGate: null },
+    })
+    assert.equal(divergedCreateDualState.nextBestAction?.kind, 'create_dual_mrs')
+    assert.ok(divergedCreateDualState.secondaryActions.some((a) => a.kind === 'check_dependency'))
+    assert.ok(divergedCreateDualState.secondaryActions.some((a) => a.kind === 'sync_dev_branch'))
+
+    const draftStagingMr = {
+      iid: 202,
+      id: 2002,
+      title: 'Draft: [ACME-1042] - Receipt API',
+      description: '',
+      state: 'opened',
+      sourceBranch: 'feature/ACME-1042-api',
+      targetBranch: 'staging',
+      webUrl: 'https://gitlab.example.com/acme/be/-/merge_requests/202',
+      hasConflicts: false,
+      draft: true,
+      mergeCommitSha: null,
+      approvalsCount: 0,
+      approvalsRequired: 1,
+      approved: false,
+      unresolvedDiscussionsCount: 0,
+      pipeline: { id: 9202, status: 'success', webUrl: 'https://gitlab.example.com/p/-/pipelines/9202' },
+    }
+    // Not at Ready for Staging -> undraft_staging_mr is NOT unlocked as Next Best Action
+    const divergedStillInReview = resolveTaskWorkflowState({
+      ...baseStgReady,
+      currentStatus: 'In Review',
+      policy: divergedPolicy,
+      gitlab: { configured: true, baseUrl: 'https://gitlab.example.com', developMr: draftStagingMr, stagingMr: draftStagingMr, preStagingGate: null },
+    })
+    assert.notEqual(divergedStillInReview.nextBestAction?.kind, 'undraft_staging_mr')
+
+    // At Ready for Staging + Draft MR opened -> unlocks undraft_staging_mr
+    const divergedReadyToUndraft = resolveTaskWorkflowState({
+      ...baseStgReady,
+      currentStatus: 'Ready for Staging',
+      policy: divergedPolicy,
+      gitlab: { configured: true, baseUrl: 'https://gitlab.example.com', developMr: draftStagingMr, stagingMr: draftStagingMr, preStagingGate: null },
+    })
+    assert.equal(divergedReadyToUndraft.nextBestAction?.kind, 'undraft_staging_mr')
   })
 })

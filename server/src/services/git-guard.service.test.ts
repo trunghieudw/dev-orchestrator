@@ -12,8 +12,12 @@ import {
   auditStagingCommits,
   createConflictBranch,
   createGuardedBranch,
+  createStagingConflictBranch,
+  evaluatePreUndraftAudit,
+  inspectStagingDevelopDependency,
   rebuildCleanBranchV2,
   scanRepoTags,
+  syncCherryPickDevBranch,
 } from './git-guard.service'
 import { createDefaultWorkflowPolicy } from '../utils/workflow-policy'
 
@@ -223,5 +227,153 @@ describe('git-guard.service & BRANCH_NAME_RE', () => {
     assert.equal(aborted.status, 'aborted')
     assert.equal(aborted.abortedType, 'merge')
     assert.equal(aborted.cleanAfterAbort, true)
+  })
+
+  it('kiểm phụ thuộc, cherry-pick -dev (lần đầu + Re-Open sync) và dừng an toàn khi conflict', async () => {
+    const { repoDir } = await setupEnterpriseGitFixture()
+    const policy = { ...createDefaultWorkflowPolicy(), enabled: true, workflowMode: 'diverged_dev_draft' as const }
+
+    // Put another ticket's commit on develop in shared.txt
+    await git(repoDir, ['checkout', 'develop'])
+    fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'ticket ACME-1000 on develop\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1000] - add shared feature on develop'])
+    await git(repoDir, ['push', 'origin', 'develop'])
+
+    const depCheck = await inspectStagingDevelopDependency(repoDir, { files: ['shared.txt'], fetch: false, policy })
+    assert.equal(depCheck.hasDivergence, true)
+    assert.ok(depCheck.changedFiles.some((f) => f.path === 'shared.txt'))
+    assert.ok(depCheck.developOnlyCommits.some((c) => c.subject.includes('ACME-1000')))
+
+    // Create base branch from staging with 2 commits
+    await createGuardedBranch({ repoPath: repoDir, branchName: 'feature/ACME-1060-cherry', fetch: false, policy })
+    fs.writeFileSync(path.join(repoDir, 'f1.txt'), 'commit 1\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1060] - step 1'])
+
+    fs.writeFileSync(path.join(repoDir, 'f2.txt'), 'commit 2\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1060] - step 2'])
+
+    // Initial sync creates feature/ACME-1060-cherry-dev from origin/develop & picks 2 commits
+    const firstSync = await syncCherryPickDevBranch({
+      repoPath: repoDir,
+      sourceBranch: 'feature/ACME-1060-cherry',
+      fetch: false,
+      policy,
+    })
+    assert.equal(firstSync.status, 'synced')
+    assert.equal(firstSync.devBranch, 'feature/ACME-1060-cherry-dev')
+    assert.equal(firstSync.appliedCommits.length, 2)
+
+    // Re-Open Bug fix on base branch -> Sync -dev only picks the new commit!
+    await git(repoDir, ['checkout', 'feature/ACME-1060-cherry'])
+    fs.writeFileSync(path.join(repoDir, 'f3.txt'), 'bugfix commit 3\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1060] - fix reopen bug'])
+
+    const reopenSync = await syncCherryPickDevBranch({
+      repoPath: repoDir,
+      sourceBranch: 'feature/ACME-1060-cherry',
+      fetch: false,
+      policy,
+    })
+    assert.equal(reopenSync.status, 'synced')
+    assert.equal(reopenSync.appliedCommits.length, 1)
+    assert.equal(reopenSync.skippedCommits.length, 2)
+
+    // Conflict during cherry-pick stops cleanly & preserves CONFLICT_IN_PROGRESS
+    await git(repoDir, ['checkout', 'feature/ACME-1060-cherry'])
+    fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'task 1060 conflicting edit\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1060] - edit shared.txt'])
+
+    const conflictSync = await syncCherryPickDevBranch({
+      repoPath: repoDir,
+      sourceBranch: 'feature/ACME-1060-cherry',
+      fetch: false,
+      policy,
+    })
+    assert.equal(conflictSync.status, 'conflict')
+    assert.ok(conflictSync.conflictedFiles.includes('shared.txt'))
+
+    const aborted = await abortGitOperation(repoDir)
+    assert.equal(aborted.status, 'aborted')
+    assert.equal(aborted.cleanAfterAbort, true)
+  })
+
+  it('tạo nhánh -staging và Pre-Undraft Audit (4a/4b/4c) bắt được commit thiếu & file lệch với develop', async () => {
+    const { repoDir } = await setupEnterpriseGitFixture()
+    const policy = { ...createDefaultWorkflowPolicy(), enabled: true, workflowMode: 'diverged_dev_draft' as const }
+
+    // Put ticket ACME-1061 commit on develop in shared.txt, and a partial commit for ACME-1062 missing on staging
+    await git(repoDir, ['checkout', 'develop'])
+    fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'from ACME-1061 on develop\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1061] - develop-only change in shared.txt'])
+    fs.writeFileSync(path.join(repoDir, 'missing.txt'), 'only on develop for ACME-1062\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1062] - forgot to keep on base branch'])
+    await git(repoDir, ['push', 'origin', 'develop'])
+
+    // Create base branch from staging touching shared.txt
+    await createGuardedBranch({ repoPath: repoDir, branchName: 'feature/ACME-1062-audit', fetch: false, policy })
+    fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'from ACME-1062 on base\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-1062] - base branch commit'])
+
+    const auditBlocked = await evaluatePreUndraftAudit(repoDir, {
+      branchName: 'feature/ACME-1062-audit',
+      expectedIssueKey: 'ACME-1062',
+      repoStack: 'dotnet',
+      policy,
+    })
+    assert.equal(auditBlocked.readyToUndraft, false)
+    assert.equal(auditBlocked.missingOnStagingFromDevelop.length, 1)
+    assert.ok(auditBlocked.stagingVsDevelopDiffs.some((d) => d.path === 'shared.txt'))
+    assert.ok(auditBlocked.stackReminders.some((r) => r.includes('dotnet ef migrations')))
+
+    // Also test -staging conflict branch creation cleanly
+    const stgBranchRes = await createStagingConflictBranch({
+      repoPath: repoDir,
+      sourceBranch: 'feature/ACME-1062-audit',
+      fetch: false,
+      policy,
+    })
+    assert.equal(stgBranchRes.status, 'created')
+    assert.equal(stgBranchRes.stagingConflictBranch, 'feature/ACME-1062-audit-staging')
+  })
+
+  it('lọc đúng commit riêng qua commitShas khi nhánh gốc tách từ ticket phụ thuộc', async () => {
+    const { repoDir } = await setupEnterpriseGitFixture()
+    const policy = { ...createDefaultWorkflowPolicy(), enabled: true, workflowMode: 'diverged_dev_draft' as const }
+
+    // Dependent ticket branch from staging
+    await createGuardedBranch({ repoPath: repoDir, branchName: 'feature/ACME-2001-dep', fetch: false, policy })
+    fs.writeFileSync(path.join(repoDir, 'dep.txt'), 'dep work\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-2001] - dependent commit'])
+
+    // Task branch created from dependent ticket branch
+    await git(repoDir, ['checkout', '-b', 'feature/ACME-2002-child', 'feature/ACME-2001-dep'])
+    fs.writeFileSync(path.join(repoDir, 'child.txt'), 'child work\n', 'utf8')
+    await git(repoDir, ['add', '.'])
+    await git(repoDir, ['commit', '-m', '[ACME-2002] - child commit'])
+    const childSha = (await git(repoDir, ['rev-parse', 'HEAD'])).trim()
+
+    // Sync -dev with explicit commitShas (only childSha, skipping ACME-2001 commit)
+    const syncRes = await syncCherryPickDevBranch({
+      repoPath: repoDir,
+      sourceBranch: 'feature/ACME-2002-child',
+      baseRef: 'feature/ACME-2001-dep',
+      commitShas: [childSha],
+      fetch: false,
+      policy,
+    })
+    assert.equal(syncRes.status, 'synced')
+    assert.equal(syncRes.devBranch, 'feature/ACME-2002-child-dev')
+    assert.deepEqual(syncRes.appliedCommits, [childSha])
+    assert.equal(fs.existsSync(path.join(repoDir, 'child.txt')), true)
+    assert.equal(fs.existsSync(path.join(repoDir, 'dep.txt')), false)
   })
 })

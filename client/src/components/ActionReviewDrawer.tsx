@@ -25,31 +25,45 @@ import {
   abortGitOperation,
   approveReleaseManifest,
   auditStagingCommits,
+  checkStagingDevelopDependency,
   completeSubtaskAction,
   createConflictBranch,
+  createDualGitLabMrs,
   createGitLabMr,
   createGuardedBranch,
+  createStagingConflictBranch,
   errorText,
+  evaluatePreUndraftAudit,
   handoffStoryToQcAction,
   previewWorkflowAction,
   promoteToStagingAction,
   rebuildCleanBranchV2,
+  replaceStagingGitLabMr,
   revertGitLabMr,
   scanGitGuardTags,
   searchAssignableUsers,
   startWorkflowTask,
+  syncCherryPickDevBranch,
+  undraftGitLabStagingMr,
 } from '../api/client'
 import type {
   AbortGitOperationResult,
+  CherryPickDevResult,
   ConflictBranchResult,
+  CreateDualMrsResult,
   CreateGitLabMrResult,
+  DependencyCheckResult,
   GitLabRevertResult,
   GuardedBranchResult,
+  PreUndraftAuditResult,
   PreflightChipAction,
   RebuildV2Result,
+  ReplaceStagingMrResult,
   RepoTagScanResult,
   StagingCommitAuditResult,
+  StagingConflictBranchResult,
   TaskWorkflowState,
+  UndraftStagingMrResult,
   WorkflowActionDryRunPreview,
   WorkflowActionExecutionResult,
   WorkflowExecutionActionKind,
@@ -156,6 +170,14 @@ export function ActionReviewDrawer({
   const [abortResult, setAbortResult] = useState<AbortGitOperationResult | null>(null)
   const [auditResult, setAuditResult] = useState<StagingCommitAuditResult | null>(null)
   const [tagScanResult, setTagScanResult] = useState<RepoTagScanResult | null>(null)
+  const [depCheckResult, setDepCheckResult] = useState<DependencyCheckResult | null>(null)
+  const [syncDevResult, setSyncDevResult] = useState<CherryPickDevResult | null>(null)
+  const [stagingConflictResult, setStagingConflictResult] = useState<StagingConflictBranchResult | null>(null)
+  const [preUndraftResult, setPreUndraftResult] = useState<PreUndraftAuditResult | null>(null)
+  const [dualMrsResult, setDualMrsResult] = useState<CreateDualMrsResult | null>(null)
+  const [undraftResult, setUndraftResult] = useState<UndraftStagingMrResult | null>(null)
+  const [replaceStagingResult, setReplaceStagingResult] = useState<ReplaceStagingMrResult | null>(null)
+  const [dependsOnIssueKeyInput, setDependsOnIssueKeyInput] = useState<string>(manifest?.dependsOnIssueKey ?? '')
 
   const loadDryRunPreview = useCallback(
     async (actionKindOverride?: WorkflowExecutionActionKind, mrUrlInput?: string, repoIdOverride?: string) => {
@@ -484,6 +506,182 @@ export function ActionReviewDrawer({
       })
       setAuditResult(res)
       onNotify(res.clean ? 'Dải commit Staging sạch' : 'Có cảnh báo trong dải commit Staging', res.clean ? 'ok' : 'err')
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runCheckDependency() {
+    if (!activeRepo || busyGit) return
+    setBusyGit(true)
+    try {
+      const res = await checkStagingDevelopDependency({
+        repoId: activeRepo.repoId,
+        fetch: true,
+      })
+      setDepCheckResult(res)
+      onNotify(
+        res.hasDivergence
+          ? `Phát hiện ${res.changedFiles.length} file lệch giữa ${res.stagingRef} và ${res.developRef}`
+          : 'Không có lệch giữa Staging và Develop',
+        res.hasDivergence ? 'err' : 'ok',
+      )
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runSyncDevBranch() {
+    if (!activeRepo || busyGit) return
+    setBusyGit(true)
+    try {
+      const res = await syncCherryPickDevBranch({
+        repoId: activeRepo.repoId,
+        sourceBranch: activeRepo.currentBranch ?? activeRepo.expectedBranch,
+        fetch: true,
+      })
+      setSyncDevResult(res)
+      await onRefreshState()
+      onNotify(
+        res.status === 'conflict'
+          ? `Conflict khi cherry-pick sang ${res.devBranch}`
+          : res.status === 'up_to_date'
+            ? `Nhánh ${res.devBranch} đã đồng bộ mới nhất`
+            : `Đã cherry-pick ${res.appliedCommits.length} commit sang ${res.devBranch}`,
+        res.status === 'conflict' || res.status === 'error' || res.status === 'dirty' ? 'err' : 'ok',
+      )
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runCreateStagingConflictBranch() {
+    if (!activeRepo || busyGit) return
+    setBusyGit(true)
+    try {
+      const res = await createStagingConflictBranch({
+        repoId: activeRepo.repoId,
+        sourceBranch: activeRepo.currentBranch ?? activeRepo.expectedBranch,
+        fetch: true,
+      })
+      setStagingConflictResult(res)
+      await onRefreshState()
+      onNotify(
+        res.status === 'conflict'
+          ? `Nhánh ${res.stagingConflictBranch} đang có conflict — mở IDE xử lý hoặc Abort`
+          : `Đã tạo nhánh ${res.stagingConflictBranch}`,
+        res.status === 'created' ? 'ok' : 'err',
+      )
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runPreUndraftAudit() {
+    if (!activeRepo || busyGit) return
+    setBusyGit(true)
+    try {
+      const res = await evaluatePreUndraftAudit({
+        repoId: activeRepo.repoId,
+        branchName: activeRepo.currentBranch ?? activeRepo.expectedBranch,
+        expectedIssueKey: state.issueKey,
+        fetch: true,
+      })
+      setPreUndraftResult(res)
+      onNotify(
+        res.readyToUndraft ? 'Checklist Pre-Undraft Mục 4 đạt!' : 'Checklist Mục 4 có mục cần kiểm tra',
+        res.readyToUndraft ? 'ok' : 'err',
+      )
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runCreateDualMrs() {
+    if (!activeRepo || busyGit) return
+    setBusyGit(true)
+    try {
+      const res = await createDualGitLabMrs({
+        issueKey: state.issueKey,
+        repoId: activeRepo.repoId,
+        sourceBranch: activeRepo.currentBranch ?? activeRepo.expectedBranch,
+        dependsOnIssueKey: dependsOnIssueKeyInput.trim() || null,
+      })
+      setDualMrsResult(res)
+      await onRefreshState()
+      onJiraMutated?.()
+      onNotify(`Đã mở MR develop (!${res.devMr.iid}) & Draft MR staging (!${res.stagingMr.iid})`, 'ok')
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runUndraftStagingMr() {
+    const latestStagingMr =
+      replaceStagingResult?.newMr ??
+      state.gitlab?.stagingMr ??
+      (manifest?.stagingMr
+        ? {
+            iid: manifest.stagingMr.iid,
+            sourceBranch: manifest.stagingMr.sourceBranch,
+            title: undefined,
+            draft: manifest.stagingMr.isDraft,
+          }
+        : null) ??
+      dualMrsResult?.stagingMr
+    if (!activeRepo || !latestStagingMr || busyGit) return
+    setBusyGit(true)
+    try {
+      const res = await undraftGitLabStagingMr({
+        issueKey: state.issueKey,
+        repoId: activeRepo.repoId,
+        mrIid: latestStagingMr.iid,
+        sourceBranch: latestStagingMr.sourceBranch,
+        currentTitle: latestStagingMr.title,
+      })
+      setUndraftResult(res)
+      setPreUndraftResult(res.audit)
+      await onRefreshState()
+      onNotify(`Đã Bỏ Draft MR !${res.mr.iid} thành công`, 'ok')
+    } catch (err) {
+      onNotify(errorText(err), 'err')
+    } finally {
+      setBusyGit(false)
+    }
+  }
+
+  async function runReplaceStagingMr() {
+    if (!activeRepo || busyGit) return
+    const branch =
+      stagingConflictResult?.stagingConflictBranch ||
+      (activeRepo.currentBranch?.endsWith('-staging')
+        ? activeRepo.currentBranch
+        : `${activeRepo.expectedBranch}-staging`)
+    const oldMrIid = state.gitlab?.stagingMr?.iid ?? dualMrsResult?.stagingMr.iid
+    setBusyGit(true)
+    try {
+      const res = await replaceStagingGitLabMr({
+        issueKey: state.issueKey,
+        repoId: activeRepo.repoId,
+        stagingConflictBranch: branch,
+        oldMrIid,
+      })
+      setReplaceStagingResult(res)
+      await onRefreshState()
+      onJiraMutated?.()
+      onNotify(`Đã mở Draft MR mới !${res.newMr.iid} từ ${branch}`, 'ok')
     } catch (err) {
       onNotify(errorText(err), 'err')
     } finally {
@@ -1414,7 +1612,11 @@ export function ActionReviewDrawer({
                       <Tag size={12.5} />
                       <span>Quét QC / Prod Tags (git fetch --tags)</span>
                     </button>
-                    {activeRepo.inProgress || conflictResult?.status === 'conflict_ready_for_ide' || rebuildResult?.status === 'conflict_ready_for_ide' ? (
+                    {activeRepo.inProgress ||
+                    conflictResult?.status === 'conflict_ready_for_ide' ||
+                    rebuildResult?.status === 'conflict_ready_for_ide' ||
+                    syncDevResult?.status === 'conflict' ||
+                    stagingConflictResult?.status === 'conflict' ? (
                       <button
                         type="button"
                         disabled={busyGit}
@@ -1423,6 +1625,144 @@ export function ActionReviewDrawer({
                       >
                         Abort Merge / Cherry-pick
                       </button>
+                    ) : null}
+                  </div>
+
+                  {/* Diverged Develop Flow: Dependency Check, Cherry-Pick -dev, Dual MR & Pre-Undraft Audit */}
+                  <div className="rounded-[12px] border border-[#E4E4E7] bg-[#FAFAFA] p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[#111111] dark:text-zinc-100">
+                        Luồng Cherry-pick (-dev) &amp; Draft Staging MR
+                      </span>
+                      <input
+                        value={dependsOnIssueKeyInput}
+                        onChange={(e) => setDependsOnIssueKeyInput(e.target.value.toUpperCase())}
+                        placeholder="Phụ thuộc: KEY-123 (nếu có)"
+                        className="field !h-7 !w-44 font-mono text-[11px]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyGit}
+                        onClick={() => void runCheckDependency()}
+                        className={`btn btn-xs ${focusAction === 'check_dependency' ? 'btn-primary' : 'btn-soft'}`}
+                      >
+                        1. Kiểm phụ thuộc (STG vs DEV)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyGit}
+                        onClick={() => void runSyncDevBranch()}
+                        className={`btn btn-xs ${focusAction === 'sync_dev_branch' ? 'btn-primary' : 'btn-soft'}`}
+                      >
+                        2. Tạo / Sync -dev (Cherry-pick)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyGit}
+                        onClick={() => void runCreateDualMrs()}
+                        className={`btn btn-xs ${focusAction === 'create_dual_mrs' ? 'btn-primary ring-2 ring-[#111111]/20 dark:ring-zinc-400/30' : 'btn-primary'}`}
+                      >
+                        3. Mở 2 MR (-dev + Draft STG)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyGit}
+                        onClick={() => void runPreUndraftAudit()}
+                        className="btn btn-xs btn-soft"
+                      >
+                        4. Kiểm Mục 4 (Pre-Undraft)
+                      </button>
+                      {(replaceStagingResult?.newMr.draft || state.gitlab?.stagingMr?.draft || manifest?.stagingMr?.isDraft || dualMrsResult?.stagingMr.draft) ? (
+                        <button
+                          type="button"
+                          disabled={busyGit}
+                          onClick={() => void runUndraftStagingMr()}
+                          className={`btn btn-xs bg-emerald-700 text-white hover:bg-emerald-800 ${focusAction === 'undraft_staging_mr' ? 'ring-2 ring-emerald-500/40' : ''}`}
+                        >
+                          Bỏ Draft MR Staging
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={busyGit}
+                        onClick={() => void runCreateStagingConflictBranch()}
+                        className={`btn btn-xs ${focusAction === 'create_staging_conflict_branch' ? 'btn-soft ring-1 ring-[#111111]' : 'btn-ghost'}`}
+                      >
+                        Gỡ conflict (-staging)
+                      </button>
+                      {(stagingConflictResult?.status === 'created' || activeRepo.currentBranch?.endsWith('-staging')) ? (
+                        <button
+                          type="button"
+                          disabled={busyGit}
+                          onClick={() => void runReplaceStagingMr()}
+                          className={`btn btn-xs ${focusAction === 'replace_staging_mr' ? 'btn-primary' : 'btn-soft'}`}
+                        >
+                          Đổi MR sang -staging
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {depCheckResult ? (
+                      <div className="rounded-lg border border-[#E4E4E7] bg-white p-2 text-[11.5px] dark:border-zinc-800 dark:bg-zinc-950">
+                        <div className="font-semibold">
+                          {depCheckResult.hasDivergence
+                            ? `Có ${depCheckResult.changedFiles.length} file khác biệt giữa ${depCheckResult.stagingRef} và ${depCheckResult.developRef}`
+                            : `Sạch — ${depCheckResult.stagingRef} khớp ${depCheckResult.developRef}`}
+                        </div>
+                        {depCheckResult.developOnlyCommits.slice(0, 4).map((c) => (
+                          <div key={c.sha} className="font-mono text-[11px] text-[#71717A] dark:text-zinc-400">
+                            • {c.sha} {c.subject}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {syncDevResult ? (
+                      <div className="rounded-lg border border-[#E4E4E7] bg-white p-2 text-[11.5px] dark:border-zinc-800 dark:bg-zinc-950">
+                        <div className="font-semibold">
+                          Sync {syncDevResult.devBranch}: {syncDevResult.status} (đã chép {syncDevResult.appliedCommits.length}, bỏ qua {syncDevResult.skippedCommits.length})
+                        </div>
+                        {syncDevResult.conflictedFiles.length > 0 ? (
+                          <div className="text-rose-700 dark:text-rose-300">
+                            Conflict: {syncDevResult.conflictedFiles.join(', ')}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {preUndraftResult ? (
+                      <div className="rounded-lg border border-[#E4E4E7] bg-white p-2 text-[11.5px] dark:border-zinc-800 dark:bg-zinc-950 space-y-1">
+                        <div className="font-semibold">
+                          Pre-Undraft ({preUndraftResult.activeBranch}): {preUndraftResult.readyToUndraft ? 'ĐẠT MỤC 4' : 'CHƯA ĐẠT'}
+                        </div>
+                        <div className="text-[11px] text-[#71717A] dark:text-zinc-400">
+                          4a (develop): {preUndraftResult.developCommits.length} · 4b (staging): {preUndraftResult.stagingPendingCommits.length} · 4c (diff vs develop): {preUndraftResult.stagingVsDevelopDiffs.length} file
+                        </div>
+                        {preUndraftResult.blockingReasons.map((r, i) => (
+                          <div key={i} className="text-rose-700 dark:text-rose-300">• {r}</div>
+                        ))}
+                        {preUndraftResult.stackReminders.map((r, i) => (
+                          <div key={i} className="text-amber-700 dark:text-amber-300">• {r}</div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {dualMrsResult ? (
+                      <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 p-2 text-[11.5px] dark:border-emerald-800 dark:bg-emerald-950/30">
+                        MR develop: !{dualMrsResult.devMr.iid} · Draft MR staging: !{dualMrsResult.stagingMr.iid}
+                      </div>
+                    ) : null}
+                    {undraftResult ? (
+                      <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 p-2 text-[11.5px] dark:border-emerald-800 dark:bg-emerald-950/30">
+                        Đã bỏ Draft MR !{undraftResult.mr.iid}: {undraftResult.mr.title}
+                      </div>
+                    ) : null}
+                    {replaceStagingResult ? (
+                      <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 p-2 text-[11.5px] dark:border-emerald-800 dark:bg-emerald-950/30">
+                        MR mới từ -staging: !{replaceStagingResult.newMr.iid}{replaceStagingResult.closedOldMr ? ` (đã đóng !${replaceStagingResult.closedOldMr.iid})` : ''}
+                      </div>
                     ) : null}
                   </div>
 

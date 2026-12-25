@@ -6,10 +6,13 @@ import type { TaskContext } from './jira.service'
 import {
   buildActionDryRunPreview,
   completeSubtaskAction,
+  createDualMrsAction,
   createGitLabMrAction,
   handoffStoryToQcAction,
   promoteToStagingAction,
+  replaceStagingMrWithConflictBranchAction,
   startWorkflowTask,
+  undraftStagingMrAction,
   type WorkflowActionsDeps,
 } from './workflow-actions.service'
 import { getConfig, reloadConfig } from '../config'
@@ -520,6 +523,238 @@ describe('workflow-actions.service (DO-070, DO-071)', () => {
       assert.equal(retryRes.steps.find((s) => s.id === 'create_qc_tag')?.status, 'skipped')
       assert.equal(retryRes.steps.find((s) => s.id === 'transition_story_on_staging')?.status, 'done')
       assert.equal(mutations.includes('ACME-1042'), true)
+    } finally {
+      if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+      else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+      reloadConfig({ homeDir: prevHome, overrideEnv: true, migrateLegacy: false })
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
+
+  it('createDualMrsAction, undraftStagingMrAction (Jira + Audit gate) & replaceStagingMrWithConflictBranchAction work safely', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-dual-mr-'))
+    const prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    try {
+      fs.writeFileSync(path.join(tmpHome, '.env'), 'PORT=3456\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
+      fs.writeFileSync(
+        path.join(tmpHome, 'workspace.config.json'),
+        JSON.stringify({
+          schemaVersion: 2,
+          jiraBaseUrl: 'https://jira.example.com',
+          confluenceBaseUrl: 'https://confluence.example.com',
+          repos: [{ id: 'be', name: 'ACME BE', path: tmpHome, matchKeywords: ['be'] }],
+          aiTasksRoot: path.join(tmpHome, 'ai-tasks'),
+          defaultBaseBranch: 'staging',
+          projectKeys: ['ACME'],
+          sprintFieldId: '',
+        }),
+        'utf8',
+      )
+      process.env.DEV_ORCHESTRATOR_HOME = tmpHome
+      reloadConfig({ homeDir: tmpHome, overrideEnv: true, migrateLegacy: false })
+
+      const policy = {
+        ...createDefaultWorkflowPolicy(),
+        enabled: true,
+        workflowMode: 'diverged_dev_draft' as const,
+        mrTitleFormat: 'dash' as const,
+      }
+      const comments: string[] = []
+      const mutations: string[] = []
+      let jiraStatus = 'In Review'
+      let auditReady = false
+      const closedMrs: number[] = []
+      const undraftedMrs: number[] = []
+
+      const baseDeps = {
+        readWorkflowPolicy: () => policy,
+        resolveGitLabRuntimeConfig: () => ({
+          configured: true,
+          baseUrl: 'https://gitlab.example.com',
+          pat: 'glpat-test00000000000',
+          allowSelfSignedSsl: true,
+          host: 'gitlab.example.com',
+        }),
+        getTaskContext: async (key: string) =>
+          makeTaskContext({ key, issueType: 'Story', subtask: false, status: jiraStatus }),
+        syncCherryPickDevBranch: async () => ({
+          status: 'synced' as const,
+          sourceBranch: 'feature/ACME-1060-export',
+          devBranch: 'feature/ACME-1060-export-dev',
+          developRef: 'origin/develop',
+          baseRef: 'origin/staging',
+          appliedCommits: ['abc1234'],
+          skippedCommits: [],
+          conflictedFiles: [],
+          headSha: 'abc1234',
+          log: [],
+        }),
+        pushGitBranch: async () => ({ pushed: true, message: 'pushed' }),
+        resolveGitLabProjectId: async () => ({
+          projectId: '101',
+          pathWithNamespace: 'acme/be',
+          webUrl: 'https://gitlab.example.com/acme/be',
+          host: 'gitlab.example.com',
+        }),
+        buildHydratedManifestDraft: async () => null,
+        readVerificationReport: () => ({
+          exists: false,
+          folderKey: 'ACME-1060',
+          path: '',
+          status: null,
+          updatedAt: null,
+          checkedCount: 0,
+          totalChecks: 0,
+          sections: { build: false, test: false, runtime: false, edgeCases: false, bugsFixed: false },
+          missingSections: [],
+          screenshots: [],
+          previewMarkdown: null,
+          error: null,
+        }),
+        createMergeRequest: async (_pid: string, payload: { sourceBranch: string; targetBranch: string; title: string; isDraft?: boolean }) => {
+          const mrIid =
+            payload.targetBranch === 'staging'
+              ? payload.sourceBranch.endsWith('-staging')
+                ? 303
+                : 302
+              : 301
+          return {
+            created: true,
+            mr: {
+              iid: mrIid,
+              id: mrIid + 3000,
+              title: payload.title,
+              description: '',
+              state: 'opened',
+              sourceBranch: payload.sourceBranch,
+              targetBranch: payload.targetBranch,
+              webUrl: `https://gitlab.example.com/acme/be/-/merge_requests/${mrIid}`,
+              hasConflicts: false,
+              draft: Boolean(payload.isDraft),
+              mergeCommitSha: null,
+            },
+          }
+        },
+        getMergeRequestInspection: async (_pid: string, mrIid: number) => ({
+          iid: mrIid,
+          id: mrIid + 3000,
+          title: mrIid === 302 ? 'Draft: [ACME-1060] - Task ACME-1060' : '[ACME-1060] - Task ACME-1060',
+          description: '',
+          state: 'opened',
+          sourceBranch: mrIid === 302 ? 'feature/ACME-1060-export' : 'feature/ACME-1060-export-dev',
+          targetBranch: mrIid === 302 ? 'staging' : 'develop',
+          webUrl: `https://gitlab.example.com/acme/be/-/merge_requests/${mrIid}`,
+          hasConflicts: false,
+          draft: mrIid === 302 || mrIid === 303,
+          mergeCommitSha: null,
+          approvalsCount: 0,
+          approvalsRequired: 1,
+          approved: false,
+          unresolvedDiscussionsCount: 0,
+          pipeline: null,
+        }),
+        getStoredManifest: () => null,
+        saveManifestMrLinks: async () => ({} as never),
+        addComment: async (_key: string, body: string) => {
+          comments.push(body)
+        },
+        recordLocalMutation: (key: string) => {
+          mutations.push(key)
+        },
+        invalidateActivityCache: () => {},
+        evaluatePreUndraftAudit: async () => ({
+          activeBranch: 'feature/ACME-1060-export',
+          isUsingStagingConflictBranch: false,
+          stagingRef: 'origin/staging',
+          developRef: 'origin/develop',
+          developCommits: [],
+          stagingPendingCommits: [{ sha: 'abc1234', subject: '[ACME-1060] - commit' }],
+          missingOnStagingFromDevelop: [],
+          touchedFiles: ['src/index.ts'],
+          mergeTreeSupported: true,
+          mergeTreeConflict: false,
+          stagingVsDevelopDiffs: [],
+          stackReminders: [],
+          readyToUndraft: auditReady,
+          blockingReasons: auditReady ? [] : ['Chưa đạt Mục 4'],
+          warnings: [],
+        }),
+        undraftMergeRequest: async (_pid: string, mrIid: number) => {
+          undraftedMrs.push(mrIid)
+          return {
+            iid: mrIid,
+            id: 3002,
+            title: '[ACME-1060] - Task ACME-1060',
+            description: '',
+            state: 'opened',
+            sourceBranch: 'feature/ACME-1060-export',
+            targetBranch: 'staging',
+            webUrl: `https://gitlab.example.com/acme/be/-/merge_requests/${mrIid}`,
+            hasConflicts: false,
+            draft: false,
+            mergeCommitSha: null,
+          }
+        },
+        closeMergeRequest: async (_pid: string, mrIid: number) => {
+          closedMrs.push(mrIid)
+          return {
+            iid: mrIid,
+            id: 3002,
+            title: 'Draft: [ACME-1060] - Task ACME-1060',
+            description: '',
+            state: 'closed',
+            sourceBranch: 'feature/ACME-1060-export',
+            targetBranch: 'staging',
+            webUrl: `https://gitlab.example.com/acme/be/-/merge_requests/${mrIid}`,
+            hasConflicts: false,
+            draft: true,
+            mergeCommitSha: null,
+          }
+        },
+        collectRuntimeSecretsList: () => [],
+      }
+
+      const dualRes = await createDualMrsAction(
+        { issueKey: 'ACME-1060', repoId: 'be', sourceBranch: 'feature/ACME-1060-export', dependsOnIssueKey: 'ACME-1055' },
+        baseDeps,
+      )
+      assert.equal(dualRes.ok, true)
+      assert.equal(dualRes.devMr.iid, 301)
+      assert.equal(dualRes.stagingMr.iid, 302)
+      assert.equal(dualRes.stagingMr.draft, true)
+      assert.equal(dualRes.jiraCommented, true)
+      assert.match(comments[0] ?? '', /Draft — giữ tới khi Ready Staging/)
+      assert.equal(mutations.includes('ACME-1060'), true)
+
+      await assert.rejects(
+        () => undraftStagingMrAction({ issueKey: 'ACME-1060', repoId: 'be', mrIid: 302 }, baseDeps),
+        /Ready for Staging/,
+      )
+
+      jiraStatus = 'Ready for Staging'
+      await assert.rejects(
+        () => undraftStagingMrAction({ issueKey: 'ACME-1060', repoId: 'be', mrIid: 302 }, baseDeps),
+        /Pre-Undraft Audit Mục 4 chưa đạt/,
+      )
+
+      auditReady = true
+      const undrafted = await undraftStagingMrAction({ issueKey: 'ACME-1060', repoId: 'be', mrIid: 302 }, baseDeps)
+      assert.equal(undrafted.ok, true)
+      assert.equal(undrafted.mr.draft, false)
+      assert.deepEqual(undraftedMrs, [302])
+
+      const replaced = await replaceStagingMrWithConflictBranchAction(
+        {
+          issueKey: 'ACME-1060',
+          repoId: 'be',
+          stagingConflictBranch: 'feature/ACME-1060-export-staging',
+          oldMrIid: 302,
+        },
+        baseDeps,
+      )
+      assert.equal(replaced.ok, true)
+      assert.deepEqual(closedMrs, [302])
+      assert.equal(replaced.jiraCommented, true)
     } finally {
       if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
       else process.env.DEV_ORCHESTRATOR_HOME = prevHome

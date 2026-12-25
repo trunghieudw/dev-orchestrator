@@ -163,14 +163,69 @@ export function WorkflowPolicySettingsSection({ reloadKey, onNotify, onPolicyCha
         <div className="space-y-4">
           {/* Branches & Tags */}
           <section className="panel space-y-3 p-4">
-            <div className="flex items-center gap-2">
-              <GitBranch size={15} strokeWidth={1.6} className="text-[#52525B] dark:text-zinc-400" />
-              <h4 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
-                Quy ước Nhánh Git &amp; Tag phát hành
-              </h4>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GitBranch size={15} strokeWidth={1.6} className="text-[#52525B] dark:text-zinc-400" />
+                <h4 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
+                  Quy ước Nhánh Git &amp; Tag phát hành
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setPolicy({
+                    ...policy,
+                    profileName: 'Diverged Develop (Cherry-Pick -dev + Draft Staging MR)',
+                    workflowMode: 'diverged_dev_draft',
+                    mrTitleFormat: 'dash',
+                    branches: {
+                      ...policy.branches,
+                      defaultFeaturePrefix: 'feature',
+                      defaultBugfixPrefix: 'bugfix',
+                      devBranchSuffix: '-dev',
+                      stagingConflictSuffix: '-staging',
+                    },
+                  })
+                }
+                className="btn btn-xs btn-soft"
+              >
+                Áp dụng mẫu Diverged Develop (-dev + Draft STG)
+              </button>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1 text-[12px]">
+                <span className="block font-medium text-[#3F3F46] dark:text-zinc-300">Chế độ Quy trình</span>
+                <SelectDropdown
+                  value={policy.workflowMode ?? 'standard'}
+                  onChange={(val) =>
+                    setPolicy({
+                      ...policy,
+                      workflowMode: val === 'diverged_dev_draft' ? 'diverged_dev_draft' : 'standard',
+                    })
+                  }
+                  options={[
+                    { value: 'standard', label: 'Standard Enterprise Workflow' },
+                    { value: 'diverged_dev_draft', label: 'Diverged Develop (Cherry-Pick -dev + Draft MR)' },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1 text-[12px]">
+                <span className="block font-medium text-[#3F3F46] dark:text-zinc-300">Định dạng Tiêu đề MR / Commit</span>
+                <SelectDropdown
+                  value={policy.mrTitleFormat ?? 'bracket'}
+                  onChange={(val) =>
+                    setPolicy({
+                      ...policy,
+                      mrTitleFormat: val === 'dash' ? 'dash' : 'bracket',
+                    })
+                  }
+                  options={[
+                    { value: 'bracket', label: '[KEY] Summary' },
+                    { value: 'dash', label: '[KEY] - Summary' },
+                  ]}
+                />
+              </div>
               <label className="space-y-1 text-[12px]">
                 <span className="font-medium text-[#3F3F46] dark:text-zinc-300">Tên Profile</span>
                 <input
@@ -259,6 +314,32 @@ export function WorkflowPolicySettingsSection({ reloadKey, onNotify, onPolicyCha
                 />
               </label>
               <label className="space-y-1 text-[12px]">
+                <span className="font-medium text-[#3F3F46] dark:text-zinc-300">Hậu tố nhánh Cherry-pick DEV</span>
+                <input
+                  value={policy.branches.devBranchSuffix ?? '-dev'}
+                  onChange={(e) =>
+                    setPolicy({
+                      ...policy,
+                      branches: { ...policy.branches, devBranchSuffix: e.target.value },
+                    })
+                  }
+                  className="field font-mono"
+                />
+              </label>
+              <label className="space-y-1 text-[12px]">
+                <span className="font-medium text-[#3F3F46] dark:text-zinc-300">Hậu tố nhánh Conflict Staging</span>
+                <input
+                  value={policy.branches.stagingConflictSuffix ?? '-staging'}
+                  onChange={(e) =>
+                    setPolicy({
+                      ...policy,
+                      branches: { ...policy.branches, stagingConflictSuffix: e.target.value },
+                    })
+                  }
+                  className="field font-mono"
+                />
+              </label>
+              <label className="space-y-1 text-[12px]">
                 <span className="font-medium text-[#3F3F46] dark:text-zinc-300">Prefixes cho phép</span>
                 <input
                   value={prefixesText}
@@ -304,6 +385,22 @@ export function WorkflowPolicySettingsSection({ reloadKey, onNotify, onPolicyCha
                       jiraStatuses: {
                         ...policy.jiraStatuses,
                         story: { ...policy.jiraStatuses.story, inReview: e.target.value },
+                      },
+                    })
+                  }
+                  className="field"
+                />
+              </label>
+              <label className="space-y-1 text-[12px]">
+                <span className="font-medium text-[#3F3F46] dark:text-zinc-300">Story: Ready for Staging</span>
+                <input
+                  value={policy.jiraStatuses.story.readyForStaging ?? 'Ready for Staging'}
+                  onChange={(e) =>
+                    setPolicy({
+                      ...policy,
+                      jiraStatuses: {
+                        ...policy.jiraStatuses,
+                        story: { ...policy.jiraStatuses.story, readyForStaging: e.target.value },
                       },
                     })
                   }

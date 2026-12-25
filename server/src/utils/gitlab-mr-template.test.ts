@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createDefaultWorkflowPolicy } from './workflow-policy'
 import {
+  buildDualMrsJiraComment,
   buildEnterpriseMrPayload,
   buildQcTagJiraComment,
   suggestNextQcTag,
@@ -77,5 +78,37 @@ describe('gitlab-mr-template (DO-073)', () => {
     assert.match(built.comment, /On Staging/)
     assert.equal(built.comment.includes('glpat-test00000000000'), false)
     assert.equal(built.redactedCount >= 1, true)
+  })
+
+  it('buildEnterpriseMrPayload supports Draft: prefix, dash format, and dependsOnIssueKey on line 1', () => {
+    const built = buildEnterpriseMrPayload({
+      issueKey: 'ACME-1060',
+      summary: 'Implement invoice export',
+      sourceBranch: 'feature/ACME-1060-invoice',
+      targetBranch: 'staging',
+      isStagingTarget: true,
+      isDraft: true,
+      mrTitleFormat: 'dash',
+      dependsOnIssueKey: 'ACME-1055',
+    })
+    assert.equal(built.title, 'Draft: [ACME-1060] - Implement invoice export')
+    assert.equal(built.description.startsWith('Phụ thuộc: ACME-1055'), true)
+  })
+
+  it('buildDualMrsJiraComment lists develop MR, Draft staging MR, and replaced old MR with secret redaction', () => {
+    const built = buildDualMrsJiraComment({
+      issueKey: 'ACME-1060',
+      repoName: 'BE API',
+      repoRole: 'backend',
+      devMrUrl: 'https://gitlab.example.com/acme/be/-/merge_requests/201',
+      stagingMrUrl: 'https://gitlab.example.com/acme/be/-/merge_requests/202',
+      stagingIsDraft: true,
+      replacedOldMrUrl: 'https://gitlab.example.com/acme/be/-/merge_requests/200',
+      dependsOnIssueKey: 'ACME-1055',
+    })
+    assert.match(built.comment, /\[BE API \(BACKEND\)\]/)
+    assert.match(built.comment, /Phụ thuộc:\*\* ACME-1055/)
+    assert.match(built.comment, /Draft — giữ tới khi Ready Staging/)
+    assert.match(built.comment, /Đã đóng MR cũ/)
   })
 })

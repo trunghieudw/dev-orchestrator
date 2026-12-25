@@ -2047,6 +2047,8 @@ export type WorkflowPolicy = {
   schemaVersion: 1
   enabled: boolean
   profileName: string
+  workflowMode?: 'standard' | 'diverged_dev_draft'
+  mrTitleFormat?: 'bracket' | 'dash'
   updatedAt?: string
   branches: {
     develop: string
@@ -2057,6 +2059,8 @@ export type WorkflowPolicy = {
     defaultBugfixPrefix: string
     conflictSuffix: string
     cleanRebuildSuffix: string
+    devBranchSuffix?: string
+    stagingConflictSuffix?: string
   }
   tags: {
     qcPattern: string
@@ -2071,6 +2075,7 @@ export type WorkflowPolicy = {
     story: {
       inProgress: string
       inReview: string
+      readyForStaging?: string
       onStaging: string
       readyForProd: string
       done: string
@@ -2112,6 +2117,8 @@ export type WorkflowPolicy = {
 export type WorkflowPolicyInput = {
   enabled?: boolean
   profileName?: string
+  workflowMode?: 'standard' | 'diverged_dev_draft'
+  mrTitleFormat?: 'bracket' | 'dash'
   branches?: Partial<WorkflowPolicy['branches']>
   tags?: Partial<WorkflowPolicy['tags']>
   jiraStatuses?: {
@@ -2176,6 +2183,23 @@ export type ReleaseManifestRecord = {
   qcTag?: string | null
   riskLevel?: 'low' | 'medium' | 'high'
   hasDowntime?: boolean
+  dependsOnIssueKey?: string | null
+  dependsOnBranch?: string | null
+  devMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    repoId: string
+  } | null
+  stagingMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    isDraft: boolean
+    repoId: string
+  } | null
   aiDraftUsed: boolean
   aiDraftWarnings: string[]
   approvedByUser: boolean
@@ -2234,6 +2258,12 @@ export type PreflightChipAction =
   | 'handoff_qc'
   | 'create_dev_mr'
   | 'create_stg_mr'
+  | 'create_dual_mrs'
+  | 'undraft_staging_mr'
+  | 'replace_staging_mr'
+  | 'check_dependency'
+  | 'sync_dev_branch'
+  | 'create_staging_conflict_branch'
   | 'promote_staging'
   | 'open_gitlab_mr'
   | 'configure_gitlab'
@@ -2349,6 +2379,12 @@ export type WorkflowExecutionActionKind =
   | 'handoff_qc'
   | 'create_dev_mr'
   | 'create_stg_mr'
+  | 'create_dual_mrs'
+  | 'undraft_staging_mr'
+  | 'replace_staging_mr'
+  | 'check_dependency'
+  | 'sync_dev_branch'
+  | 'create_staging_conflict_branch'
   | 'promote_staging'
 
 export type WorkflowExecutionStepResult = {
@@ -2524,6 +2560,7 @@ export type GitLabMergeRequestInspection = {
   mergeStatus?: string
   detailedMergeStatus?: string
   hasConflicts: boolean
+  draft?: boolean
   mergeCommitSha: string | null
   createdAt?: string
   updatedAt?: string
@@ -2596,6 +2633,93 @@ export type GitLabRevertResult = {
   webUrl: string
   branchName: string
   revertedCommitSha: string
+}
+
+export type DependencyCheckResult = {
+  repoId?: string
+  hasDivergence: boolean
+  stagingRef: string | null
+  developRef: string | null
+  changedFiles: Array<{ status: string; path: string }>
+  developOnlyCommits: Array<{ sha: string; subject: string }>
+  fileOwners: Array<{ file: string; sha: string; author: string; summary: string }>
+  warnings: string[]
+}
+
+export type CherryPickDevResult = {
+  repoId?: string
+  status: 'synced' | 'up_to_date' | 'conflict' | 'dirty' | 'in_progress' | 'missing_refs' | 'error'
+  sourceBranch: string
+  devBranch: string
+  developRef: string | null
+  baseRef: string | null
+  appliedCommits: string[]
+  skippedCommits: string[]
+  conflictedFiles: string[]
+  headSha: string | null
+  log: string[]
+}
+
+export type StagingConflictBranchResult = {
+  repoId?: string
+  status: 'created' | 'conflict' | 'dirty' | 'in_progress' | 'missing_refs' | 'error'
+  sourceBranch: string
+  stagingConflictBranch: string
+  stagingRef: string | null
+  conflictedFiles: string[]
+  headSha: string | null
+  log: string[]
+}
+
+export type PreUndraftAuditResult = {
+  repoId?: string
+  activeBranch: string
+  isUsingStagingConflictBranch: boolean
+  stagingRef: string | null
+  developRef: string | null
+  developCommits: Array<{ sha: string; subject: string }>
+  stagingPendingCommits: Array<{ sha: string; subject: string }>
+  missingOnStagingFromDevelop: Array<{ sha: string; subject: string }>
+  touchedFiles: string[]
+  mergeTreeSupported: boolean
+  mergeTreeConflict: boolean
+  stagingVsDevelopDiffs: Array<{ status: string; path: string }>
+  stackReminders: string[]
+  readyToUndraft: boolean
+  blockingReasons: string[]
+  warnings: string[]
+}
+
+export type CreateDualMrsResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  projectId: string
+  devBranch: string
+  sourceBranch: string
+  devMr: GitLabMergeRequestInspection
+  stagingMr: GitLabMergeRequestInspection
+  jiraCommented: boolean
+  redactedCount: number
+  warnings: string[]
+}
+
+export type UndraftStagingMrResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  mr: GitLabMergeRequestInspection
+  audit: PreUndraftAuditResult
+}
+
+export type ReplaceStagingMrResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  newMr: GitLabMergeRequestInspection
+  closedOldMr: GitLabMergeRequestInspection | null
+  jiraCommented: boolean
+  warnings: string[]
 }
 
 export type PromoteStagingResult = WorkflowActionExecutionResult & {
@@ -2732,6 +2856,23 @@ export type ReleaseManifestProdPatch = {
   rollbackPlan?: string
   riskLevel?: 'low' | 'medium' | 'high'
   hasDowntime?: boolean
+  dependsOnIssueKey?: string | null
+  dependsOnBranch?: string | null
+  devMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    repoId: string
+  } | null
+  stagingMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    isDraft: boolean
+    repoId: string
+  } | null
   approvedByUser?: boolean
   migration?: {
     hasMigration?: boolean

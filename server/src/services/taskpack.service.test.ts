@@ -672,4 +672,67 @@ describe('self-verifying kickoff prompt engine & verification report', () => {
     assert.match(wfEnabledMd, /\.ai\/tasks\/ACME-1040\/deployment-manifest\.draft\.json/)
     assert.match(wfEnabledMd, /"releaseNotesInternal"/)
   })
+
+  it('nhúng Quy tắc AI Agent (Mục 7) & [KEY] - ... khi bật diverged_dev_draft, và giữ nguyên khi standard', async () => {
+    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'taskpack-diverged-'))
+    const prevHome = process.env.DEV_ORCHESTRATOR_HOME
+    try {
+      await fs.writeFile(path.join(tmpHome, '.env'), 'PORT=3456\n', 'utf8')
+      await fs.writeFile(
+        path.join(tmpHome, 'workspace.config.json'),
+        JSON.stringify({
+          schemaVersion: 2,
+          jiraBaseUrl: 'https://jira.example.com',
+          confluenceBaseUrl: 'https://confluence.example.com',
+          repos: [{ id: 'be', name: 'acme-be', path: tmpHome, matchKeywords: ['be'] }],
+          aiTasksRoot: path.join(tmpHome, 'ai-tasks'),
+          defaultBaseBranch: 'staging',
+          projectKeys: ['ACME'],
+          sprintFieldId: '',
+        }),
+        'utf8',
+      )
+      await fs.mkdir(path.join(tmpHome, 'data'), { recursive: true })
+      process.env.DEV_ORCHESTRATOR_HOME = tmpHome
+      const { reloadConfig } = await import('../config')
+      const { saveWorkflowPolicy, resetWorkflowPolicy } = await import('./workflow-policy.service')
+      reloadConfig({ homeDir: tmpHome, overrideEnv: true, migrateLegacy: false })
+
+      const baseInput: TaskPackInput = {
+        ...input,
+        issue: {
+          key: 'ACME-1070',
+          summary: 'Verify diverged prompt rules',
+          issueType: 'Story',
+          status: 'In Progress',
+          url: 'https://jira.example.com/browse/ACME-1070',
+        },
+        parent: null,
+        selectedRepos: [{ repoId: 'be', branchName: 'feature/ACME-1070-rules', commitPrefix: '[ACME-1070]' }],
+        promptProfile: 'standard',
+      }
+
+      // 1. Standard mode -> no Section 7 Diverged rules
+      await resetWorkflowPolicy()
+      const stdMd = renderKickoff(baseInput, 'ACME-1070', 'origin/staging')
+      assert.doesNotMatch(stdMd, /Quy tắc AI Agent \(Diverged Develop \+ Draft Staging MR\)/)
+
+      // 2. Diverged Develop + Draft Staging MR enabled -> includes Section 7 rules & [KEY] - ...
+      await saveWorkflowPolicy({
+        enabled: true,
+        workflowMode: 'diverged_dev_draft',
+        mrTitleFormat: 'dash',
+      })
+      const divergedMd = renderKickoff(baseInput, 'ACME-1070', 'origin/staging')
+      assert.match(divergedMd, /Quy tắc AI Agent \(Diverged Develop \+ Draft Staging MR\)/)
+      assert.match(divergedMd, /không merge, không approve MR/)
+      assert.match(divergedMd, /\[ACME-1070\] - Mô tả ngắn/)
+    } finally {
+      if (prevHome === undefined) delete process.env.DEV_ORCHESTRATOR_HOME
+      else process.env.DEV_ORCHESTRATOR_HOME = prevHome
+      const { reloadConfig } = await import('../config')
+      reloadConfig({ homeDir: prevHome, overrideEnv: true, migrateLegacy: false })
+      await fs.rm(tmpHome, { recursive: true, force: true })
+    }
+  })
 })
