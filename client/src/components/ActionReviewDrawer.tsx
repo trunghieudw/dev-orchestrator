@@ -259,6 +259,23 @@ export function ActionReviewDrawer({
   }, [open, state.manifest])
 
   useEffect(() => {
+    setBranchResult(null)
+    setConflictResult(null)
+    setRebuildResult(null)
+    setAbortResult(null)
+    setAuditResult(null)
+    setTagScanResult(null)
+    setDepCheckResult(null)
+    setSyncDevResult(null)
+    setStagingConflictResult(null)
+    setPreUndraftResult(null)
+    setDualMrsResult(null)
+    setUndraftResult(null)
+    setReplaceStagingResult(null)
+    setDependsOnIssueKeyInput(state.manifest?.dependsOnIssueKey ?? '')
+  }, [state.issueKey, state.manifest?.dependsOnIssueKey])
+
+  useEffect(() => {
     if (!open) return
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose()
