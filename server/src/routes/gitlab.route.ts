@@ -12,8 +12,11 @@ import { evaluatePreStagingGate } from '../services/git-guard.service'
 import { readWorkflowPolicy } from '../services/workflow-policy.service'
 import {
   buildActionDryRunPreview,
+  createDualMrsAction,
   createGitLabMrAction,
+  replaceStagingMrWithConflictBranchAction,
   revertGitLabMrAction,
+  undraftStagingMrAction,
 } from '../services/workflow-actions.service'
 import { ApiError } from '../utils/http'
 
@@ -114,11 +117,88 @@ gitlabRouter.post('/mr', async (req, res, next) => {
       targetKind,
       sourceBranch: typeof body.sourceBranch === 'string' ? body.sourceBranch : undefined,
       targetBranch: typeof body.targetBranch === 'string' ? body.targetBranch : undefined,
+      isDraft: body.isDraft === true,
       titleOverride: typeof body.titleOverride === 'string' ? body.titleOverride : undefined,
       descriptionOverride: typeof body.descriptionOverride === 'string' ? body.descriptionOverride : undefined,
       pushBranch: body.pushBranch !== false,
       folderKey: typeof body.folderKey === 'string' ? body.folderKey : undefined,
       impactNote: typeof body.impactNote === 'string' ? body.impactNote : undefined,
+    })
+    res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitlabRouter.post('/mr/dual', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const issueKey = normalizeIssueKey(typeof body.issueKey === 'string' ? body.issueKey : '')
+    const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : ''
+    if (!repoId) throw new ApiError(400, 'Thiếu repoId')
+    const result = await createDualMrsAction({
+      issueKey,
+      repoId,
+      sourceBranch: typeof body.sourceBranch === 'string' ? body.sourceBranch : undefined,
+      devBranch: typeof body.devBranch === 'string' ? body.devBranch : undefined,
+      baseRef: typeof body.baseRef === 'string' ? body.baseRef : undefined,
+      commitShas: Array.isArray(body.commitShas) ? body.commitShas.map((s) => String(s)) : undefined,
+      syncDevBranch: body.syncDevBranch !== false,
+      pushBranches: body.pushBranches !== false,
+      commentOnJira: body.commentOnJira !== false,
+      repoRole: typeof body.repoRole === 'string' ? body.repoRole : undefined,
+      dependsOnIssueKey: typeof body.dependsOnIssueKey === 'string' ? body.dependsOnIssueKey : null,
+      folderKey: typeof body.folderKey === 'string' ? body.folderKey : undefined,
+      impactNote: typeof body.impactNote === 'string' ? body.impactNote : undefined,
+    })
+    res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitlabRouter.post('/mr/undraft', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const issueKey = normalizeIssueKey(typeof body.issueKey === 'string' ? body.issueKey : '')
+    const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : ''
+    const mrIid = Number(body.mrIid)
+    if (!repoId || !Number.isInteger(mrIid) || mrIid <= 0) {
+      throw new ApiError(400, 'Thiếu repoId hoặc mrIid hợp lệ')
+    }
+    const result = await undraftStagingMrAction({
+      issueKey,
+      repoId,
+      mrIid,
+      sourceBranch: typeof body.sourceBranch === 'string' ? body.sourceBranch : undefined,
+      currentTitle: typeof body.currentTitle === 'string' ? body.currentTitle : undefined,
+      repoStack: typeof body.repoStack === 'string' ? body.repoStack : undefined,
+    })
+    res.json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitlabRouter.post('/mr/replace-staging', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const issueKey = normalizeIssueKey(typeof body.issueKey === 'string' ? body.issueKey : '')
+    const repoId = typeof body.repoId === 'string' ? body.repoId.trim() : ''
+    const stagingConflictBranch =
+      typeof body.stagingConflictBranch === 'string' ? body.stagingConflictBranch.trim() : ''
+    if (!repoId || !stagingConflictBranch) {
+      throw new ApiError(400, 'Thiếu repoId hoặc stagingConflictBranch')
+    }
+    const result = await replaceStagingMrWithConflictBranchAction({
+      issueKey,
+      repoId,
+      stagingConflictBranch,
+      oldMrIid: typeof body.oldMrIid === 'number' ? body.oldMrIid : undefined,
+      pushBranch: body.pushBranch !== false,
+      commentOnJira: body.commentOnJira !== false,
+      repoRole: typeof body.repoRole === 'string' ? body.repoRole : undefined,
+      folderKey: typeof body.folderKey === 'string' ? body.folderKey : undefined,
     })
     res.json(result)
   } catch (error) {

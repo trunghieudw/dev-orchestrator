@@ -82,6 +82,12 @@ export type PreflightChipAction =
   | 'handoff_qc'
   | 'create_dev_mr'
   | 'create_stg_mr'
+  | 'create_dual_mrs'
+  | 'undraft_staging_mr'
+  | 'replace_staging_mr'
+  | 'check_dependency'
+  | 'sync_dev_branch'
+  | 'create_staging_conflict_branch'
   | 'promote_staging'
   | 'open_gitlab_mr'
   | 'configure_gitlab'
@@ -515,6 +521,11 @@ export function resolveTaskWorkflowState(input: ResolveTaskWorkflowInput): TaskW
   }
 
   // 2. Single Next Best Action (Zero-Typing Priority Order)
+  const isDivergedFlow = policy.workflowMode === 'diverged_dev_draft'
+  const isStoryReadyForStaging = matchesWorkflowStatus(
+    input.currentStatus,
+    policy.jiraStatuses.story.readyForStaging || 'Ready for Staging',
+  )
   let nextBestAction: NextBestAction
   if (conflictRepo) {
     nextBestAction = {
@@ -594,6 +605,34 @@ export function resolveTaskWorkflowState(input: ResolveTaskWorkflowInput): TaskW
       tone: 'success',
     }
   } else if (
+    isDivergedFlow &&
+    gitlabSummary.configured &&
+    gitlabSummary.stagingMr?.state === 'opened' &&
+    gitlabSummary.stagingMr.draft &&
+    isStoryReadyForStaging
+  ) {
+    nextBestAction = {
+      id: 'undraft_staging_mr',
+      kind: 'undraft_staging_mr',
+      label: 'Bỏ Draft MR Staging (Mục 4)',
+      description: `Ticket đã đạt ${policy.jiraStatuses.story.readyForStaging || 'Ready for Staging'} — chạy Pre-Undraft Audit (4a/4b/4c) và bỏ Draft trên GitLab.`,
+      tone: 'success',
+    }
+  } else if (
+    isDivergedFlow &&
+    gitlabSummary.configured &&
+    (!gitlabSummary.developMr || !gitlabSummary.stagingMr || gitlabSummary.stagingMr.state === 'closed') &&
+    allBranchesCreated &&
+    manifestApproved
+  ) {
+    nextBestAction = {
+      id: 'create_dual_mrs',
+      kind: 'create_dual_mrs',
+      label: `Mở 2 MR (${policy.branches.devBranchSuffix || '-dev'} + Draft STG)`,
+      description: `Cherry-pick sang ${policy.branches.devBranchSuffix || '-dev'}, mở MR develop + Draft MR staging và comment Jira.`,
+      tone: 'primary',
+    }
+  } else if (
     entityKind === 'story' &&
     isStoryInReview &&
     gitlabSummary.configured &&
@@ -671,6 +710,45 @@ export function resolveTaskWorkflowState(input: ResolveTaskWorkflowInput): TaskW
 
   // Secondary actions always reachable in ActionReviewDrawer
   const secondaryActions: NextBestAction[] = [
+    ...(isDivergedFlow
+      ? [
+          {
+            id: 'secondary_check_dependency',
+            kind: 'check_dependency' as const,
+            label: 'Kiểm phụ thuộc (STG vs DEV)',
+            description: `Chạy git diff ${policy.branches.staging}..${policy.branches.develop} trước khi tách nhánh.`,
+            tone: 'neutral' as const,
+          },
+          {
+            id: 'secondary_sync_dev_branch',
+            kind: 'sync_dev_branch' as const,
+            label: `Đồng bộ nhánh (${policy.branches.devBranchSuffix || '-dev'})`,
+            description: `Tạo hoặc cherry-pick commit mới từ nhánh gốc sang ${policy.branches.devBranchSuffix || '-dev'}.`,
+            tone: 'neutral' as const,
+          },
+          {
+            id: 'secondary_create_dual_mrs',
+            kind: 'create_dual_mrs' as const,
+            label: 'Mở 2 MR (develop + Draft staging)',
+            description: 'Tạo đồng thời MR -dev -> develop và Draft MR -> staging + comment Jira.',
+            tone: 'neutral' as const,
+          },
+          {
+            id: 'secondary_staging_conflict_branch',
+            kind: 'create_staging_conflict_branch' as const,
+            label: `Tạo nhánh gỡ conflict (${policy.branches.stagingConflictSuffix || '-staging'})`,
+            description: `Tách nhánh ${policy.branches.stagingConflictSuffix || '-staging'} từ nhánh gốc, merge ${policy.branches.staging} và thay thế Draft MR.`,
+            tone: 'neutral' as const,
+          },
+          {
+            id: 'secondary_undraft_staging_mr',
+            kind: 'undraft_staging_mr' as const,
+            label: 'Pre-Undraft Audit & Bỏ Draft MR',
+            description: 'Kiểm tra mục 4a/4b/4c trước khi bỏ Draft MR Staging.',
+            tone: 'neutral' as const,
+          },
+        ]
+      : []),
     {
       id: 'secondary_review_manifest',
       kind: 'review_manifest',

@@ -49,6 +49,9 @@ const regexPatternSchema = z
     }
   }, { message: 'Biểu thức regex tag không hợp lệ' })
 
+export const workflowModeSchema = z.enum(['standard', 'diverged_dev_draft'])
+export const mrTitleFormatSchema = z.enum(['bracket', 'dash'])
+
 export const workflowBranchesSchema = z.object({
   develop: safeBranchRefSchema,
   staging: safeBranchRefSchema,
@@ -58,6 +61,8 @@ export const workflowBranchesSchema = z.object({
   defaultBugfixPrefix: safePrefixSchema,
   conflictSuffix: safeSuffixSchema,
   cleanRebuildSuffix: safeSuffixSchema,
+  devBranchSuffix: safeSuffixSchema.optional().default('-dev'),
+  stagingConflictSuffix: safeSuffixSchema.optional().default('-staging'),
 })
 
 export const workflowTagsSchema = z.object({
@@ -74,6 +79,7 @@ export const workflowJiraStatusesSchema = z.object({
   story: z.object({
     inProgress: safeString(60),
     inReview: safeString(60),
+    readyForStaging: safeString(60).optional().default('Ready for Staging'),
     onStaging: safeString(60),
     readyForProd: safeString(60),
     done: safeString(60),
@@ -129,6 +135,8 @@ export const workflowPolicySchema = z.object({
   schemaVersion: z.literal(WORKFLOW_POLICY_SCHEMA_VERSION),
   enabled: z.boolean(),
   profileName: safeString(80),
+  workflowMode: workflowModeSchema.optional().default('standard'),
+  mrTitleFormat: mrTitleFormatSchema.optional().default('bracket'),
   updatedAt: z.string().trim().min(1).max(64).optional(),
   branches: workflowBranchesSchema,
   tags: workflowTagsSchema,
@@ -147,6 +155,8 @@ export type WorkflowPolicy = z.infer<typeof workflowPolicySchema>
 export type WorkflowPolicyInput = {
   enabled?: boolean
   profileName?: string
+  workflowMode?: 'standard' | 'diverged_dev_draft'
+  mrTitleFormat?: 'bracket' | 'dash'
   branches?: Partial<WorkflowPolicy['branches']>
   tags?: Partial<WorkflowPolicy['tags']>
   jiraStatuses?: {
@@ -166,6 +176,8 @@ export function createDefaultWorkflowPolicy(): WorkflowPolicy {
     schemaVersion: WORKFLOW_POLICY_SCHEMA_VERSION,
     enabled: false,
     profileName: 'Standard Enterprise Workflow',
+    workflowMode: 'standard',
+    mrTitleFormat: 'bracket',
     branches: {
       develop: 'develop',
       staging: 'staging',
@@ -175,6 +187,8 @@ export function createDefaultWorkflowPolicy(): WorkflowPolicy {
       defaultBugfixPrefix: 'fix',
       conflictSuffix: '-develop',
       cleanRebuildSuffix: '-v2',
+      devBranchSuffix: '-dev',
+      stagingConflictSuffix: '-staging',
     },
     tags: {
       qcPattern: '^qc-v\\d+\\.\\d+\\.\\d+$',
@@ -189,6 +203,7 @@ export function createDefaultWorkflowPolicy(): WorkflowPolicy {
       story: {
         inProgress: 'In Progress',
         inReview: 'In Review',
+        readyForStaging: 'Ready for Staging',
         onStaging: 'On Staging',
         readyForProd: 'Ready for Prod',
         done: 'Done',
@@ -228,11 +243,27 @@ export function createDefaultWorkflowPolicy(): WorkflowPolicy {
   }
 }
 
+export function buildDivergedDevDraftPreset(): WorkflowPolicyInput {
+  return {
+    profileName: 'Diverged Develop (Cherry-Pick -dev + Draft Staging MR)',
+    workflowMode: 'diverged_dev_draft',
+    mrTitleFormat: 'dash',
+    branches: {
+      defaultFeaturePrefix: 'feature',
+      defaultBugfixPrefix: 'bugfix',
+      devBranchSuffix: '-dev',
+      stagingConflictSuffix: '-staging',
+    },
+  }
+}
+
 export function mergeWorkflowPolicy(base: WorkflowPolicy, patch: WorkflowPolicyInput): WorkflowPolicy {
   return {
     schemaVersion: WORKFLOW_POLICY_SCHEMA_VERSION,
     enabled: patch.enabled ?? base.enabled,
     profileName: patch.profileName ?? base.profileName,
+    workflowMode: patch.workflowMode ?? base.workflowMode ?? 'standard',
+    mrTitleFormat: patch.mrTitleFormat ?? base.mrTitleFormat ?? 'bracket',
     updatedAt: base.updatedAt,
     branches: {
       ...base.branches,
@@ -329,7 +360,13 @@ export function buildAllowedBranchRegex(policy: WorkflowPolicy): RegExp {
   )
   const effectivePrefixes = prefixes.length > 0 ? prefixes : ['feat', 'fix', 'feature', 'bugfix', 'hotfix']
   const prefixGroup = effectivePrefixes.map(escapeRegExp).join('|')
-  const suffixes = [policy.branches.conflictSuffix, policy.branches.cleanRebuildSuffix]
+  const suffixes = [
+    policy.branches.conflictSuffix,
+    policy.branches.cleanRebuildSuffix,
+    policy.branches.devBranchSuffix,
+    policy.branches.stagingConflictSuffix,
+  ]
+    .filter((s): s is string => typeof s === 'string')
     .map((s) => s.trim().toLowerCase())
     .filter((s) => SAFE_SUFFIX_RE.test(s))
   const suffixGroup = suffixes.length > 0 ? `(?:${suffixes.map(escapeRegExp).join('|')})?` : ''

@@ -42,6 +42,7 @@ export type GitLabMergeRequestSummary = {
   mergeStatus?: string
   detailedMergeStatus?: string
   hasConflicts: boolean
+  draft?: boolean
   mergeCommitSha: string | null
   createdAt?: string
   updatedAt?: string
@@ -366,6 +367,7 @@ function mapRawMr(raw: RawMr): GitLabMergeRequestSummary {
     mergeStatus: raw.merge_status,
     detailedMergeStatus: raw.detailed_merge_status,
     hasConflicts: Boolean(raw.has_conflicts) || raw.detailed_merge_status === 'conflict',
+    draft: Boolean((raw as { draft?: boolean; work_in_progress?: boolean }).draft ?? (raw as { work_in_progress?: boolean }).work_in_progress ?? /^Draft:/i.test(raw.title ?? '')),
     mergeCommitSha: raw.merge_commit_sha ?? null,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
@@ -421,6 +423,7 @@ export async function createMergeRequest(
     targetBranch: string
     title: string
     description: string
+    isDraft?: boolean
     removeSourceBranch?: boolean
     squash?: boolean
   },
@@ -431,11 +434,16 @@ export async function createMergeRequest(
     return { created: false, mr: existing }
   }
 
+  const effectiveTitle =
+    payload.isDraft && !/^Draft:/i.test(payload.title.trim())
+      ? `Draft: ${payload.title.trim()}`
+      : payload.title.trim()
+
   const { client, runtime } = getClientOrThrow(clientOpts)
   const res = await client.post<RawMr>(`/api/v4/projects/${encodeURIComponent(projectId)}/merge_requests`, {
     source_branch: payload.sourceBranch,
     target_branch: payload.targetBranch,
-    title: payload.title,
+    title: effectiveTitle,
     description: payload.description,
     remove_source_branch: payload.removeSourceBranch ?? false,
     squash: payload.squash ?? false,
@@ -444,6 +452,54 @@ export async function createMergeRequest(
     throw axiosFailure(res.status, res.data, undefined, [runtime.pat])
   }
   return { created: true, mr: mapRawMr(res.data) }
+}
+
+/**
+ * Bỏ trạng thái Draft của MR trên GitLab (`PUT /merge_requests/:iid` gỡ tiền tố `Draft: ` / `WIP: `).
+ */
+export async function undraftMergeRequest(
+  projectId: string,
+  mrIid: number,
+  currentTitle?: string,
+  clientOpts?: { baseUrl?: string; pat?: string; allowSelfSignedSsl?: boolean; clientFactory?: GitLabClientFactory },
+): Promise<GitLabMergeRequestSummary> {
+  const { client, runtime } = getClientOrThrow(clientOpts)
+  const pid = encodeURIComponent(projectId)
+  let rawTitle = (currentTitle ?? '').trim()
+  if (!rawTitle) {
+    const getRes = await client.get<RawMr>(`/api/v4/projects/${pid}/merge_requests/${mrIid}`)
+    if (getRes.status >= 400 || !getRes.data?.iid) {
+      throw axiosFailure(getRes.status, getRes.data, undefined, [runtime.pat])
+    }
+    rawTitle = getRes.data.title ?? ''
+  }
+  const cleanTitle = rawTitle.replace(/^(?:Draft|WIP)\s*:\s*/i, '').trim() || rawTitle
+  const res = await client.put<RawMr>(`/api/v4/projects/${pid}/merge_requests/${mrIid}`, {
+    title: cleanTitle,
+  })
+  if (res.status >= 400 || !res.data?.iid) {
+    throw axiosFailure(res.status, res.data, undefined, [runtime.pat])
+  }
+  return mapRawMr(res.data)
+}
+
+/**
+ * Đóng MR cũ trên GitLab (`state_event: 'close'`), dùng khi thay thế bằng nhánh `-staging`.
+ */
+export async function closeMergeRequest(
+  projectId: string,
+  mrIid: number,
+  clientOpts?: { baseUrl?: string; pat?: string; allowSelfSignedSsl?: boolean; clientFactory?: GitLabClientFactory },
+): Promise<GitLabMergeRequestSummary> {
+  const { client, runtime } = getClientOrThrow(clientOpts)
+  const pid = encodeURIComponent(projectId)
+  const res = await client.put<RawMr>(`/api/v4/projects/${pid}/merge_requests/${mrIid}`, {
+    state_event: 'close',
+  })
+  if (res.status >= 400 || !res.data?.iid) {
+    throw axiosFailure(res.status, res.data, undefined, [runtime.pat])
+  }
+  return mapRawMr(res.data)
 }
 
 export async function getMergeRequestInspection(

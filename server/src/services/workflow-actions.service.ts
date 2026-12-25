@@ -16,6 +16,7 @@ import {
 } from '../utils/jira-workflow-machine'
 import { buildEnterpriseQcHandoffComment } from '../utils/qa-handoff'
 import {
+  buildDualMrsJiraComment,
   buildEnterpriseMrPayload,
   buildQcTagJiraComment,
   suggestNextQcTag,
@@ -28,11 +29,15 @@ import {
   createLocalGitTag,
   detectGitOperationState,
   evaluatePreStagingGate,
+  evaluatePreUndraftAudit,
   pushGitBranch,
   scanRepoTags,
+  syncCherryPickDevBranch,
   type PreStagingGateResult,
+  type PreUndraftAuditResult,
 } from './git-guard.service'
 import {
+  closeMergeRequest,
   createMergeRequest,
   createRepositoryTag,
   findLatestMergeRequest,
@@ -40,7 +45,9 @@ import {
   resolveGitLabProjectId,
   resolveGitLabRuntimeConfig,
   revertMergeRequest,
+  undraftMergeRequest,
   type GitLabMergeRequestInspection,
+  type GitLabMergeRequestSummary,
   type GitLabRevertResult,
 } from '../connectors/gitlab.connector'
 import { recordLocalMutation, type LocalMutationChange } from './jira-sync.service'
@@ -57,6 +64,8 @@ import {
 } from './jira.service'
 import {
   buildHydratedManifestDraft,
+  getStoredManifest,
+  saveManifestMrLinks,
   saveManifestQcTag,
   type ReleaseManifestRecord,
 } from './release-manifest.service'
@@ -70,6 +79,9 @@ export type WorkflowExecutionActionKind =
   | 'handoff_qc'
   | 'create_dev_mr'
   | 'create_stg_mr'
+  | 'create_dual_mrs'
+  | 'undraft_staging_mr'
+  | 'replace_staging_mr'
   | 'promote_staging'
 
 export type WorkflowExecutionStepStatus = 'done' | 'skipped' | 'failed'
@@ -159,19 +171,26 @@ export type WorkflowActionsDeps = {
   searchAssignableUsers: (key: string, query: string) => Promise<WorklogAuthor[]>
   recordLocalMutation: (key: string, change?: LocalMutationChange) => void
   invalidateActivityCache: () => void
+  withActiveSubmission: typeof withActiveSubmission
   createGuardedBranch: typeof createGuardedBranch
   pushGitBranch: typeof pushGitBranch
   createLocalGitTag: typeof createLocalGitTag
   evaluatePreStagingGate: typeof evaluatePreStagingGate
+  evaluatePreUndraftAudit: typeof evaluatePreUndraftAudit
+  syncCherryPickDevBranch: typeof syncCherryPickDevBranch
   scanRepoTags: typeof scanRepoTags
   resolveGitLabRuntimeConfig: typeof resolveGitLabRuntimeConfig
   resolveGitLabProjectId: typeof resolveGitLabProjectId
   findLatestMergeRequest: typeof findLatestMergeRequest
   createMergeRequest: typeof createMergeRequest
+  undraftMergeRequest: typeof undraftMergeRequest
+  closeMergeRequest: typeof closeMergeRequest
   getMergeRequestInspection: typeof getMergeRequestInspection
   createRepositoryTag: typeof createRepositoryTag
   revertMergeRequest: typeof revertMergeRequest
   saveManifestQcTag: typeof saveManifestQcTag
+  getStoredManifest: typeof getStoredManifest
+  saveManifestMrLinks: typeof saveManifestMrLinks
   buildHydratedManifestDraft: (opts: {
     issueKey: string
     parentKey?: string | null
@@ -195,19 +214,26 @@ function defaultWorkflowActionsDeps(): WorkflowActionsDeps {
     searchAssignableUsers,
     recordLocalMutation,
     invalidateActivityCache,
+    withActiveSubmission,
     createGuardedBranch,
     pushGitBranch,
     createLocalGitTag,
     evaluatePreStagingGate,
+    evaluatePreUndraftAudit,
+    syncCherryPickDevBranch,
     scanRepoTags,
     resolveGitLabRuntimeConfig,
     resolveGitLabProjectId,
     findLatestMergeRequest,
     createMergeRequest,
+    undraftMergeRequest,
+    closeMergeRequest,
     getMergeRequestInspection,
     createRepositoryTag,
     revertMergeRequest,
     saveManifestQcTag,
+    getStoredManifest,
+    saveManifestMrLinks,
     buildHydratedManifestDraft,
     readVerificationReport: (folderKey) => readVerificationReport(folderKey),
     collectRuntimeSecretsList,
@@ -1332,6 +1358,7 @@ export async function createGitLabMrAction(
     targetKind: 'develop' | 'staging'
     sourceBranch?: string
     targetBranch?: string
+    isDraft?: boolean
     titleOverride?: string
     descriptionOverride?: string
     pushBranch?: boolean
@@ -1421,6 +1448,9 @@ export async function createGitLabMrAction(
     sourceBranch,
     targetBranch,
     isStagingTarget: isStaging,
+    isDraft: input.isDraft ?? false,
+    mrTitleFormat: policy.mrTitleFormat ?? 'bracket',
+    dependsOnIssueKey: manifest?.dependsOnIssueKey ?? null,
     repoName: repo.name,
     manifest,
     verification,
@@ -1440,6 +1470,7 @@ export async function createGitLabMrAction(
     targetBranch,
     title: finalTitle,
     description: finalDescription,
+    isDraft: input.isDraft,
   })
   const inspection = await deps.getMergeRequestInspection(project.projectId, createdRes.mr.iid)
 
@@ -1469,6 +1500,461 @@ export async function revertGitLabMrAction(
   const project = await deps.resolveGitLabProjectId(repo.path, { repoId: repo.id })
   const targetBranch = input.targetBranch?.trim() || policy.branches.staging
   return deps.revertMergeRequest(project.projectId, input.mrIid, targetBranch)
+}
+
+export type CreateDualMrsResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  projectId: string
+  devBranch: string
+  sourceBranch: string
+  devMr: GitLabMergeRequestInspection
+  stagingMr: GitLabMergeRequestInspection
+  jiraCommented: boolean
+  redactedCount: number
+  warnings: string[]
+}
+
+/**
+ * Mục 3 quy trình Diverged Develop:
+ * 1. Đồng bộ (cherry-pick) nhánh `-dev` từ nhánh gốc (nếu `syncDevBranch !== false`).
+ * 2. Push nhánh gốc + nhánh `-dev`.
+ * 3. Mở song song MR `-dev -> develop` và MR `nhánh gốc -> staging` ở dạng `Draft: ...`.
+ * 4. Lưu vào `release-manifests.json` và comment cặp link MR lên Jira (bọc `withActiveSubmission` + `recordLocalMutation`).
+ */
+export async function createDualMrsAction(
+  input: {
+    issueKey: string
+    repoId: string
+    sourceBranch?: string
+    devBranch?: string
+    baseRef?: string
+    commitShas?: string[]
+    syncDevBranch?: boolean
+    pushBranches?: boolean
+    commentOnJira?: boolean
+    repoRole?: string
+    dependsOnIssueKey?: string | null
+    folderKey?: string
+    impactNote?: string
+  },
+  depsOverride?: Partial<WorkflowActionsDeps>,
+): Promise<CreateDualMrsResult> {
+  const deps = { ...defaultWorkflowActionsDeps(), ...depsOverride }
+  const issueKey = normalizeIssueKey(input.issueKey)
+  const policy = deps.readWorkflowPolicy()
+  const repo = getConfig().repos.find((r) => r.id === input.repoId.trim())
+  if (!repo) {
+    throw new ApiError(400, `Repo "${input.repoId}" không tồn tại trong workspace.config.json`)
+  }
+
+  const runtime = deps.resolveGitLabRuntimeConfig()
+  if (!runtime.configured) {
+    throw new ApiError(400, 'Chưa cấu hình GITLAB_BASE_URL và GITLAB_PAT trong Cài đặt.')
+  }
+
+  const ctx = await deps.getTaskContext(issueKey)
+  const folderKey = (input.folderKey?.trim() || ctx.folderKey || issueKey).toUpperCase()
+  const devSuffix = policy.branches.devBranchSuffix || '-dev'
+  const warnings: string[] = []
+
+  let sourceBranch = input.sourceBranch?.trim() || ''
+  if (!sourceBranch && repo.path) {
+    const opState = await detectGitOperationState(repo.path).catch(() => null)
+    sourceBranch = opState?.currentBranch && opState.currentBranch !== 'HEAD' ? opState.currentBranch : ''
+  }
+  if (!sourceBranch) sourceBranch = ctx.suggestedBranch
+  if (sourceBranch.endsWith(devSuffix)) {
+    sourceBranch = sourceBranch.slice(0, -devSuffix.length)
+  }
+  let devBranch = input.devBranch?.trim() || `${sourceBranch}${devSuffix}`
+
+  if (input.syncDevBranch !== false && repo.path) {
+    const syncRes = await deps.syncCherryPickDevBranch({
+      repoPath: repo.path,
+      sourceBranch,
+      baseRef: input.baseRef,
+      commitShas: input.commitShas,
+      devSuffix,
+      fetch: false,
+      policy,
+    })
+    if (syncRes.status === 'conflict') {
+      throw new ApiError(
+        409,
+        `Cherry-pick sang ${syncRes.devBranch} gặp conflict (${syncRes.conflictedFiles.join(', ') || 'kiểm tra IDE'}).`,
+        syncRes,
+      )
+    }
+    if (syncRes.status === 'dirty' || syncRes.status === 'in_progress' || syncRes.status === 'error') {
+      throw new ApiError(400, syncRes.log.join(' · ') || 'Không thể đồng bộ nhánh -dev', syncRes)
+    }
+    devBranch = syncRes.devBranch
+  }
+
+  if (input.pushBranches !== false) {
+    const pushOrig = await deps.pushGitBranch(repo.path, sourceBranch)
+    if (!pushOrig.pushed) warnings.push(pushOrig.message)
+    const pushDev = await deps.pushGitBranch(repo.path, devBranch)
+    if (!pushDev.pushed) warnings.push(pushDev.message)
+  }
+
+  const project = await deps.resolveGitLabProjectId(repo.path, { repoId: repo.id })
+  const verification = deps.readVerificationReport(folderKey)
+  const manifestKey = ctx.parent?.key && ctx.issue.subtask ? ctx.parent.key : issueKey
+  const manifest = await deps
+    .buildHydratedManifestDraft({
+      issueKey: manifestKey,
+      parentKey: ctx.parent?.key ?? null,
+      folderKey,
+      verificationExists: verification.exists && verification.status === 'PASS',
+    })
+    .catch(() => null)
+
+  const dependsOnIssueKey = input.dependsOnIssueKey?.trim().toUpperCase() || manifest?.dependsOnIssueKey || null
+  const runtimeSecrets = deps.collectRuntimeSecretsList()
+
+  const devPayload = buildEnterpriseMrPayload({
+    issueKey,
+    parentKey: ctx.parent?.key ?? null,
+    summary: ctx.issue.summary,
+    jiraUrl: ctx.issue.url,
+    sourceBranch: devBranch,
+    targetBranch: policy.branches.develop,
+    isStagingTarget: false,
+    isDraft: false,
+    mrTitleFormat: policy.mrTitleFormat ?? 'dash',
+    dependsOnIssueKey,
+    repoName: repo.name,
+    manifest,
+    verification,
+    impactNote: input.impactNote,
+    runtimeSecrets,
+  })
+  const stagingPayload = buildEnterpriseMrPayload({
+    issueKey,
+    parentKey: ctx.parent?.key ?? null,
+    summary: ctx.issue.summary,
+    jiraUrl: ctx.issue.url,
+    sourceBranch,
+    targetBranch: policy.branches.staging,
+    isStagingTarget: true,
+    isDraft: true,
+    mrTitleFormat: policy.mrTitleFormat ?? 'dash',
+    dependsOnIssueKey,
+    repoName: repo.name,
+    manifest,
+    verification,
+    impactNote: input.impactNote,
+    runtimeSecrets,
+  })
+
+  const [devCreated, stagingCreated] = await Promise.all([
+    deps.createMergeRequest(project.projectId, {
+      sourceBranch: devBranch,
+      targetBranch: policy.branches.develop,
+      title: devPayload.title,
+      description: devPayload.description,
+      isDraft: false,
+    }),
+    deps.createMergeRequest(project.projectId, {
+      sourceBranch,
+      targetBranch: policy.branches.staging,
+      title: stagingPayload.title,
+      description: stagingPayload.description,
+      isDraft: true,
+    }),
+  ])
+
+  const [devMr, stagingMr] = await Promise.all([
+    deps.getMergeRequestInspection(project.projectId, devCreated.mr.iid),
+    deps.getMergeRequestInspection(project.projectId, stagingCreated.mr.iid),
+  ])
+
+  await deps
+    .saveManifestMrLinks(manifestKey, {
+      folderKey,
+      dependsOnIssueKey,
+      devMr: {
+        iid: devMr.iid,
+        webUrl: devMr.webUrl,
+        sourceBranch: devBranch,
+        targetBranch: policy.branches.develop,
+        repoId: repo.id,
+      },
+      stagingMr: {
+        iid: stagingMr.iid,
+        webUrl: stagingMr.webUrl,
+        sourceBranch,
+        targetBranch: policy.branches.staging,
+        isDraft: Boolean(stagingMr.draft),
+        repoId: repo.id,
+      },
+    })
+    .catch(() => null)
+
+  let jiraCommented = false
+  let commentRedacted = 0
+  if (input.commentOnJira !== false) {
+    const builtComment = buildDualMrsJiraComment({
+      issueKey,
+      repoName: repo.name,
+      repoRole: input.repoRole,
+      devMrUrl: devMr.webUrl,
+      stagingMrUrl: stagingMr.webUrl,
+      stagingIsDraft: Boolean(stagingMr.draft),
+      dependsOnIssueKey,
+      runtimeSecrets,
+    })
+    commentRedacted = builtComment.redactedCount
+    await deps.withActiveSubmission(async () => {
+      await deps.addComment(issueKey, builtComment.comment)
+      deps.recordLocalMutation(issueKey, { commentsAdded: 1 })
+      deps.invalidateActivityCache()
+    })
+    jiraCommented = true
+  }
+
+  return {
+    ok: true,
+    issueKey,
+    repoId: repo.id,
+    projectId: project.projectId,
+    devBranch,
+    sourceBranch,
+    devMr,
+    stagingMr,
+    jiraCommented,
+    redactedCount: devPayload.redactedCount + stagingPayload.redactedCount + commentRedacted,
+    warnings,
+  }
+}
+
+export type UndraftStagingMrResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  mr: GitLabMergeRequestSummary
+  audit: PreUndraftAuditResult
+}
+
+/**
+ * Mục 4 quy trình Diverged Develop:
+ * Chỉ mở khóa Bỏ Draft (`PUT /merge_requests/:iid`) khi:
+ * 1. Jira đang ở trạng thái Ready Staging (theo `policy.jiraStatuses.story.readyForStaging`).
+ * 2. Pre-Undraft Audit (4a/4b/4c) đạt (`readyToUndraft === true`).
+ */
+export async function undraftStagingMrAction(
+  input: {
+    issueKey: string
+    repoId: string
+    mrIid: number
+    sourceBranch?: string
+    currentTitle?: string
+    repoStack?: string | null
+  },
+  depsOverride?: Partial<WorkflowActionsDeps>,
+): Promise<UndraftStagingMrResult> {
+  const deps = { ...defaultWorkflowActionsDeps(), ...depsOverride }
+  const issueKey = normalizeIssueKey(input.issueKey)
+  const policy = deps.readWorkflowPolicy()
+  const repo = getConfig().repos.find((r) => r.id === input.repoId.trim())
+  if (!repo) {
+    throw new ApiError(400, `Repo "${input.repoId}" không tồn tại trong workspace.config.json`)
+  }
+
+  const ctx = await deps.getTaskContext(issueKey)
+  const readyStagingStatus = policy.jiraStatuses.story.readyForStaging || 'Ready for Staging'
+  const currentIssueReady = matchesWorkflowStatus(ctx.issue.status, readyStagingStatus)
+  let parentReady = false
+  if (!currentIssueReady && ctx.parent?.key && ctx.parent.key !== issueKey) {
+    const parentCtx = await deps.getTaskContext(ctx.parent.key).catch(() => null)
+    if (parentCtx && matchesWorkflowStatus(parentCtx.issue.status, readyStagingStatus)) {
+      parentReady = true
+    }
+  }
+  if (!currentIssueReady && !parentReady) {
+    throw new ApiError(
+      400,
+      `Chỉ được Bỏ Draft khi Jira đang ở trạng thái "${readyStagingStatus}" (hiện tại: "${ctx.issue.status}").`,
+    )
+  }
+
+  const audit = await deps.evaluatePreUndraftAudit(repo.path, {
+    branchName: input.sourceBranch,
+    expectedIssueKey: issueKey,
+    repoStack: input.repoStack,
+    policy,
+  })
+  if (!audit.readyToUndraft) {
+    throw new ApiError(
+      400,
+      `Pre-Undraft Audit Mục 4 chưa đạt: ${audit.blockingReasons.join(' · ')}`,
+      audit,
+    )
+  }
+
+  const project = await deps.resolveGitLabProjectId(repo.path, { repoId: repo.id })
+  const updatedMr = await deps.undraftMergeRequest(project.projectId, input.mrIid, input.currentTitle)
+
+  const manifestKey = ctx.parent?.key && ctx.issue.subtask ? ctx.parent.key : issueKey
+  const existingManifest = deps.getStoredManifest(manifestKey)
+  if (existingManifest?.stagingMr) {
+    await deps
+      .saveManifestMrLinks(manifestKey, {
+        folderKey: existingManifest.folderKey,
+        stagingMr: {
+          ...existingManifest.stagingMr,
+          isDraft: Boolean(updatedMr.draft),
+        },
+      })
+      .catch(() => null)
+  }
+
+  return {
+    ok: true,
+    issueKey,
+    repoId: repo.id,
+    mr: updatedMr,
+    audit,
+  }
+}
+
+export type ReplaceStagingMrResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  newMr: GitLabMergeRequestInspection
+  closedOldMr: GitLabMergeRequestSummary | null
+  jiraCommented: boolean
+  warnings: string[]
+}
+
+/**
+ * Mục 3 quy trình Diverged Develop:
+ * Khi dùng nhánh `-staging` để gỡ conflict với `origin/staging`, mở MR Draft mới từ `-staging`,
+ * đóng MR cũ (`state_event: 'close'`) và cập nhật link mới trên ticket Jira.
+ */
+export async function replaceStagingMrWithConflictBranchAction(
+  input: {
+    issueKey: string
+    repoId: string
+    stagingConflictBranch: string
+    oldMrIid?: number
+    pushBranch?: boolean
+    commentOnJira?: boolean
+    repoRole?: string
+    folderKey?: string
+  },
+  depsOverride?: Partial<WorkflowActionsDeps>,
+): Promise<ReplaceStagingMrResult> {
+  const deps = { ...defaultWorkflowActionsDeps(), ...depsOverride }
+  const issueKey = normalizeIssueKey(input.issueKey)
+  const policy = deps.readWorkflowPolicy()
+  const repo = getConfig().repos.find((r) => r.id === input.repoId.trim())
+  if (!repo) {
+    throw new ApiError(400, `Repo "${input.repoId}" không tồn tại trong workspace.config.json`)
+  }
+
+  const warnings: string[] = []
+  if (input.pushBranch !== false) {
+    const pushRes = await deps.pushGitBranch(repo.path, input.stagingConflictBranch)
+    if (!pushRes.pushed) warnings.push(pushRes.message)
+  }
+
+  const ctx = await deps.getTaskContext(issueKey)
+  const folderKey = (input.folderKey?.trim() || ctx.folderKey || issueKey).toUpperCase()
+  const manifestKey = ctx.parent?.key && ctx.issue.subtask ? ctx.parent.key : issueKey
+  const project = await deps.resolveGitLabProjectId(repo.path, { repoId: repo.id })
+  const verification = deps.readVerificationReport(folderKey)
+  const manifest = await deps
+    .buildHydratedManifestDraft({
+      issueKey: manifestKey,
+      parentKey: ctx.parent?.key ?? null,
+      folderKey,
+      verificationExists: verification.exists && verification.status === 'PASS',
+    })
+    .catch(() => null)
+  const runtimeSecrets = deps.collectRuntimeSecretsList()
+
+  const payload = buildEnterpriseMrPayload({
+    issueKey,
+    parentKey: ctx.parent?.key ?? null,
+    summary: ctx.issue.summary,
+    jiraUrl: ctx.issue.url,
+    sourceBranch: input.stagingConflictBranch,
+    targetBranch: policy.branches.staging,
+    isStagingTarget: true,
+    isDraft: true,
+    mrTitleFormat: policy.mrTitleFormat ?? 'dash',
+    dependsOnIssueKey: manifest?.dependsOnIssueKey ?? null,
+    repoName: repo.name,
+    manifest,
+    verification,
+    runtimeSecrets,
+  })
+
+  const created = await deps.createMergeRequest(project.projectId, {
+    sourceBranch: input.stagingConflictBranch,
+    targetBranch: policy.branches.staging,
+    title: payload.title,
+    description: payload.description,
+    isDraft: true,
+  })
+  const newMr = await deps.getMergeRequestInspection(project.projectId, created.mr.iid)
+
+  let closedOldMr: GitLabMergeRequestSummary | null = null
+  if (typeof input.oldMrIid === 'number' && input.oldMrIid > 0 && input.oldMrIid !== newMr.iid) {
+    closedOldMr = await deps.closeMergeRequest(project.projectId, input.oldMrIid).catch((err) => {
+      warnings.push(`Không thể đóng MR cũ !${input.oldMrIid}: ${err instanceof Error ? err.message : 'unknown'}`)
+      return null
+    })
+  }
+
+  await deps
+    .saveManifestMrLinks(manifestKey, {
+      folderKey,
+      stagingMr: {
+        iid: newMr.iid,
+        webUrl: newMr.webUrl,
+        sourceBranch: input.stagingConflictBranch,
+        targetBranch: policy.branches.staging,
+        isDraft: Boolean(newMr.draft),
+        repoId: repo.id,
+      },
+    })
+    .catch(() => null)
+
+  let jiraCommented = false
+  if (input.commentOnJira !== false) {
+    const builtComment = buildDualMrsJiraComment({
+      issueKey,
+      repoName: repo.name,
+      repoRole: input.repoRole,
+      stagingMrUrl: newMr.webUrl,
+      stagingIsDraft: Boolean(newMr.draft),
+      replacedOldMrUrl: closedOldMr?.webUrl ?? null,
+      dependsOnIssueKey: manifest?.dependsOnIssueKey ?? null,
+      runtimeSecrets,
+    })
+    await deps.withActiveSubmission(async () => {
+      await deps.addComment(issueKey, builtComment.comment)
+      deps.recordLocalMutation(issueKey, { commentsAdded: 1 })
+      deps.invalidateActivityCache()
+    })
+    jiraCommented = true
+  }
+
+  return {
+    ok: true,
+    issueKey,
+    repoId: repo.id,
+    newMr,
+    closedOldMr,
+    jiraCommented,
+    warnings,
+  }
 }
 
 export async function promoteToStagingAction(

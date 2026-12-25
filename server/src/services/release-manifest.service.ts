@@ -70,6 +70,23 @@ export type ReleaseManifestRecord = {
   qcTag?: string | null
   riskLevel?: 'low' | 'medium' | 'high'
   hasDowntime?: boolean
+  dependsOnIssueKey?: string | null
+  dependsOnBranch?: string | null
+  devMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    repoId: string
+  } | null
+  stagingMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    isDraft: boolean
+    repoId: string
+  } | null
   flowType?: 'standard' | 'hotfix'
   hotfixSeverity?: 'critical' | 'high'
   hotfixStartedAt?: string | null
@@ -588,5 +605,58 @@ export async function saveManifestQcTag(
     await writeTextAtomic(exportPath, `${JSON.stringify(updated, null, 2)}\n`)
   }
 
+  return updated
+}
+
+export async function saveManifestMrLinks(
+  issueKeyRaw: string,
+  patch: {
+    folderKey?: string
+    dependsOnIssueKey?: string | null
+    devMr?: ReleaseManifestRecord['devMr']
+    stagingMr?: ReleaseManifestRecord['stagingMr']
+    tasksRootOverride?: string
+    manifestsFileOverride?: string
+  },
+): Promise<ReleaseManifestRecord> {
+  const issueKey = normalizeIssueKey(issueKeyRaw)
+  if (!issueKey) {
+    throw new ApiError(400, `Mã Jira không hợp lệ: "${issueKeyRaw}"`)
+  }
+  const folderKey = (patch.folderKey?.trim() || issueKey).toUpperCase()
+  const tasksRoot = path.resolve(patch.tasksRootOverride ?? getConfig().aiTasksRoot)
+  const hash = computeWorkspaceRootHash(tasksRoot)
+  const ledgerPath = resolveReleaseManifestsPath(patch.manifestsFileOverride)
+  const nowIso = new Date().toISOString()
+
+  let updated!: ReleaseManifestRecord
+  await withFileLock('release-manifests', async () => {
+    const ledger = readReleaseManifestsLedger(ledgerPath)
+    const bucket = ledger.workspaces[hash] ?? {
+      workspaceRootHash: hash,
+      updatedAt: nowIso,
+      manifests: {},
+    }
+    const existing =
+      bucket.manifests[issueKey] ??
+      (await buildHydratedManifestDraft({
+        issueKey,
+        folderKey,
+        tasksRootOverride: tasksRoot,
+        manifestsFileOverride: ledgerPath,
+      }))
+    updated = {
+      ...existing,
+      dependsOnIssueKey: patch.dependsOnIssueKey !== undefined ? patch.dependsOnIssueKey : existing.dependsOnIssueKey,
+      devMr: patch.devMr !== undefined ? patch.devMr : existing.devMr,
+      stagingMr: patch.stagingMr !== undefined ? patch.stagingMr : existing.stagingMr,
+      updatedAt: nowIso,
+    }
+    bucket.manifests[issueKey] = updated
+    bucket.updatedAt = nowIso
+    ledger.workspaces[hash] = bucket
+    ledger.updatedAt = nowIso
+    await writeJsonAtomic(ledgerPath, ledger)
+  })
   return updated
 }

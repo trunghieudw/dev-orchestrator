@@ -1454,3 +1454,689 @@ export async function evaluatePreStagingGate(
     recommendedAction,
   }
 }
+
+export type DependencyCheckResult = {
+  hasDivergence: boolean
+  stagingRef: string | null
+  developRef: string | null
+  changedFiles: Array<{ status: string; path: string }>
+  developOnlyCommits: Array<{ sha: string; subject: string }>
+  fileOwners: Array<{ file: string; sha: string; author: string; summary: string }>
+  warnings: string[]
+}
+
+/**
+ * Mục 2 quy trình Diverged Develop: kiểm tra xem các file sắp sửa có đang khác nhau giữa
+ * `origin/staging` và `origin/develop` hay không (`execFile`, `shell: false`).
+ */
+export async function inspectStagingDevelopDependency(
+  repoPath: string,
+  opts?: { files?: string[]; fetch?: boolean; policy?: WorkflowPolicy },
+): Promise<DependencyCheckResult> {
+  const policy = opts?.policy ?? readWorkflowPolicy()
+  const warnings: string[] = []
+  if (opts?.fetch) {
+    const fetchRes = await runGit(repoPath, ['fetch', 'origin', '--tags'])
+    if (fetchRes.code !== 0) {
+      warnings.push(`git fetch origin --tags cảnh báo: ${fetchRes.stderr.trim()}`)
+    }
+  }
+
+  const stagingRef = await resolveBranchRef(repoPath, policy.branches.staging)
+  const developRef = await resolveBranchRef(repoPath, policy.branches.develop)
+  if (!stagingRef || !developRef) {
+    return {
+      hasDivergence: false,
+      stagingRef,
+      developRef,
+      changedFiles: [],
+      developOnlyCommits: [],
+      fileOwners: [],
+      warnings: [
+        ...warnings,
+        `Thiếu ref để đối chiếu (${policy.branches.staging}: ${stagingRef ?? 'missing'}, ${policy.branches.develop}: ${developRef ?? 'missing'}).`,
+      ],
+    }
+  }
+
+  const cleanFiles = (opts?.files ?? []).map((f) => f.trim()).filter(Boolean)
+  const diffArgs = ['diff', '--name-status', stagingRef, developRef]
+  if (cleanFiles.length > 0) diffArgs.push('--', ...cleanFiles)
+  const diffRes = await runGit(repoPath, diffArgs)
+  const changedFiles =
+    diffRes.code === 0
+      ? diffRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 40)
+          .map((line) => {
+            const [status, ...rest] = line.split(/\s+/)
+            return { status: status || 'M', path: rest.join(' ') }
+          })
+          .filter((item) => Boolean(item.path))
+      : []
+
+  const logArgs = ['log', '-n', '10', '--no-merges', '--format=%h|%s', `${stagingRef}..${developRef}`]
+  if (cleanFiles.length > 0) logArgs.push('--', ...cleanFiles)
+  const logRes = await runGit(repoPath, logArgs)
+  const developOnlyCommits =
+    logRes.code === 0
+      ? logRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const idx = line.indexOf('|')
+            return {
+              sha: idx >= 0 ? line.slice(0, idx) : line,
+              subject: idx >= 0 ? line.slice(idx + 1) : '',
+            }
+          })
+      : []
+
+  const fileOwners: Array<{ file: string; sha: string; author: string; summary: string }> = []
+  const targetFilesForOwners =
+    cleanFiles.length > 0
+      ? changedFiles.map((f) => f.path).slice(0, 5)
+      : changedFiles.map((f) => f.path).slice(0, 3)
+  for (const file of targetFilesForOwners) {
+    const ownerRes = await runGit(repoPath, [
+      'log',
+      '-n',
+      '2',
+      '--no-merges',
+      '--format=%h|%an|%s',
+      `${stagingRef}..${developRef}`,
+      '--',
+      file,
+    ])
+    if (ownerRes.code === 0) {
+      for (const line of ownerRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        const [sha = '', author = '', ...rest] = line.split('|')
+        fileOwners.push({ file, sha, author, summary: rest.join('|') })
+      }
+    }
+  }
+
+  return {
+    hasDivergence: changedFiles.length > 0,
+    stagingRef,
+    developRef,
+    changedFiles,
+    developOnlyCommits,
+    fileOwners,
+    warnings,
+  }
+}
+
+export type CherryPickDevResult = {
+  status: 'synced' | 'up_to_date' | 'conflict' | 'dirty' | 'in_progress' | 'missing_refs' | 'error'
+  sourceBranch: string
+  devBranch: string
+  developRef: string | null
+  baseRef: string | null
+  appliedCommits: string[]
+  skippedCommits: string[]
+  conflictedFiles: string[]
+  headSha: string | null
+  log: string[]
+}
+
+/**
+ * Mục 3 quy trình Diverged Develop: tạo nhánh `<nhánh-gốc>-dev` từ `origin/develop` (lần đầu)
+ * hoặc đồng bộ các commit mới chưa có trên `-dev` bằng `git cherry` + `git cherry-pick` theo thứ tự cũ → mới.
+ * Khi gặp conflict thật sẽ dừng giữ nguyên trạng thái `CONFLICT_IN_PROGRESS` cho IDE xử lý.
+ */
+export async function syncCherryPickDevBranch(opts: {
+  repoPath: string
+  sourceBranch?: string
+  baseRef?: string
+  commitShas?: string[]
+  devSuffix?: string
+  fetch?: boolean
+  policy?: WorkflowPolicy
+}): Promise<CherryPickDevResult> {
+  const { repoPath } = opts
+  const policy = opts.policy ?? readWorkflowPolicy()
+  const devSuffix = (opts.devSuffix || policy.branches.devBranchSuffix || '-dev').trim().toLowerCase()
+  const log: string[] = []
+
+  const opState = await detectGitOperationState(repoPath)
+  const fallbackSource = opts.sourceBranch?.trim() || opState.currentBranch || 'HEAD'
+  const cleanSource = fallbackSource.endsWith(devSuffix)
+    ? fallbackSource.slice(0, -devSuffix.length)
+    : fallbackSource
+  const devBranch = `${cleanSource}${devSuffix}`
+
+  if (opState.inProgress) {
+    return {
+      status: 'in_progress',
+      sourceBranch: cleanSource,
+      devBranch,
+      developRef: null,
+      baseRef: null,
+      appliedCommits: [],
+      skippedCommits: [],
+      conflictedFiles: opState.conflictedFiles,
+      headSha: opState.headSha,
+      log: [`Repo đang có tiến trình Git (${opState.inProgress}) chưa hoàn tất.`],
+    }
+  }
+
+  if (opState.dirty) {
+    return {
+      status: 'dirty',
+      sourceBranch: cleanSource,
+      devBranch,
+      developRef: null,
+      baseRef: null,
+      appliedCommits: [],
+      skippedCommits: [],
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: ['Working tree còn thay đổi chưa commit; vui lòng commit/stash trước khi sync nhánh -dev.'],
+    }
+  }
+
+  if (opts.fetch) {
+    const fetchRes = await runGit(repoPath, ['fetch', 'origin', '--tags'])
+    log.push(fetchRes.code === 0 ? 'git fetch origin --tags OK' : `git fetch cảnh báo: ${fetchRes.stderr.trim()}`)
+  }
+
+  const developRef = await resolveBranchRef(repoPath, policy.branches.develop)
+  const explicitBase = opts.baseRef?.trim()
+  const baseRef = explicitBase
+    ? (isValidBaseRef(explicitBase) ? explicitBase : null)
+    : await resolveBranchRef(repoPath, policy.branches.staging)
+
+  if (!developRef || !baseRef) {
+    return {
+      status: 'missing_refs',
+      sourceBranch: cleanSource,
+      devBranch,
+      developRef,
+      baseRef,
+      appliedCommits: [],
+      skippedCommits: [],
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: [...log, `Không tìm thấy ref develop (${developRef ?? 'missing'}) hoặc base (${baseRef ?? 'missing'}).`],
+    }
+  }
+
+  const sourceExists = await refExists(repoPath, `refs/heads/${cleanSource}`)
+  if (!sourceExists) {
+    return {
+      status: 'error',
+      sourceBranch: cleanSource,
+      devBranch,
+      developRef,
+      baseRef,
+      appliedCommits: [],
+      skippedCommits: [],
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: [...log, `Nhánh gốc "${cleanSource}" chưa tồn tại ở local.`],
+    }
+  }
+
+  const revRes = await runGit(repoPath, ['rev-list', '--reverse', '--no-merges', `${baseRef}..${cleanSource}`])
+  const allRangeCommits =
+    revRes.code === 0
+      ? revRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      : []
+
+  const requestedShas = (opts.commitShas ?? []).map((s) => s.trim()).filter(Boolean)
+  const candidateCommits =
+    requestedShas.length > 0
+      ? requestedShas
+      : allRangeCommits
+
+  const devExists = await refExists(repoPath, `refs/heads/${devBranch}`)
+  let commitsToPick: string[] = []
+  const skippedCommits: string[] = []
+
+  if (!devExists) {
+    const coRes = await runGit(repoPath, ['checkout', '--no-track', '-b', devBranch, developRef])
+    if (coRes.code !== 0) {
+      return {
+        status: 'error',
+        sourceBranch: cleanSource,
+        devBranch,
+        developRef,
+        baseRef,
+        appliedCommits: [],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: opState.headSha,
+        log: [...log, `Không thể tạo nhánh ${devBranch} từ ${developRef}: ${coRes.stderr.trim()}`],
+      }
+    }
+    log.push(`Created ${devBranch} from ${developRef}`)
+    commitsToPick = candidateCommits
+  } else {
+    const coRes = await runGit(repoPath, ['checkout', devBranch])
+    if (coRes.code !== 0) {
+      return {
+        status: 'error',
+        sourceBranch: cleanSource,
+        devBranch,
+        developRef,
+        baseRef,
+        appliedCommits: [],
+        skippedCommits: [],
+        conflictedFiles: [],
+        headSha: opState.headSha,
+        log: [...log, `Không thể checkout nhánh ${devBranch}: ${coRes.stderr.trim()}`],
+      }
+    }
+    // Dùng `git cherry` (patch-id) để bỏ qua commit đã có trên nhánh -dev (kể cả khi Re-Open sửa lỗi).
+    const cherryRes = await runGit(repoPath, ['cherry', devBranch, cleanSource, baseRef])
+    if (cherryRes.code === 0) {
+      const pendingFullSet = new Set<string>()
+      for (const line of cherryRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        if (line.startsWith('+ ')) {
+          pendingFullSet.add(line.slice(2).trim())
+        } else if (line.startsWith('- ')) {
+          skippedCommits.push(line.slice(2).trim())
+        }
+      }
+      if (requestedShas.length > 0) {
+        commitsToPick = requestedShas.filter((sha) => {
+          const isPending = Array.from(pendingFullSet).some((full) => full.startsWith(sha) || sha.startsWith(full))
+          if (!isPending) skippedCommits.push(sha)
+          return isPending
+        })
+      } else {
+        commitsToPick = Array.from(pendingFullSet)
+      }
+    } else {
+      commitsToPick = candidateCommits
+    }
+  }
+
+  const appliedCommits: string[] = []
+  for (const sha of commitsToPick) {
+    const pickRes = await runGit(repoPath, ['cherry-pick', sha])
+    if (pickRes.code !== 0) {
+      const conflictState = await detectGitOperationState(repoPath)
+      log.push(`Cherry-pick conflict tại ${sha.slice(0, 7)}: ${pickRes.stderr.trim()}`)
+      return {
+        status: 'conflict',
+        sourceBranch: cleanSource,
+        devBranch,
+        developRef,
+        baseRef,
+        appliedCommits,
+        skippedCommits,
+        conflictedFiles: conflictState.conflictedFiles,
+        headSha: conflictState.headSha,
+        log,
+      }
+    }
+    appliedCommits.push(sha)
+    log.push(`Cherry-picked ${sha.slice(0, 7)} -> ${devBranch}`)
+  }
+
+  const headRes = await runGit(repoPath, ['rev-parse', 'HEAD'])
+  return {
+    status: appliedCommits.length === 0 ? 'up_to_date' : 'synced',
+    sourceBranch: cleanSource,
+    devBranch,
+    developRef,
+    baseRef,
+    appliedCommits,
+    skippedCommits,
+    conflictedFiles: [],
+    headSha: headRes.code === 0 ? headRes.stdout.trim() : null,
+    log,
+  }
+}
+
+export type StagingConflictBranchResult = {
+  status: 'created' | 'conflict' | 'dirty' | 'in_progress' | 'missing_refs' | 'error'
+  sourceBranch: string
+  stagingConflictBranch: string
+  stagingRef: string | null
+  conflictedFiles: string[]
+  headSha: string | null
+  log: string[]
+}
+
+/**
+ * Mục 3 quy trình Diverged Develop: chỉ dùng khi nhánh gốc conflict với `origin/staging`.
+ * Tạo `<nhánh-gốc>-staging` từ nhánh gốc rồi `git merge origin/staging` (dừng an toàn nếu conflict thật).
+ */
+export async function createStagingConflictBranch(opts: {
+  repoPath: string
+  sourceBranch?: string
+  stagingSuffix?: string
+  fetch?: boolean
+  policy?: WorkflowPolicy
+}): Promise<StagingConflictBranchResult> {
+  const { repoPath } = opts
+  const policy = opts.policy ?? readWorkflowPolicy()
+  const stagingSuffix = (opts.stagingSuffix || policy.branches.stagingConflictSuffix || '-staging').trim().toLowerCase()
+  const log: string[] = []
+
+  const opState = await detectGitOperationState(repoPath)
+  const fallbackSource = opts.sourceBranch?.trim() || opState.currentBranch || 'HEAD'
+  const cleanSource = fallbackSource.endsWith(stagingSuffix)
+    ? fallbackSource.slice(0, -stagingSuffix.length)
+    : fallbackSource
+  const stagingConflictBranch = `${cleanSource}${stagingSuffix}`
+
+  if (opState.inProgress) {
+    return {
+      status: 'in_progress',
+      sourceBranch: cleanSource,
+      stagingConflictBranch,
+      stagingRef: null,
+      conflictedFiles: opState.conflictedFiles,
+      headSha: opState.headSha,
+      log: [`Repo đang có tiến trình Git (${opState.inProgress}) chưa hoàn tất.`],
+    }
+  }
+
+  if (opState.dirty) {
+    return {
+      status: 'dirty',
+      sourceBranch: cleanSource,
+      stagingConflictBranch,
+      stagingRef: null,
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: ['Working tree còn thay đổi chưa commit; vui lòng commit/stash trước khi tạo nhánh -staging.'],
+    }
+  }
+
+  if (opts.fetch) {
+    const fetchRes = await runGit(repoPath, ['fetch', 'origin', '--tags'])
+    log.push(fetchRes.code === 0 ? 'git fetch origin --tags OK' : `git fetch cảnh báo: ${fetchRes.stderr.trim()}`)
+  }
+
+  const stagingRef = await resolveBranchRef(repoPath, policy.branches.staging)
+  if (!stagingRef) {
+    return {
+      status: 'missing_refs',
+      sourceBranch: cleanSource,
+      stagingConflictBranch,
+      stagingRef: null,
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: [...log, `Không tìm thấy nhánh ${policy.branches.staging}.`],
+    }
+  }
+
+  if (!(await refExists(repoPath, `refs/heads/${cleanSource}`))) {
+    return {
+      status: 'error',
+      sourceBranch: cleanSource,
+      stagingConflictBranch,
+      stagingRef,
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: [...log, `Nhánh gốc "${cleanSource}" chưa tồn tại ở local.`],
+    }
+  }
+
+  const exists = await refExists(repoPath, `refs/heads/${stagingConflictBranch}`)
+  const coRes = exists
+    ? await runGit(repoPath, ['checkout', stagingConflictBranch])
+    : await runGit(repoPath, ['checkout', '-b', stagingConflictBranch, cleanSource])
+  if (coRes.code !== 0) {
+    return {
+      status: 'error',
+      sourceBranch: cleanSource,
+      stagingConflictBranch,
+      stagingRef,
+      conflictedFiles: [],
+      headSha: opState.headSha,
+      log: [...log, `Không thể chuyển sang ${stagingConflictBranch}: ${coRes.stderr.trim()}`],
+    }
+  }
+
+  const mergeRes = await runGit(repoPath, ['merge', '--no-edit', stagingRef])
+  if (mergeRes.code !== 0) {
+    const conflictState = await detectGitOperationState(repoPath)
+    log.push(`Merge ${stagingRef} vào ${stagingConflictBranch} có conflict — mở IDE xử lý hoặc dùng --abort.`)
+    return {
+      status: 'conflict',
+      sourceBranch: cleanSource,
+      stagingConflictBranch,
+      stagingRef,
+      conflictedFiles: conflictState.conflictedFiles,
+      headSha: conflictState.headSha,
+      log,
+    }
+  }
+
+  const headRes = await runGit(repoPath, ['rev-parse', 'HEAD'])
+  log.push(`Merged ${stagingRef} -> ${stagingConflictBranch} cleanly`)
+  return {
+    status: 'created',
+    sourceBranch: cleanSource,
+    stagingConflictBranch,
+    stagingRef,
+    conflictedFiles: [],
+    headSha: headRes.code === 0 ? headRes.stdout.trim() : null,
+    log,
+  }
+}
+
+export type PreUndraftAuditResult = {
+  activeBranch: string
+  isUsingStagingConflictBranch: boolean
+  stagingRef: string | null
+  developRef: string | null
+  developCommits: Array<{ sha: string; subject: string }>
+  stagingPendingCommits: Array<{ sha: string; subject: string }>
+  missingOnStagingFromDevelop: Array<{ sha: string; subject: string }>
+  touchedFiles: string[]
+  mergeTreeSupported: boolean
+  mergeTreeConflict: boolean
+  stagingVsDevelopDiffs: Array<{ status: string; path: string }>
+  stackReminders: string[]
+  readyToUndraft: boolean
+  blockingReasons: string[]
+  warnings: string[]
+}
+
+function normalizeCommitSubjectForCompare(subject: string): string {
+  return subject.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/**
+ * Mục 4 quy trình Diverged Develop: Pre-Undraft Audit gồm đủ 3 kiểm tra:
+ * (a) commit đã lên develop theo mã issue
+ * (b) commit sắp lên staging trên activeBranch (tự dùng -staging nếu có)
+ * (c) `git diff --name-only` -> `git merge-tree --write-tree` -> `git diff origin/develop <treeOid> -- <files>`
+ * Thực thi 100% qua `execFile('git', args, { shell: false })`.
+ */
+export async function evaluatePreUndraftAudit(
+  repoPath: string,
+  opts?: {
+    branchName?: string
+    expectedIssueKey?: string
+    repoStack?: string | null
+    fetch?: boolean
+    policy?: WorkflowPolicy
+  },
+): Promise<PreUndraftAuditResult> {
+  const policy = opts?.policy ?? readWorkflowPolicy()
+  const warnings: string[] = []
+  const blockingReasons: string[] = []
+  if (opts?.fetch) {
+    const fetchRes = await runGit(repoPath, ['fetch', 'origin', '--tags'])
+    if (fetchRes.code !== 0) warnings.push(`git fetch cảnh báo: ${fetchRes.stderr.trim()}`)
+  }
+
+  const currentRes = await runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const currentBranch = currentRes.code === 0 ? currentRes.stdout.trim() : 'HEAD'
+  const stagingSuffix = (policy.branches.stagingConflictSuffix || '-staging').trim().toLowerCase()
+  let activeBranch = (opts?.branchName?.trim() || currentBranch).trim()
+
+  // Nếu task đang có nhánh -staging và caller chưa truyền đích danh nhánh -staging, tự ưu tiên nhánh -staging nếu đang checkout ở đó
+  if (
+    opts?.branchName &&
+    !opts.branchName.trim().endsWith(stagingSuffix) &&
+    currentBranch === `${opts.branchName.trim()}${stagingSuffix}`
+  ) {
+    activeBranch = currentBranch
+  }
+  const isUsingStagingConflictBranch = activeBranch.endsWith(stagingSuffix)
+
+  const stagingRef = await resolveBranchRef(repoPath, policy.branches.staging)
+  const developRef = await resolveBranchRef(repoPath, policy.branches.develop)
+
+  if (!stagingRef) {
+    blockingReasons.push(`Không tìm thấy nhánh ${policy.branches.staging} để kiểm tra Pre-Undraft.`)
+  }
+  if (!developRef) {
+    warnings.push(`Không tìm thấy nhánh ${policy.branches.develop} để đối chiếu (a) và (c).`)
+  }
+
+  // (a) Commit đã lên develop theo ISSUE-KEY
+  const developCommits: Array<{ sha: string; subject: string }> = []
+  if (developRef && opts?.expectedIssueKey?.trim()) {
+    const logDevRes = await runGit(repoPath, [
+      'log',
+      developRef,
+      '--no-merges',
+      '-n',
+      '50',
+      '--format=%h|%s',
+      `--grep=${opts.expectedIssueKey.trim()}`,
+    ])
+    if (logDevRes.code === 0) {
+      for (const line of logDevRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        const idx = line.indexOf('|')
+        developCommits.push({
+          sha: idx >= 0 ? line.slice(0, idx) : line,
+          subject: idx >= 0 ? line.slice(idx + 1) : '',
+        })
+      }
+    }
+  }
+
+  // (b) Commit sắp lên staging
+  const stagingPendingCommits: Array<{ sha: string; subject: string }> = []
+  if (stagingRef) {
+    const logStgRes = await runGit(repoPath, [
+      'log',
+      `${stagingRef}..${activeBranch}`,
+      '--no-merges',
+      '-n',
+      '80',
+      '--format=%h|%s',
+    ])
+    if (logStgRes.code === 0) {
+      for (const line of logStgRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        const idx = line.indexOf('|')
+        stagingPendingCommits.push({
+          sha: idx >= 0 ? line.slice(0, idx) : line,
+          subject: idx >= 0 ? line.slice(idx + 1) : '',
+        })
+      }
+    }
+  }
+
+  const stagingSubjects = new Set(stagingPendingCommits.map((c) => normalizeCommitSubjectForCompare(c.subject)))
+  const missingOnStagingFromDevelop = developCommits.filter(
+    (c) => !stagingSubjects.has(normalizeCommitSubjectForCompare(c.subject)),
+  )
+  if (missingOnStagingFromDevelop.length > 0) {
+    blockingReasons.push(
+      `Có ${missingOnStagingFromDevelop.length} commit đã lên ${policy.branches.develop} nhưng đang thiếu trên nhánh ${activeBranch} (kiểm tra mục 4a vs 4b).`,
+    )
+  }
+
+  // (c) diff --name-only -> merge-tree --write-tree -> diff develop <treeOid> -- <touchedFiles>
+  let touchedFiles: string[] = []
+  let mergeTreeSupported = true
+  let mergeTreeConflict = false
+  const stagingVsDevelopDiffs: Array<{ status: string; path: string }> = []
+
+  if (stagingRef) {
+    const filesRes = await runGit(repoPath, ['diff', '--name-only', `${stagingRef}...${activeBranch}`])
+    if (filesRes.code === 0) {
+      touchedFiles = filesRes.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+    }
+
+    const treeRes = await runGit(repoPath, ['merge-tree', '--write-tree', stagingRef, activeBranch])
+    if (treeRes.code === 0) {
+      const treeOid = treeRes.stdout.split(/\r?\n/)[0]?.trim() || ''
+      if (treeOid && developRef && touchedFiles.length > 0) {
+        const diffDevRes = await runGit(repoPath, [
+          'diff',
+          '--name-status',
+          developRef,
+          treeOid,
+          '--',
+          ...touchedFiles,
+        ])
+        if (diffDevRes.code === 0) {
+          for (const line of diffDevRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+            const [status, ...rest] = line.split(/\s+/)
+            const filePath = rest.join(' ')
+            if (filePath) stagingVsDevelopDiffs.push({ status: status || 'M', path: filePath })
+          }
+        }
+      }
+    } else {
+      const combined = `${treeRes.stdout}\n${treeRes.stderr}`.toLowerCase()
+      if (combined.includes('unknown option') || combined.includes('usage: git merge-tree')) {
+        mergeTreeSupported = false
+        warnings.push('Phiên bản Git < 2.38 chưa hỗ trợ `git merge-tree --write-tree` cho kiểm tra mục 4c.')
+      } else {
+        mergeTreeConflict = true
+        blockingReasons.push(
+          `Nhánh ${activeBranch} đang conflict với ${stagingRef} — hãy tạo nhánh ${activeBranch.endsWith(stagingSuffix) ? activeBranch : `${activeBranch}${stagingSuffix}`} để gỡ conflict trước khi bỏ Draft.`,
+        )
+      }
+    }
+  }
+
+  if (stagingVsDevelopDiffs.length > 0) {
+    warnings.push(
+      `Mục 4c phát hiện ${stagingVsDevelopDiffs.length} file khác biệt giữa staging-sau-merge và ${policy.branches.develop}. Hãy xác nhận đó là code của ticket khác (không phải code thiếu của ticket này).`,
+    )
+  }
+
+  const stackReminders: string[] = []
+  const stack = (opts?.repoStack || '').toLowerCase()
+  const hasDotnet =
+    stack === 'dotnet' ||
+    touchedFiles.some((f) => /\.(cs|csproj|sln)$/i.test(f) || /migrations\//i.test(f))
+  const hasFrontend =
+    ['angular', 'react-vite', 'react-cra', 'nextjs', 'node'].includes(stack) ||
+    touchedFiles.some((f) => /\.(ts|tsx|js|jsx)$/i.test(f))
+  if (hasDotnet) {
+    stackReminders.push('BE (.NET): Chạy `dotnet ef migrations has-pending-model-changes` nếu có sửa Entity/Migration.')
+  }
+  if (hasFrontend) {
+    stackReminders.push('FE: Chạy `tsc -b --force && npm run build` (thiếu `--force` có thể báo sạch giả).')
+  }
+
+  return {
+    activeBranch,
+    isUsingStagingConflictBranch,
+    stagingRef,
+    developRef,
+    developCommits,
+    stagingPendingCommits,
+    missingOnStagingFromDevelop,
+    touchedFiles,
+    mergeTreeSupported,
+    mergeTreeConflict,
+    stagingVsDevelopDiffs,
+    stackReminders,
+    readyToUndraft: blockingReasons.length === 0,
+    blockingReasons,
+    warnings,
+  }
+}

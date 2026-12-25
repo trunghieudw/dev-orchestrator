@@ -27,6 +27,9 @@ export type EnterpriseMrPayloadInput = {
   sourceBranch: string
   targetBranch: string
   isStagingTarget?: boolean
+  isDraft?: boolean
+  mrTitleFormat?: 'bracket' | 'dash'
+  dependsOnIssueKey?: string | null
   repoName?: string | null
   manifest?: EnterpriseMrManifestLike
   verification?: {
@@ -71,11 +74,19 @@ export function buildEnterpriseMrPayload(input: EnterpriseMrPayloadInput): Enter
   const key = input.issueKey.trim().toUpperCase()
   const parentKey = input.parentKey?.trim().toUpperCase() || null
   const cleanSummary = input.summary.trim() || 'Implement task changes'
-  const rawTitle = input.isStagingTarget
-    ? `[${key}][STG] ${cleanSummary}`
-    : `[${key}] ${cleanSummary}`
+  const coreTitle =
+    input.mrTitleFormat === 'dash'
+      ? `[${key}] - ${cleanSummary}`
+      : input.isStagingTarget
+        ? `[${key}][STG] ${cleanSummary}`
+        : `[${key}] ${cleanSummary}`
+  const rawTitle = input.isDraft && !/^Draft:/i.test(coreTitle) ? `Draft: ${coreTitle}` : coreTitle
 
   const lines: string[] = []
+  if (input.dependsOnIssueKey?.trim()) {
+    lines.push(`Phụ thuộc: ${input.dependsOnIssueKey.trim().toUpperCase()}`)
+    lines.push('')
+  }
   lines.push('## 1. Link Jira & Nhánh')
   lines.push(`- **Jira Issue:** ${key}${input.jiraUrl ? ` (${input.jiraUrl})` : ''}`)
   if (parentKey && parentKey !== key) {
@@ -225,5 +236,43 @@ export function buildQcTagJiraComment(input: {
     includeEmailsAndPaths: false,
   }).trim()
 
+  return { comment: safe, redactedCount: findings.length }
+}
+
+export function buildDualMrsJiraComment(input: {
+  issueKey: string
+  repoName?: string | null
+  repoRole?: string | null
+  devMrUrl?: string | null
+  stagingMrUrl?: string | null
+  stagingIsDraft?: boolean
+  replacedOldMrUrl?: string | null
+  dependsOnIssueKey?: string | null
+  runtimeSecrets?: readonly string[]
+}): { comment: string; redactedCount: number } {
+  const key = input.issueKey.trim().toUpperCase()
+  const roleTag = input.repoRole ? ` (${input.repoRole.toUpperCase()})` : ''
+  const repoLabel = input.repoName ? ` [${input.repoName}${roleTag}]` : roleTag
+  const lines: string[] = []
+  lines.push(`[GitLab MR]${repoLabel} Cập nhật Merge Requests cho ${key}:`)
+  if (input.dependsOnIssueKey?.trim()) {
+    lines.push(`- **Phụ thuộc:** ${input.dependsOnIssueKey.trim().toUpperCase()}`)
+  }
+  if (input.devMrUrl?.trim()) {
+    lines.push(`- **MR vào \`develop\`:** ${input.devMrUrl.trim()}`)
+  }
+  if (input.stagingMrUrl?.trim()) {
+    const draftLabel = input.stagingIsDraft ? ' (Draft — giữ tới khi Ready Staging)' : ' (Ready)'
+    lines.push(`- **MR vào \`staging\`${draftLabel}:** ${input.stagingMrUrl.trim()}`)
+  }
+  if (input.replacedOldMrUrl?.trim()) {
+    lines.push(`- **Đã đóng MR cũ:** ${input.replacedOldMrUrl.trim()}`)
+  }
+  const raw = lines.join('\n')
+  const findings = detectSecrets(raw, { runtimeSecrets: input.runtimeSecrets })
+  const safe = redactText(raw, {
+    runtimeSecrets: input.runtimeSecrets,
+    includeEmailsAndPaths: false,
+  }).trim()
   return { comment: safe, redactedCount: findings.length }
 }

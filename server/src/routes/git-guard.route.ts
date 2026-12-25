@@ -5,8 +5,12 @@ import {
   auditStagingCommits,
   createConflictBranch,
   createGuardedBranch,
+  createStagingConflictBranch,
+  evaluatePreUndraftAudit,
+  inspectStagingDevelopDependency,
   rebuildCleanBranchV2,
   scanRepoTags,
+  syncCherryPickDevBranch,
 } from '../services/git-guard.service'
 import { ApiError } from '../utils/http'
 
@@ -116,6 +120,71 @@ gitGuardRouter.post('/audit-staging', async (req, res, next) => {
     const result = await auditStagingCommits(repo.path, {
       branchName: typeof body.branchName === 'string' ? body.branchName : undefined,
       expectedIssueKey: typeof body.expectedIssueKey === 'string' ? body.expectedIssueKey : undefined,
+    })
+    res.json({ repoId: repo.id, ...result })
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitGuardRouter.post('/check-dependency', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const repo = findRepoOrThrow(body.repoId)
+    const files = Array.isArray(body.files) ? body.files.map((f) => String(f)).filter(Boolean) : undefined
+    const result = await inspectStagingDevelopDependency(repo.path, {
+      files,
+      fetch: body.fetch !== false,
+    })
+    res.json({ repoId: repo.id, ...result })
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitGuardRouter.post('/sync-dev', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const repo = findRepoOrThrow(body.repoId)
+    const result = await syncCherryPickDevBranch({
+      repoPath: repo.path,
+      sourceBranch: typeof body.sourceBranch === 'string' ? body.sourceBranch : undefined,
+      baseRef: typeof body.baseRef === 'string' ? body.baseRef : undefined,
+      commitShas: Array.isArray(body.commitShas) ? body.commitShas.map((s) => String(s)) : undefined,
+      devSuffix: typeof body.devSuffix === 'string' ? body.devSuffix : undefined,
+      fetch: body.fetch !== false,
+    })
+    res.json({ repoId: repo.id, ...result })
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitGuardRouter.post('/staging-conflict-branch', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const repo = findRepoOrThrow(body.repoId)
+    const result = await createStagingConflictBranch({
+      repoPath: repo.path,
+      sourceBranch: typeof body.sourceBranch === 'string' ? body.sourceBranch : undefined,
+      stagingSuffix: typeof body.stagingSuffix === 'string' ? body.stagingSuffix : undefined,
+      fetch: body.fetch !== false,
+    })
+    res.json({ repoId: repo.id, ...result })
+  } catch (error) {
+    next(error)
+  }
+})
+
+gitGuardRouter.post('/pre-undraft-audit', async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const repo = findRepoOrThrow(body.repoId)
+    const result = await evaluatePreUndraftAudit(repo.path, {
+      branchName: typeof body.branchName === 'string' ? body.branchName : undefined,
+      expectedIssueKey: typeof body.expectedIssueKey === 'string' ? body.expectedIssueKey : undefined,
+      repoStack: typeof body.repoStack === 'string' ? body.repoStack : undefined,
+      fetch: body.fetch === true,
     })
     res.json({ repoId: repo.id, ...result })
   } catch (error) {

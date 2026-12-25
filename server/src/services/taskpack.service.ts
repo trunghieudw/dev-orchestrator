@@ -637,6 +637,25 @@ function buildKickoffPayload(
   lines.push('4. Không commit. Không push ở bước kickoff này.')
   lines.push('5. **Chỉ giữ đúng file mình sửa:** tuyệt đối không `git add` file ngoài phạm vi task hoặc thư mục `.ai/`.')
   lines.push('6. **Protected branch & MR (`staging` → `develop`):** luôn push đúng nhánh (`git push -u origin <branchName>`) rồi tạo Merge Request (không push `<branch>:staging` hay `<branch>:develop`). Nếu sau khi code cần đưa vào `origin/develop`, kiểm tra trước `git log --oneline origin/develop..HEAD` và `git diff --name-only origin/develop...HEAD`; nếu thấy kéo theo commit/file thừa từ `staging`, tạo nhánh sạch từ `origin/develop` rồi `git cherry-pick <commit-của-mình>` để chỉ giữ duy nhất các file đã sửa.')
+  const workflowPolicy = (() => {
+    try {
+      return readWorkflowPolicy()
+    } catch {
+      return null
+    }
+  })()
+  if (workflowPolicy?.enabled && workflowPolicy.workflowMode === 'diverged_dev_draft') {
+    lines.push('')
+    lines.push('### Quy tắc AI Agent (Diverged Develop + Draft Staging MR)')
+    lines.push(`- **Nhánh gốc & nhánh \`${workflowPolicy.branches.devBranchSuffix || '-dev'}\`:** Code và sửa lỗi chỉ thực hiện trên nhánh gốc (tách từ \`origin/${workflowPolicy.branches.staging}\` hoặc nhánh ticket phụ thuộc). Tuyệt đối không merge \`${workflowPolicy.branches.develop}\` vào nhánh gốc; nhánh \`${workflowPolicy.branches.devBranchSuffix || '-dev'}\` tách từ \`origin/${workflowPolicy.branches.develop}\` và chỉ nhận commit qua \`git cherry-pick\`.`)
+    lines.push('- **Chỉ commit, push khi người dùng bảo.** Tuyệt đối **không merge, không approve MR**.')
+    lines.push(`- **MR song song & Draft Staging:** Khi được yêu cầu mở MR cho task, tạo cả 2 MR (\`${workflowPolicy.branches.devBranchSuffix || '-dev'} → ${workflowPolicy.branches.develop}\` và \`nhánh gốc → ${workflowPolicy.branches.staging}\` ở dạng **Draft**). Chỉ bỏ Draft khi ticket ở trạng thái **${workflowPolicy.jiraStatuses.story.readyForStaging || 'Ready for Staging'}** và Checklist Pre-Undraft (4a/4b/4c) đạt.`)
+    lines.push(`- **Bảo vệ nhánh môi trường & DB:** Không push thẳng \`${workflowPolicy.branches.develop}\` / \`${workflowPolicy.branches.staging}\` / \`${workflowPolicy.branches.production}\`, không force push, không chạy migration trên DB dùng chung nếu chưa được yêu cầu.`)
+    lines.push('- **Trung thực trạng thái:** Phụ thuộc hoặc yêu cầu chưa rõ thì dừng lại hỏi. Chưa test, chưa thử giao diện thì nói rõ.')
+    if (workflowPolicy.mrTitleFormat === 'dash') {
+      lines.push(`- **Định dạng Commit / Tiêu đề MR:** \`[${input.issue.key}] - Mô tả ngắn\`.`)
+    }
+  }
   lines.push('')
 
   if (repos.length > 0 && profile !== 'light') {
