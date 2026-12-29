@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0-beta.3] - 2026-12-29
+
+### Added & Changed
+
+- **Live Task Radar & Event Watchers (`DO-078`):**
+  - Added read-only `automationLevel` (`copilot` | `smart_auto`) and `radar` configuration in `workflow-policy.ts` (`schemaVersion: 1` preserved).
+  - Added Windows lock-resilient (`EBUSY`/`EPERM`/`ENOENT`) and `secret-guard.ts`-filtered AI artifact reader (`verification-report.ts`) plus `TaskPipelineService` (`task-pipeline.service.ts`, `/api/pipeline/*`) with 90s RAM cache, `<= 3` repo scan concurrency cap, 2.5s artifact watcher (`stop()` cleanup + visibility throttling), and `jira:sync-events` event-hub integration.
+  - Added `DeliveryRadarPage` (7-column pipeline view, 5 bottleneck filter chips, `Active` / `Done & Cleanup` tabs, multi-repo BE/FE row expansion, and 1-click Next Best Action into `ActionReviewDrawer`), single-`EventSource` SSE `CustomEvent` forwarding in `useJiraLiveSync`, `Sidebar` badge & `CommandPalette` entry, and `ACME-2041`..`ACME-2046` Demo Mode support.
+- **`ActionReviewDrawer` Lifecycle Hardening (`R-20`):**
+  - Added `action-review-drawer-state.ts` to reset transient Git/MR action banners (`dualMrsResult`, `replaceStagingResult`, and Git Guardrails transient results) when closing the drawer (`!open`) as well as on `issueKey` changes, while preserving persisted MR links from `state.gitlab` and `state.manifest`.
+- **Synced Stable `main` Improvements (`v1.2.15` `DO-079` & `v1.2.16` `DO-080`):**
+  - Merged `Task` & `Bug` Sub-task Breakdown (`Alt+5`), `DEV_FLOW.md` breakdown prompt conventions, Workspace `Theo US` hierarchy grouping (`Ở Inbox` indicator), and Bundled/Batch Sub-task Task Pack export (`Gộp chung 1 Pack` & `Xuất rời từng Sub-task`).
+
 ## [1.3.0-beta.2] - 2026-12-25
 
 ### Added
