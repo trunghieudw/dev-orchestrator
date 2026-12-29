@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.15] - 2026-12-29
+
+### Added & Changed
+- **Task & Bug Sub-task Breakdown (`Alt+5`):** Unlocked the Sub-task Breakdown tab (`UsBreakdownPanel`) for `Task` and `Bug` issues (in addition to `Story` and `Epic`), while keeping the parent logwork warning banner strictly scoped to `Story`/`Epic`. Added contextual tab labels (`Sub-task` vs `Phân rã US`) and shared branch option wording (`Chung <PARENT-KEY>`).
+- **`DEV_FLOW.md` Alignment:** Embedded `DEV_FLOW.md` Sub-task conventions (`merge = sub-task Done`, `[<KEY>] - Mô tả ngắn` commit/MR format, and AI Agent Section 7 rules) into `buildUsBreakdownPrompt()`.
+
 ## [1.2.14] - 2026-12-22
 
 ### Added

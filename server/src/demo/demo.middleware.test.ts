@@ -290,6 +290,29 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.ok(metaJson.inheritedComponents.includes('Inventory'))
       assert.equal(metaJson.existingSubtasks.some((s) => s.key === 'ACME-1051'), true)
 
+      // Task parent (ACME-1057) also supports subtask-meta & bulk creation in Demo Mode
+      const taskMetaRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1057/subtask-meta`)
+      assert.equal(taskMetaRes.status, 200)
+      const taskMetaJson = (await taskMetaRes.json()) as {
+        canCreate: boolean
+        parentIssueType: string
+        defaultIssueTypeId: string
+      }
+      assert.equal(taskMetaJson.canCreate, true)
+      assert.equal(taskMetaJson.parentIssueType, 'Task')
+      assert.equal(taskMetaJson.defaultIssueTypeId, '10003')
+
+      const taskBulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1057/subtasks/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ summary: '[BE] Export CSV streaming', originalEstimate: '2h' }],
+        }),
+      })
+      assert.equal(taskBulkRes.status, 200)
+      const taskBulkJson = (await taskBulkRes.json()) as { createdCount: number }
+      assert.equal(taskBulkJson.createdCount, 1)
+
       const bulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtasks/bulk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

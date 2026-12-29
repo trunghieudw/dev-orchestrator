@@ -166,12 +166,15 @@ export function buildBranchPresets(
         maxLength: 28,
         maxWords: 5,
       }) || 'story'
+    const isParentStory =
+      /^(?:story|user\s*story|us)$/i.test(context.parent.issueType ?? '') ||
+      /\buser\s*story\b/i.test(context.parent.issueType ?? '')
     const parentBranch = `${branchType}/${context.parent.key}-${parentSlug}`
     push({
       id: 'parent',
-      label: `Chung US ${context.parent.key}`,
+      label: isParentStory ? `Chung US ${context.parent.key}` : `Chung ${context.parent.key}`,
       branchName: parentBranch,
-      title: `Dùng chung 1 nhánh theo US cha ${context.parent.key} để tránh phình nhánh Git khi nhiều Sub-task chung repo: ${parentBranch}`,
+      title: `Dùng chung 1 nhánh theo issue cha ${context.parent.key} để tránh phình nhánh Git khi nhiều Sub-task chung repo: ${parentBranch}`,
     })
   }
 
