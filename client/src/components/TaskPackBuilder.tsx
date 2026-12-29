@@ -11,6 +11,7 @@ import {
   GitFork,
   ImagePlus,
   ListChecks,
+  ListTree,
   Loader2,
   Maximize2,
   Plus,
@@ -27,6 +28,7 @@ import {
   appendNoteToTaskPack,
   createBranches,
   errorText,
+  generateBatchTaskPacks,
   generateTaskPack,
   getRelatedAiTasks,
   getTaskHandover,
@@ -37,6 +39,7 @@ import {
 } from '../api/client'
 import { useNotesContext } from '../contexts/NotesContext'
 import type {
+  BatchPackResult,
   BranchResult,
   BranchType,
   HandoverFileResponse,
@@ -47,6 +50,7 @@ import type {
   TaskContext,
   VerificationReportSummary,
 } from '../types'
+import { jiraStatusTone } from '../semantic'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { toSafeHttpUrl, toSafeImageSrc } from '../utils/safe-url'
@@ -343,6 +347,11 @@ export function TaskPackBuilder({
   const [rebuildingGraph, setRebuildingGraph] = useState(false)
   const [handoverPreview, setHandoverPreview] = useState<HandoverFileResponse | null>(null)
   const relatedAutoPickedRef = useRef(false)
+  const [selectedSubtaskKeys, setSelectedSubtaskKeys] = useState<string[]>([])
+  const [subtaskPackMode, setSubtaskPackMode] = useState<'bundle' | 'separate'>('bundle')
+  const [subtaskSectionOpen, setSubtaskSectionOpen] = useState(true)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchResult, setBatchResult] = useState<BatchPackResult | null>(null)
 
   const loadRelatedTasks = useCallback(async (targetFolderKey: string, silent = true) => {
     setLoadingRelated(true)
@@ -670,6 +679,18 @@ export function TaskPackBuilder({
             descriptionMarkdown: context.parent.descriptionMarkdown,
           }
         : null,
+      includedSubtasks:
+        subtaskPackMode === 'bundle' && selectedSubtaskKeys.length > 0
+          ? (context.subtasks ?? [])
+              .filter((sub) => selectedSubtaskKeys.includes(sub.key))
+              .map((sub) => ({
+                key: sub.key,
+                summary: sub.summary,
+                url: sub.url,
+                issueType: sub.issueType,
+                status: sub.status,
+              }))
+          : undefined,
       folderKey: folderKey.trim(),
       confluenceDocs: docs.map((doc) => ({
         url: doc.url,
@@ -715,6 +736,8 @@ export function TaskPackBuilder({
       promptProfile,
       repos,
       selectedRelatedKeys,
+      selectedSubtaskKeys,
+      subtaskPackMode,
     ],
   )
 
@@ -781,7 +804,79 @@ export function TaskPackBuilder({
     exportPackRef.current(false)
   }, [exportToken, consumeExport])
 
+  async function handleBatchExportSubtasks() {
+    const picked = (context.subtasks ?? []).filter((sub) => selectedSubtaskKeys.includes(sub.key))
+    if (picked.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 Sub-task để xuất rời', 'err')
+      return
+    }
+    const badBase = repos.find((repo) => repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()))
+    if (badBase) {
+      onNotify(`Nhánh gốc của ${badBase.name} không hợp lệ (vd: origin/develop). Sửa trước khi xuất.`, 'err')
+      return
+    }
+    setBatchBusy(true)
+    setBatchResult(null)
+    try {
+      const result = await generateBatchTaskPacks({
+        parentIssue: {
+          key: context.issue.key,
+          summary: context.issue.summary,
+          url: context.issue.url,
+          issueType: context.issue.issueType,
+          status: context.issue.status,
+          estimate: context.issue.estimate,
+          descriptionMarkdown: descriptionDraft,
+          components: context.issue.components,
+          labels: context.issue.labels,
+          jiraLinks: context.issue.jiraLinks,
+        },
+        subtasks: picked.map((sub) => ({
+          key: sub.key,
+          summary: sub.summary,
+          url: sub.url,
+          issueType: sub.issueType,
+          status: sub.status,
+        })),
+        confluenceDocs: docs.map((doc) => ({
+          url: doc.url,
+          title: doc.title,
+          markdown: doc.markdown,
+          selected: doc.selected,
+        })),
+        figmaUrls,
+        selectedRepos: repos
+          .filter((repo) => repo.selected)
+          .map((repo) => ({
+            repoId: repo.id,
+            baseBranch: repo.baseBranch.trim() || undefined,
+            branchType: repo.branchType,
+          })),
+        extraNotes: notes,
+        promptProfile,
+        acceptanceCriteria,
+        relatedFolderKeys: selectedRelatedKeys,
+        includeParentDossier,
+      })
+      setBatchResult(result)
+      if (result.failedCount === 0) {
+        onNotify(`Đã xuất rời ${result.succeededCount}/${result.total} Sub-task vào .ai/tasks/`, 'ok')
+      } else {
+        onNotify(`Xuất xong ${result.succeededCount}/${result.total} Sub-task (${result.failedCount} lỗi)`, 'err')
+      }
+    } catch (error) {
+      onNotify(errorText(error), 'err')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   async function exportPack(withGit: boolean) {
+    if (!withGit && subtaskPackMode === 'separate' && selectedSubtaskKeys.length > 0) {
+      await handleBatchExportSubtasks()
+      onExportSettled()
+      return
+    }
     const badBase = repos.find((repo) => repo.selected && repo.baseBranch.trim() && !isValidBaseRef(repo.baseBranch.trim()))
     if (badBase) {
       onNotify(`Nhánh gốc của ${badBase.name} không hợp lệ (vd: origin/develop). Sửa trước khi xuất.`, 'err')
@@ -1349,6 +1444,168 @@ export function TaskPackBuilder({
         </section>
 
         {/* Section 3: Cấu hình Task Pack & Git */}
+        {context.subtasks && context.subtasks.length > 0 ? (
+          <section className="panel space-y-2.5 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSubtaskSectionOpen((v) => !v)}
+                className="section-title flex items-center gap-2 text-left"
+              >
+                {subtaskSectionOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                <ListTree size={17} strokeWidth={1.5} className="text-[#52525B]" />
+                <span>Xuất kèm Sub-task ({selectedSubtaskKeys.length}/{context.subtasks.length})</span>
+              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  onClick={() =>
+                    setSelectedSubtaskKeys(
+                      context.subtasks!
+                        .filter((s) => (s.statusCategory ?? '').toLowerCase() !== 'done')
+                        .map((s) => s.key),
+                    )
+                  }
+                >
+                  Chọn chưa Done
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-soft"
+                  onClick={() => setSelectedSubtaskKeys(context.subtasks!.map((s) => s.key))}
+                >
+                  Chọn tất cả
+                </button>
+                {selectedSubtaskKeys.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-soft"
+                    onClick={() => {
+                      setSelectedSubtaskKeys([])
+                      setBatchResult(null)
+                    }}
+                  >
+                    Bỏ chọn
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {subtaskSectionOpen ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] px-2.5 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubtaskPackMode('bundle')
+                        setBatchResult(null)
+                      }}
+                      className={`btn btn-xs ${subtaskPackMode === 'bundle' ? 'btn-primary' : 'btn-soft'}`}
+                    >
+                      Gộp chung 1 Pack
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubtaskPackMode('separate')}
+                      className={`btn btn-xs ${subtaskPackMode === 'separate' ? 'btn-primary' : 'btn-soft'}`}
+                    >
+                      Xuất rời từng Sub-task
+                    </button>
+                  </div>
+                  <span className="meta">
+                    {subtaskPackMode === 'bundle'
+                      ? `Gộp vào .ai/tasks/${folderKey || context.issue.key}/ (1 nhánh chung, nhắc tách commit theo từng Sub-task)`
+                      : 'Tạo từng thư mục .ai/tasks/<SUBTASK-KEY>/ độc lập'}
+                  </span>
+                </div>
+
+                <ul className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                  {context.subtasks.map((sub) => {
+                    const checked = selectedSubtaskKeys.includes(sub.key)
+                    return (
+                      <li key={sub.key}>
+                        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[12.5px] hover:border-[var(--line-strong)]">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedSubtaskKeys((prev) =>
+                                e.target.checked ? [...prev, sub.key] : prev.filter((k) => k !== sub.key),
+                              )
+                            }}
+                          />
+                          <span className="key shrink-0">{sub.key}</span>
+                          <StatusBadge
+                            tone={jiraStatusTone(sub.status, sub.statusCategory)}
+                            surface="white"
+                            className="shrink-0"
+                          >
+                            {sub.status || '—'}
+                          </StatusBadge>
+                          <span className="min-w-0 flex-1 truncate" title={sub.summary}>
+                            {sub.summary}
+                          </span>
+                        </label>
+                      </li>
+                    )
+                  })}
+                </ul>
+
+                {subtaskPackMode === 'separate' && selectedSubtaskKeys.length > 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={batchBusy}
+                      onClick={() => void handleBatchExportSubtasks()}
+                      className="btn btn-sm btn-primary"
+                    >
+                      {batchBusy ? <Loader2 size={14} className="animate-spin" /> : <ListTree size={14} />}
+                      <span>Xuất rời {selectedSubtaskKeys.length} Sub-task</span>
+                    </button>
+                    <span className="meta">Sẽ tạo riêng spec.md &amp; kickoff-prompt.md cho từng Sub-task đã chọn.</span>
+                  </div>
+                ) : null}
+
+                {batchResult ? (
+                  <div className="space-y-1 rounded-lg border border-[var(--line)] bg-[var(--surface-subtle)] p-2.5 text-[12px]">
+                    <div className="font-medium">
+                      Kết quả xuất rời: {batchResult.succeededCount}/{batchResult.total} thành công
+                    </div>
+                    <ul className="space-y-1">
+                      {batchResult.results.map((item) => (
+                        <li key={item.issueKey} className="flex items-center gap-2">
+                          <span className="key shrink-0">{item.issueKey}</span>
+                          {item.ok ? (
+                            <>
+                              <span className="text-emerald-700 dark:text-emerald-400">OK</span>
+                              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--muted)]">
+                                {item.kickoffPath}
+                              </span>
+                              {item.kickoffPath ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-soft shrink-0"
+                                  onClick={() => onCopy(item.kickoffPath!, `Đã copy ${item.kickoffPath}`)}
+                                >
+                                  Copy path
+                                </button>
+                              ) : null}
+                            </>
+                          ) : (
+                            <span className="text-bad">{item.error || 'Lỗi'}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </section>
+        ) : null}
+
         <section className="panel space-y-3 p-3.5">
           <h2 className="section-title flex items-center gap-2">
             <Box size={18} strokeWidth={1.5} className="text-[#52525B]" />

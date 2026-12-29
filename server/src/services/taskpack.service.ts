@@ -8,6 +8,7 @@ import { isValidBaseRef, resolveRepoBaseBranch } from '../utils/git-ref'
 import { ApiError } from '../utils/http'
 import { writeTextAtomic } from '../utils/json-file'
 import { redactText } from '../utils/secret-guard'
+import { buildBranchSlug } from '../utils/slugify'
 import { SchemaVersionTooNewError } from '../utils/storage-guard'
 import {
   buildRelatedContextMarkdown,
@@ -68,6 +69,7 @@ export const PROMPT_PROFILE_LABELS: Record<PromptProfile, string> = {
 export type TaskPackInput = {
   issue: PackIssue
   parent?: PackIssue | null
+  includedSubtasks?: PackIssue[]
   folderKey: string
   confluenceDocs: Array<{ url: string; title?: string; markdown?: string; selected?: boolean }>
   figmaUrls: string[]
@@ -332,6 +334,29 @@ export function renderSpec(input: TaskPackInput, folderKey: string): string {
     const parentDesc = rewriteProxyLinksToLocalAssets(input.parent.descriptionMarkdown?.trim() || '', jiraAssets)
     lines.push(parentDesc || '_(Parent không có mô tả)_')
     lines.push('')
+  }
+
+  const includedSubtasks = input.includedSubtasks ?? []
+  if (includedSubtasks.length > 0) {
+    lines.push(`## Sub-task đi kèm (${includedSubtasks.length})`)
+    lines.push('')
+    lines.push('| Key | Loại | Trạng thái | Estimate | Tiêu đề |')
+    lines.push('|-----|------|------------|----------|---------|')
+    for (const sub of includedSubtasks) {
+      const subUrl = sub.url || sub.key
+      lines.push(
+        `| [${sub.key}](${subUrl}) | ${sub.issueType || 'Sub-task'} | ${sub.status || '—'} | ${sub.estimate || '—'} | ${(sub.summary || '').replace(/\|/g, '\\|')} |`,
+      )
+    }
+    lines.push('')
+    for (const sub of includedSubtasks) {
+      lines.push(`### ${sub.key} — ${sub.summary || sub.key}`)
+      lines.push('')
+      lines.push(`- **Trạng thái:** ${sub.status || '—'} · **Estimate:** ${sub.estimate || '—'}`)
+      lines.push('')
+      lines.push(sub.descriptionMarkdown?.trim() || '_(Không có mô tả chi tiết)_')
+      lines.push('')
+    }
   }
 
   const docs = input.confluenceDocs.filter((doc) => doc.selected !== false && (doc.markdown || doc.url))
@@ -615,6 +640,20 @@ function buildKickoffPayload(
         `| ${repo.repoName} | \`${repo.path}\` | \`${repo.baseBranch}\` | \`${repo.branchName}\` | ${repo.commitPrefix} - <mô tả ngắn> |`,
       )
     }
+    lines.push('')
+  }
+  const includedSubtasks = input.includedSubtasks ?? []
+  if (includedSubtasks.length > 0) {
+    lines.push(`## Sub-task trong gói triển khai (${includedSubtasks.length})`)
+    lines.push('')
+    for (const sub of includedSubtasks) {
+      const est = sub.estimate ? ` · ${sub.estimate}` : ''
+      lines.push(`- [ ] **${sub.key}** (${sub.status || 'To Do'}${est}): ${safe(sub.summary || sub.key)}`)
+    }
+    lines.push('')
+    lines.push(
+      '**Quy tắc tách Commit & Logwork khi làm gộp:** Dù triển khai chung trong 1 Task Pack, khi hoàn thành phần việc của từng Sub-task hãy tách commit riêng theo đúng mã Sub-task (`[<SUBTASK-KEY>] - <mô tả ngắn>`) để QA Handoff và Daily Report đối soát chuẩn xác.',
+    )
     lines.push('')
   }
   if (bothEnds) {
@@ -1226,6 +1265,117 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
     relatedContextPath: writtenRelatedPath,
     relatedContextMarkdown,
     dossierPath,
+  }
+}
+
+export type BatchTaskPackRepoTemplate = {
+  repoId: string
+  baseBranch?: string
+  useSharedParentBranch?: boolean
+  sharedBranchName?: string
+  branchType?: 'feature' | 'bugfix' | 'hotfix'
+}
+
+export type BatchTaskPackInput = {
+  parentIssue: PackIssue
+  subtasks: PackIssue[]
+  confluenceDocs: Array<{ url: string; title?: string; markdown?: string; selected?: boolean }>
+  figmaUrls: string[]
+  selectedRepos: BatchTaskPackRepoTemplate[]
+  extraNotes?: string
+  promptProfile?: PromptProfile
+  acceptanceCriteria?: string[]
+  relatedFolderKeys?: string[]
+  includeParentDossier?: boolean
+}
+
+export type BatchTaskPackItemResult = {
+  issueKey: string
+  folderKey: string
+  ok: boolean
+  specPath?: string | null
+  kickoffPath?: string | null
+  error?: string | null
+}
+
+export type BatchTaskPackResult = {
+  parentKey: string
+  total: number
+  succeededCount: number
+  failedCount: number
+  results: BatchTaskPackItemResult[]
+}
+
+export async function generateBatchSubtaskTaskPacks(
+  input: BatchTaskPackInput,
+  io: TaskPackIo = {},
+): Promise<BatchTaskPackResult> {
+  const parentKey = safeKey(input.parentIssue.key, 'parentIssue.key')
+  const results: BatchTaskPackItemResult[] = []
+
+  for (const sub of input.subtasks) {
+    let subKey = (sub.key || '').trim().toUpperCase()
+    try {
+      subKey = safeKey(sub.key, 'subtask.key')
+      const slug = buildBranchSlug(sub.summary || subKey)
+      const repos: PackRepo[] = input.selectedRepos.map((tpl) => {
+        const prefix = `[${subKey}]`
+        const branchType = tpl.branchType || (isBugLikeIssue(sub) ? 'bugfix' : 'feature')
+        const branchName =
+          tpl.useSharedParentBranch && tpl.sharedBranchName?.trim()
+            ? tpl.sharedBranchName.trim()
+            : `${branchType}/${subKey}-${slug}`
+        return {
+          repoId: tpl.repoId,
+          branchName,
+          commitPrefix: prefix,
+          baseBranch: tpl.baseBranch?.trim() || undefined,
+        }
+      })
+
+      const generated = await generateTaskPack(
+        {
+          issue: {
+            ...sub,
+            key: subKey,
+          },
+          parent: input.parentIssue,
+          folderKey: subKey,
+          confluenceDocs: input.confluenceDocs,
+          figmaUrls: input.figmaUrls,
+          selectedRepos: repos,
+          extraNotes: input.extraNotes,
+          promptProfile: input.promptProfile,
+          acceptanceCriteria: input.acceptanceCriteria,
+          relatedFolderKeys: input.relatedFolderKeys,
+          includeParentDossier: input.includeParentDossier,
+        },
+        io,
+      )
+      results.push({
+        issueKey: subKey,
+        folderKey: generated.folderKey,
+        ok: true,
+        specPath: generated.specPath,
+        kickoffPath: generated.kickoffPath,
+      })
+    } catch (error) {
+      results.push({
+        issueKey: subKey || sub.key,
+        folderKey: subKey || sub.key,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  const succeededCount = results.filter((r) => r.ok).length
+  return {
+    parentKey,
+    total: results.length,
+    succeededCount,
+    failedCount: results.length - succeededCount,
+    results,
   }
 }
 

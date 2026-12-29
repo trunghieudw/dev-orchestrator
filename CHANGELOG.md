@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.16] - 2026-12-29
+
+### Added
+- **Workspace Hierarchy Grouping (`Theo US`):** Added `groupInboxTasks()` (`client/src/utils/inbox-grouping.ts`) and a **`Nhóm US` / `Theo US`** toggle in `TaskInbox` (`localStorage`-persisted) to group Sub-tasks/Tasks under their parent `US`/`Task`, highlight when the parent issue itself is also assigned in the Inbox (`Ở Inbox`), and collapse/expand groups cleanly alongside `Ẩn US`.
+- **Bundled & Batch Sub-task Task Pack Export:** Added **`Xuất kèm Sub-task`** in `TaskPackBuilder` for parent issues (`Story`/`Epic`/`Task`/`Bug` with Sub-tasks) supporting both **`Gộp chung 1 Pack`** (`includedSubtasks` in `POST /api/task-pack/generate`, `spec.md`, and `kickoff-prompt.md` with per-subtask commit prefix guidance) and **`Xuất rời từng Sub-task`** (`POST /api/task-pack/generate-batch` with partial-failure safety and Demo Mode support).
+
 ## [1.2.15] - 2026-12-29
 
 ### Added & Changed
