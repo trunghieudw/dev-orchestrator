@@ -7,6 +7,7 @@ import type {
   AssigneeTarget,
   AuditRange,
   AuthMeta,
+  BatchPackResult,
   BreakdownSyncState,
   BulkCreateSubtasksResult,
   BulkSubtaskItemPayload,
@@ -248,6 +249,7 @@ export type GenerateBody = {
     jiraLinks?: Array<{ type: string; key: string }>
   }
   parent?: GenerateBody['issue'] | null
+  includedSubtasks?: Array<GenerateBody['issue']>
   folderKey: string
   confluenceDocs: Array<{ url: string; title?: string; markdown?: string; selected?: boolean }>
   figmaUrls: string[]
@@ -265,6 +267,29 @@ export type GenerateBody = {
 
 export function generateTaskPack(body: GenerateBody): Promise<PackResult> {
   return request('/api/task-pack/generate', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export type BatchGenerateBody = {
+  parentIssue: GenerateBody['issue']
+  subtasks: Array<GenerateBody['issue']>
+  confluenceDocs: GenerateBody['confluenceDocs']
+  figmaUrls: string[]
+  selectedRepos: Array<{
+    repoId: string
+    baseBranch?: string
+    useSharedParentBranch?: boolean
+    sharedBranchName?: string
+    branchType?: 'feature' | 'bugfix' | 'hotfix'
+  }>
+  extraNotes?: string
+  promptProfile?: PromptProfile
+  acceptanceCriteria?: string[]
+  relatedFolderKeys?: string[]
+  includeParentDossier?: boolean
+}
+
+export function generateBatchTaskPacks(body: BatchGenerateBody): Promise<BatchPackResult> {
+  return request('/api/task-pack/generate-batch', { method: 'POST', body: JSON.stringify(body) })
 }
 
 export function getTaskPackVerificationReport(folderKey: string): Promise<VerificationReportSummary> {
