@@ -27,6 +27,9 @@ import type {
   DependencyCheckResult,
   DevNote,
   DiagnosticsResponse,
+  PipelineRadarResponse,
+  PipelineSummaryResponse,
+  PipelineTaskRow,
   PreUndraftAuditResult,
   ReplaceStagingMrResult,
   StagingConflictBranchResult,
@@ -1443,6 +1446,36 @@ export function replaceStagingGitLabMr(body: {
   return request('/api/gitlab/mr/replace-staging', {
     method: 'POST',
     body: JSON.stringify(body),
+  })
+}
+
+export function getPipelineRadar(opts?: { refresh?: boolean; fetch?: boolean }): Promise<PipelineRadarResponse> {
+  const qs = new URLSearchParams()
+  if (opts?.refresh) qs.set('refresh', '1')
+  if (opts?.fetch) qs.set('fetch', '1')
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request(`/api/pipeline/radar${suffix}`)
+}
+
+export function getPipelineSummary(opts?: { refresh?: boolean }): Promise<PipelineSummaryResponse> {
+  const suffix = opts?.refresh ? '?refresh=1' : ''
+  return request(`/api/pipeline/summary${suffix}`)
+}
+
+export function refreshPipelineTask(
+  issueKey: string,
+  opts?: { fetch?: boolean },
+): Promise<{ ok: boolean; row: PipelineTaskRow }> {
+  return request(`/api/pipeline/tasks/${encodeURIComponent(issueKey)}/refresh`, {
+    method: 'POST',
+    body: JSON.stringify({ fetch: opts?.fetch === true }),
+  })
+}
+
+export function postPipelineVisibility(visible: boolean): Promise<{ visible: boolean }> {
+  return request('/api/pipeline/visibility', {
+    method: 'POST',
+    body: JSON.stringify({ visible }),
   })
 }
 

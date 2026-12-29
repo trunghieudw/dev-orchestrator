@@ -1181,6 +1181,32 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(batchJson.failedCount, 1)
       assert.equal(batchJson.results[0]?.ok, true)
       assert.equal(batchJson.results[1]?.ok, false)
+
+      // v1.3.2 Live Task Radar Demo endpoints
+      const radarRes = await fetch(`${baseUrl}/api/pipeline/radar`)
+      assert.equal(radarRes.status, 200)
+      const radarJson = (await radarRes.json()) as {
+        activeCount: number
+        doneCleanupCount: number
+        needsActionCount: number
+        rows: Array<{ issueKey: string; flags: string[]; bucket: string; repos: unknown[] }>
+      }
+      assert.equal(radarJson.activeCount, 5)
+      assert.equal(radarJson.doneCleanupCount, 1)
+      assert.equal(radarJson.needsActionCount, 5)
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2041' && r.flags.includes('dev_drift')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2042' && r.flags.includes('missing_code_risk')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2043' && r.flags.includes('ai_proof_missing')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2044' && r.flags.includes('draft_stale')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2045' && r.repos.length === 2 && r.flags.includes('staging_conflict')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2046' && r.bucket === 'done_cleanup'))
+
+      const radarRefreshRes = await fetch(`${baseUrl}/api/pipeline/tasks/ACME-2041/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fetch: false }),
+      })
+      assert.equal(radarRefreshRes.status, 200)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, Rocket, Search, Settings, Users } from 'lucide-react'
+import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, Radar, Rocket, Search, Settings, Users } from 'lucide-react'
 import { DevNotesIcon } from './DevNotesIcon'
 import { useNotesContext } from '../contexts/NotesContext'
 import type { AppView } from './Sidebar'
@@ -36,6 +36,7 @@ const PAGES: Array<{ id: AppView; label: string; icon: IconComp }> = [
   { id: 'daily', label: 'Daily Logwork (9h)', icon: Clock },
   { id: 'report', label: 'Kiểm tra & Sprint', icon: ChartNoAxesColumn },
   { id: 'leader', label: 'Team Hub (Leader Board)', icon: Users },
+  { id: 'radar', label: 'Theo dõi Task (Live Task Radar)', icon: Radar },
   { id: 'release', label: 'Release & Hotfix (PROD DoR)', icon: Rocket },
   { id: 'settings', label: 'Cấu hình Auto 9h', icon: Settings },
 ]
@@ -87,7 +88,7 @@ export function CommandPalette({ open, issues, leaderEnabled = false, releaseEna
     }
     for (const page of PAGES) {
       if (page.id === 'leader' && !leaderEnabled) continue
-      if (page.id === 'release' && !releaseEnabled) continue
+      if ((page.id === 'radar' || page.id === 'release') && !releaseEnabled) continue
       if (!needle || page.label.toLowerCase().includes(needle)) {
         list.push({
           id: `page-${page.id}`,

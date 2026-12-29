@@ -37,6 +37,7 @@ import { ConflictCheckModal } from './components/ConflictCheckModal'
 import { ContextSwitchModal } from './components/ContextSwitchModal'
 import { DailyLogworkPage, todayIso } from './components/DailyLogworkPage'
 import { DailyReportPage } from './components/DailyReportPage'
+import { DeliveryRadarPage } from './components/DeliveryRadarPage'
 import { DevNotesPage } from './components/DevNotesPage'
 import { FloatingNoteAssistant } from './components/FloatingNoteAssistant'
 import { GitResultModal } from './components/GitResultModal'
@@ -63,6 +64,7 @@ import { BANNER_PRIORITY, bannerChipLabel, selectBanners } from './banner-budget
 import { NotesProvider, useNotesContext } from './contexts/NotesContext'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { useJiraLiveSync } from './hooks/useJiraLiveSync'
+import { usePipelineSummary } from './hooks/usePipelineRadar'
 import { triggerReasonText } from './jira-sync-settings'
 import { SILENT_REFRESH_DEBOUNCE_MS, computeOpenIssueBanner, createRefreshCoalescer, mergeSilentInbox, type OpenIssueBanner } from './live-sync'
 import {
@@ -154,6 +156,7 @@ function AppContent() {
   const [leaderCapabilities, setLeaderCapabilities] = useState<LeaderCapabilities | null>(null)
   const [leaderTriageCount, setLeaderTriageCount] = useState<number | null>(null)
   const [workflowEnabled, setWorkflowEnabled] = useState(false)
+  const { summary: pipelineSummary } = usePipelineSummary(workflowEnabled)
   const [stgFreeze, setStgFreeze] = useState<EffectiveStgFreezeState | null>(null)
   const [releaseHubTab, setReleaseHubTab] = useState<'release-pack' | 'hotfix'>('release-pack')
   const jiraUnreadCount = useMemo(() => countUnreadNotifications(jiraNotifications), [jiraNotifications])
@@ -1087,6 +1090,7 @@ function AppContent() {
             sprintRemaining={sprintRemaining}
             leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
             leaderTriageCount={leaderTriageCount}
+            radarNeedsActionCount={pipelineSummary?.needsActionCount ?? null}
             releaseEnabled={workflowEnabled}
             noteCounts={noteCounts}
             savedWipCount={wipSnapshots.length}
@@ -1266,6 +1270,23 @@ function AppContent() {
             }}
             onNotify={notify}
             onBoardLoaded={handleLeaderBoardLoaded}
+          />
+        ) : view === 'radar' && workflowEnabled ? (
+          <DeliveryRadarPage
+            enabled={workflowEnabled}
+            onOpenTaskAction={(key) => {
+              setPane('pack')
+              setContext((current) => (current?.issue.key === key ? current : null))
+              void openTask(key)
+            }}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'workflow')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
           />
         ) : view === 'release' && workflowEnabled ? (
           <ReleaseHubPage

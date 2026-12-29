@@ -2066,6 +2066,8 @@ export type WorkflowPolicy = {
   profileName: string
   workflowMode?: 'standard' | 'diverged_dev_draft'
   mrTitleFormat?: 'bracket' | 'dash'
+  automationLevel?: AutomationLevel
+  radar?: RadarPolicyConfig
   updatedAt?: string
   branches: {
     develop: string
@@ -2096,6 +2098,8 @@ export type WorkflowPolicy = {
       onStaging: string
       readyForProd: string
       done: string
+      reopenedKeywords?: string[]
+      cancelledKeywords?: string[]
     }
     hotfixIssueType: string
   }
@@ -2136,6 +2140,8 @@ export type WorkflowPolicyInput = {
   profileName?: string
   workflowMode?: 'standard' | 'diverged_dev_draft'
   mrTitleFormat?: 'bracket' | 'dash'
+  automationLevel?: AutomationLevel
+  radar?: Partial<RadarPolicyConfig>
   branches?: Partial<WorkflowPolicy['branches']>
   tags?: Partial<WorkflowPolicy['tags']>
   jiraStatuses?: {
@@ -2737,6 +2743,112 @@ export type ReplaceStagingMrResult = {
   closedOldMr: GitLabMergeRequestInspection | null
   jiraCommented: boolean
   warnings: string[]
+}
+
+// --- v1.3.2 Live Task Radar & Event Watchers ---
+
+export type AutomationLevel = 'copilot' | 'smart_auto'
+
+export type RadarPolicyConfig = {
+  artifactPollEnabled: boolean
+  artifactPollIntervalMs: number
+  staleDraftWarningDays: number
+  autoFetchOnStatusChange: boolean
+  autoRecheckOnCommit: boolean
+}
+
+export type PipelineAlertFlag =
+  | 'dev_drift'
+  | 'missing_code_risk'
+  | 'ai_proof_missing'
+  | 'draft_stale'
+  | 'reopen_pending'
+  | 'dependency_blocked'
+  | 'staging_conflict'
+
+export type PipelineBucket = 'active' | 'done_cleanup'
+
+export type PipelineRepoStatus = {
+  repoId: string
+  repoName: string
+  role: string
+  rootBranch: string | null
+  devBranch: string | null
+  inProgressGitOp: 'merge' | 'cherry-pick' | 'rebase' | null
+  hasConflict: boolean
+  unappliedDevCommits: number
+  missingOnStagingCount: number
+  stagingVsDevelopDiffCount: number
+  mergeTreeConflict: boolean
+  preUndraftReady: boolean
+  blockingReasons: string[]
+}
+
+export type PipelineNextAction = {
+  kind:
+    | 'create_staging_conflict_branch'
+    | 'sync_dev_branch'
+    | 'check_dependency'
+    | 'undraft_staging_mr'
+    | 'create_dual_mrs'
+    | 'review_manifest'
+    | 'audit_staging'
+    | 'open_workspace'
+  label: string
+  tone: 'primary' | 'warning' | 'danger' | 'success' | 'neutral'
+  focusAction?: string
+}
+
+export type PipelineTaskRow = {
+  issueKey: string
+  parentKey: string | null
+  folderKey: string
+  summary: string
+  jiraStatus: string
+  jiraStatusCategory: string | null
+  bucket: PipelineBucket
+  dependsOnIssueKey: string | null
+  repos: PipelineRepoStatus[]
+  aiArtifacts: {
+    hasVerificationReport: boolean
+    hasHandover: boolean
+    verdict: 'PASS' | 'PARTIAL' | 'BLOCKED' | 'MISSING'
+    checks: { build: boolean; test: boolean; runtime: boolean; edgeCases: boolean }
+    uiNotTested: boolean
+    visualProofCount: number
+    summaryExcerpt?: string
+    locked: boolean
+  }
+  mrs: {
+    devMr: ReleaseManifestRecord['devMr'] | null
+    stagingMr: ReleaseManifestRecord['stagingMr'] | null
+    draftAgeDays: number | null
+  }
+  flags: PipelineAlertFlag[]
+  needsAction: boolean
+  nextAction: PipelineNextAction
+  updatedAt: string
+}
+
+export type PipelineSummaryResponse = {
+  enabled: boolean
+  automationLevel: AutomationLevel
+  stgFreeze: {
+    active: boolean
+    source: string | null
+    reason: string | null
+    activeHotfixes: Array<{ issueKey: string; summary: string; status: string; severity: 'critical' | 'high'; createdAt?: string | null }>
+  }
+  activeCount: number
+  doneCleanupCount: number
+  needsActionCount: number
+  flagCounts: Record<PipelineAlertFlag, number>
+  lastScannedAt: string
+}
+
+export type PipelineRadarResponse = PipelineSummaryResponse & {
+  rows: PipelineTaskRow[]
+  visible: boolean
 }
 
 export type PromoteStagingResult = WorkflowActionExecutionResult & {
