@@ -1557,7 +1557,7 @@ export function TaskPackBuilder({
                             {currentLen > 55 ? (
                               <span
                                 className="ml-auto text-[11px] tabular-nums text-[#B45309] dark:text-amber-300"
-                                title="Tên nhánh hơi dài — có thể bấm 'Siêu ngắn' hoặc 'Chung US' để rút gọn"
+                                title="Tên nhánh hơi dài — có thể bấm 'Siêu ngắn' hoặc 'Chung <cha>' để rút gọn"
                               >
                                 {currentLen} ký tự
                               </span>

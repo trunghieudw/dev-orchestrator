@@ -384,4 +384,56 @@ describe('ConnectWizard repo draft collapse helpers', () => {
       'Bấm đúp không tạo 2 bản ghi',
     ])
   })
+
+  it('uses "Chung <PARENT-KEY>" when parent issue is a Task instead of Story, keeping commitPrefix intact', () => {
+    const presets = buildBranchPresets(
+      {
+        issue: {
+          key: 'ACME-1061',
+          summary: 'Implement BE API',
+          status: 'To Do',
+          statusCategory: 'new',
+          issueType: 'Sub-task',
+          subtask: true,
+          priority: 'Medium',
+          parentKey: 'ACME-1060',
+          parentSummary: 'Refactor invoice pipeline',
+          estimate: '3h',
+          updated: null,
+          components: [],
+          url: 'https://jira.example.com/browse/ACME-1061',
+          descriptionMarkdown: '',
+        },
+        parent: {
+          key: 'ACME-1060',
+          summary: 'Refactor invoice pipeline',
+          status: 'In Progress',
+          statusCategory: 'indeterminate',
+          issueType: 'Task',
+          subtask: false,
+          priority: 'Medium',
+          parentKey: null,
+          parentSummary: null,
+          estimate: null,
+          updated: null,
+          components: [],
+          url: 'https://jira.example.com/browse/ACME-1060',
+          descriptionMarkdown: '',
+        },
+      },
+      'feature',
+    )
+    const parentPreset = presets.find((p) => p.id === 'parent')
+    assert.ok(parentPreset)
+    assert.equal(parentPreset.label, 'Chung ACME-1060')
+
+    const subRepo = toRepoForm(
+      suggested('api', { branchName: 'feature/ACME-1061-api', commitPrefix: '[ACME-1061]' }),
+      'feature',
+      null,
+    )
+    const applied = applyBranchPreset(subRepo, parentPreset)
+    assert.equal(applied.branchName, parentPreset.branchName)
+    assert.equal(applied.commitPrefix, '[ACME-1061]')
+  })
 })

@@ -381,5 +381,22 @@ describe('client us-breakdown utilities', () => {
     })
     assert.match(prompt8h, /8h/)
     assert.match(prompt8h, /tối thiểu 2 Sub-task/)
+
+    // Task parent adapts wording and embeds DEV_FLOW.md rules while keeping JSON schema
+    const taskCtx = sampleContext()
+    taskCtx.issue.issueType = 'Task'
+    const taskPrompt = buildUsBreakdownPrompt({
+      context: taskCtx,
+      existingSubtasks: [],
+      scopes: ['BE', 'FE'],
+      dailyTargetHours: 9,
+    })
+    assert.match(taskPrompt, /# Yêu cầu phân rã Task thành Sub-task kỹ thuật/)
+    assert.match(taskPrompt, /\*\*Mã Task:\*\*/)
+    assert.doesNotMatch(taskPrompt, /\*\*Mã US:\*\*/)
+    assert.match(taskPrompt, /Quy ước triển khai theo DEV_FLOW\.md/)
+    assert.match(taskPrompt, /merge = sub-task Done/)
+    assert.match(taskPrompt, /\[<KEY>\] - Mô tả ngắn/)
+    assert.match(taskPrompt, /ACME-1042-breakdown-subtasks\.json/)
   })
 })
