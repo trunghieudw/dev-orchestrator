@@ -2702,6 +2702,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
           descriptionMarkdown: raw.issue?.descriptionMarkdown,
         },
         parent: raw.parent ?? null,
+        includedSubtasks: Array.isArray(raw.includedSubtasks) ? raw.includedSubtasks : [],
         folderKey,
         confluenceDocs: Array.isArray(raw.confluenceDocs) ? raw.confluenceDocs : [],
         figmaUrls: Array.isArray(raw.figmaUrls) ? raw.figmaUrls : [],
@@ -2787,6 +2788,42 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
             : null,
         relatedContextMarkdown,
         dossierPath: dossierGroupKey ? `C:/Workspace/.ai/dossiers/${dossierGroupKey}-dossier.md` : null,
+      })
+      return
+    }
+
+    if (method === 'POST' && p === '/task-pack/generate-batch') {
+      const raw = (req.body ?? {}) as {
+        parentIssue?: { key?: string; summary?: string }
+        subtasks?: Array<{ key?: string; summary?: string }>
+      }
+      const parentKey = String(raw.parentIssue?.key || 'ACME-1040').trim().toUpperCase()
+      const subtasks = Array.isArray(raw.subtasks) ? raw.subtasks : []
+      const results = subtasks.map((sub) => {
+        const subKey = String(sub.key || '').trim().toUpperCase()
+        if (!/^[A-Z][A-Z0-9]+-\d+$/.test(subKey)) {
+          return {
+            issueKey: subKey || 'UNKNOWN',
+            folderKey: subKey || 'UNKNOWN',
+            ok: false,
+            error: 'Mã Sub-task không hợp lệ',
+          }
+        }
+        return {
+          issueKey: subKey,
+          folderKey: subKey,
+          ok: true,
+          specPath: `${fx.setupStatus.aiTasksRoot}/${subKey}/spec.md`,
+          kickoffPath: `${fx.setupStatus.aiTasksRoot}/${subKey}/kickoff-prompt.md`,
+        }
+      })
+      const succeededCount = results.filter((r) => r.ok).length
+      res.json({
+        parentKey,
+        total: results.length,
+        succeededCount,
+        failedCount: results.length - succeededCount,
+        results,
       })
       return
     }

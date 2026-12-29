@@ -4,13 +4,16 @@ import { z } from 'zod'
 import { ApiError } from '../utils/http'
 import {
   appendNoteToTaskPack,
+  generateBatchSubtaskTaskPacks,
   generateTaskPack,
   markBreakdownSyncApplied,
   readBreakdownSyncState,
   readVerificationReport,
   resolveVerificationScreenshotPath,
   saveBreakdownPromptFile,
+  type PackIssue,
 } from '../services/taskpack.service'
+import { getPackIssuesByKeys } from '../services/jira.service'
 import { listNotes } from '../services/notes.service'
 import {
   ensureTaskGraphBootstrapped,
@@ -52,6 +55,7 @@ const issueSchema = z.object({
 const generateSchema = z.object({
   issue: issueSchema,
   parent: issueSchema.nullable().optional(),
+  includedSubtasks: z.array(issueSchema).max(50).optional(),
   folderKey: z.string().min(1).max(40),
   confluenceDocs: z
     .array(
@@ -367,14 +371,47 @@ taskpackRouter.get('/verification-asset', (req, res, next) => {
   }
 })
 
+async function enrichSubtasksForPack(subtasks: PackIssue[] | undefined): Promise<PackIssue[]> {
+  if (!subtasks || subtasks.length === 0) return []
+  const missingKeys = subtasks
+    .filter((sub) => !sub.descriptionMarkdown)
+    .map((sub) => sub.key.trim().toUpperCase())
+  if (missingKeys.length === 0) return subtasks
+  try {
+    const details = await getPackIssuesByKeys(missingKeys)
+    return subtasks.map((sub) => {
+      const detail = details.get(sub.key.trim().toUpperCase())
+      if (!detail) return sub
+      return {
+        ...sub,
+        summary: sub.summary || detail.summary,
+        url: sub.url || detail.url,
+        issueType: sub.issueType || detail.issueType,
+        status: sub.status || detail.status,
+        estimate: sub.estimate ?? detail.estimate,
+        descriptionMarkdown: sub.descriptionMarkdown || detail.descriptionMarkdown,
+        components: sub.components?.length ? sub.components : detail.components,
+        labels: sub.labels?.length ? sub.labels : detail.labels,
+        jiraLinks: sub.jiraLinks?.length ? sub.jiraLinks : detail.jiraLinks,
+      }
+    })
+  } catch {
+    return subtasks
+  }
+}
+
 taskpackRouter.post('/generate', async (req, res, next) => {
   try {
     const body = generateSchema.parse(req.body)
     const { relatedNotes, devNoteBacklinks } = await loadNotesForKnowledgeGraph(body.issue.key)
+    const includedSubtasks = body.dryRun
+      ? body.includedSubtasks ?? []
+      : await enrichSubtasksForPack(body.includedSubtasks)
     const result = await generateTaskPack(
       {
         issue: body.issue,
         parent: body.parent ?? null,
+        includedSubtasks,
         folderKey: body.folderKey,
         confluenceDocs: body.confluenceDocs,
         figmaUrls: body.figmaUrls,
@@ -398,6 +435,59 @@ taskpackRouter.post('/generate', async (req, res, next) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ApiError(400, 'Dữ liệu task pack không hợp lệ', error.flatten()))
+      return
+    }
+    next(error)
+  }
+})
+
+const batchGenerateSchema = z.object({
+  parentIssue: issueSchema,
+  subtasks: z.array(issueSchema).min(1).max(50),
+  confluenceDocs: generateSchema.shape.confluenceDocs,
+  figmaUrls: generateSchema.shape.figmaUrls,
+  selectedRepos: z
+    .array(
+      z.object({
+        repoId: z.string().min(1).max(40),
+        baseBranch: z.string().trim().max(160).optional(),
+        useSharedParentBranch: z.boolean().optional(),
+        sharedBranchName: z.string().trim().max(200).optional(),
+        branchType: z.enum(['feature', 'bugfix', 'hotfix']).optional(),
+      }),
+    )
+    .max(10),
+  extraNotes: z.string().max(50_000).optional(),
+  promptProfile: z.enum(['light', 'standard', 'strict']).optional(),
+  acceptanceCriteria: z.array(z.string().trim().max(400)).max(30).optional(),
+  relatedFolderKeys: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
+  includeParentDossier: z.boolean().optional(),
+})
+
+taskpackRouter.post('/generate-batch', async (req, res, next) => {
+  try {
+    const body = batchGenerateSchema.parse(req.body)
+    const { relatedNotes, devNoteBacklinks } = await loadNotesForKnowledgeGraph(body.parentIssue.key)
+    const enrichedSubtasks = await enrichSubtasksForPack(body.subtasks)
+    const result = await generateBatchSubtaskTaskPacks(
+      {
+        parentIssue: body.parentIssue,
+        subtasks: enrichedSubtasks,
+        confluenceDocs: body.confluenceDocs,
+        figmaUrls: body.figmaUrls,
+        selectedRepos: body.selectedRepos,
+        extraNotes: body.extraNotes,
+        promptProfile: body.promptProfile,
+        acceptanceCriteria: body.acceptanceCriteria,
+        relatedFolderKeys: body.relatedFolderKeys,
+        includeParentDossier: body.includeParentDossier,
+      },
+      { relatedNotes, devNoteBacklinks },
+    )
+    res.json(result)
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ApiError(400, 'Dữ liệu xuất batch task pack không hợp lệ', error.flatten()))
       return
     }
     next(error)

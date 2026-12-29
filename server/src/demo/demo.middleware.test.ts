@@ -290,6 +290,29 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.ok(metaJson.inheritedComponents.includes('Inventory'))
       assert.equal(metaJson.existingSubtasks.some((s) => s.key === 'ACME-1051'), true)
 
+      // Task parent (ACME-1057) also supports subtask-meta & bulk creation in Demo Mode
+      const taskMetaRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1057/subtask-meta`)
+      assert.equal(taskMetaRes.status, 200)
+      const taskMetaJson = (await taskMetaRes.json()) as {
+        canCreate: boolean
+        parentIssueType: string
+        defaultIssueTypeId: string
+      }
+      assert.equal(taskMetaJson.canCreate, true)
+      assert.equal(taskMetaJson.parentIssueType, 'Task')
+      assert.equal(taskMetaJson.defaultIssueTypeId, '10003')
+
+      const taskBulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1057/subtasks/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ summary: '[BE] Export CSV streaming', originalEstimate: '2h' }],
+        }),
+      })
+      assert.equal(taskBulkRes.status, 200)
+      const taskBulkJson = (await taskBulkRes.json()) as { createdCount: number }
+      assert.equal(taskBulkJson.createdCount, 1)
+
       const bulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtasks/bulk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1113,6 +1136,51 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(replaceJson.ok, true)
       assert.equal(replaceJson.newMr.draft, true)
       assert.equal(replaceJson.closedOldMr.state, 'closed')
+
+      const bundleRes = await fetch(`${baseUrl}/api/task-pack/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issue: { key: 'ACME-1040', summary: 'Batch receipt US', issueType: 'Story' },
+          includedSubtasks: [
+            { key: 'ACME-1041', summary: 'API part', issueType: 'Sub-task', status: 'To Do' },
+            { key: 'ACME-1042', summary: 'FE part', issueType: 'Sub-task', status: 'In Progress' },
+          ],
+          folderKey: 'ACME-1040',
+          confluenceDocs: [],
+          figmaUrls: [],
+          selectedRepos: [],
+          dryRun: true,
+        }),
+      })
+      assert.equal(bundleRes.status, 200)
+      const bundleJson = (await bundleRes.json()) as { specMarkdown: string; kickoffMarkdown: string }
+      assert.match(bundleJson.specMarkdown, /## Sub-task đi kèm \(2\)/)
+      assert.match(bundleJson.kickoffMarkdown, /## Sub-task trong gói triển khai \(2\)/)
+
+      const batchRes = await fetch(`${baseUrl}/api/task-pack/generate-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parentIssue: { key: 'ACME-1040', summary: 'Batch receipt US' },
+          subtasks: [
+            { key: 'ACME-1041', summary: 'API part' },
+            { key: 'BAD', summary: 'Invalid' },
+          ],
+        }),
+      })
+      assert.equal(batchRes.status, 200)
+      const batchJson = (await batchRes.json()) as {
+        total: number
+        succeededCount: number
+        failedCount: number
+        results: Array<{ issueKey: string; ok: boolean }>
+      }
+      assert.equal(batchJson.total, 2)
+      assert.equal(batchJson.succeededCount, 1)
+      assert.equal(batchJson.failedCount, 1)
+      assert.equal(batchJson.results[0]?.ok, true)
+      assert.equal(batchJson.results[1]?.ok, false)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

@@ -75,7 +75,7 @@ import {
   type LiveNotificationAlert,
 } from './notification-inbox'
 import { isTypingTarget } from './notes'
-import { issueTypeMeta, jiraStatusTone } from './semantic'
+import { canShowSubtaskBreakdownTab, issueTypeMeta, jiraStatusTone, subtaskBreakdownTabLabel } from './semantic'
 import { primaryAction } from './task-priority'
 import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, EffectiveStgFreezeState, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, LeaderCapabilities, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
@@ -351,7 +351,7 @@ function AppContent() {
 
       const cached = contextCacheRef.current.get(key) ?? null
       setContext(cached)
-      if (!options?.forAudit && cached && !issueTypeMeta(cached.issue.issueType, cached.issue.subtask).isParentContainer) {
+      if (!options?.forAudit && cached && !canShowSubtaskBreakdownTab(cached.issue.issueType, cached.issue.subtask)) {
         setPane((current) => (current === 'breakdown' ? 'pack' : current))
       }
       setContextLoading(!cached)
@@ -363,8 +363,8 @@ function AppContent() {
         if (openTaskSeqRef.current !== reqId) return
         setContext(data)
         if (!options?.forAudit) {
-          const isParent = issueTypeMeta(data.issue.issueType, data.issue.subtask).isParentContainer
-          setPane((current) => (current === 'breakdown' && !isParent ? 'pack' : current))
+          const canBreakdown = canShowSubtaskBreakdownTab(data.issue.issueType, data.issue.subtask)
+          setPane((current) => (current === 'breakdown' && !canBreakdown ? 'pack' : current))
           setIssues((current) => (current.some((issue) => issue.key === data.issue.key) ? current : [data.issue, ...current]))
         }
       } catch (error) {
@@ -828,7 +828,7 @@ function AppContent() {
           } else if (
             event.key === '5' &&
             context?.issue.key === selectedKey &&
-            issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+            canShowSubtaskBreakdownTab(context.issue.issueType, context.issue.subtask)
           ) {
             event.preventDefault()
             setPane('breakdown')
@@ -1549,14 +1549,15 @@ function AppContent() {
                         ...(inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key)
                           ? [{ id: 'audit' as const, label: 'Soát nhanh', title: 'Phím tắt: Alt+4' }]
                           : []),
-                        ...(issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+                        ...(canShowSubtaskBreakdownTab(context.issue.issueType, context.issue.subtask)
                           ? [
                               {
                                 id: 'breakdown' as const,
-                                label:
-                                  (context.subtasks?.length ?? 0) > 0
-                                    ? `Phân rã US (${context.subtasks?.length})`
-                                    : 'Phân rã US',
+                                label: subtaskBreakdownTabLabel(
+                                  context.issue.issueType,
+                                  context.subtasks?.length ?? 0,
+                                  context.issue.subtask,
+                                ),
                                 title: 'Phím tắt: Alt+5',
                               },
                             ]

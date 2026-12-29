@@ -1483,6 +1483,94 @@ async function searchIssuePages(jql: string, fields: string): Promise<BriefIssue
   return searchRawIssues(jql, fields) as Promise<BriefIssue[]>
 }
 
+export type JiraPackIssueDetail = {
+  key: string
+  summary: string
+  url: string
+  issueType: string
+  status: string
+  estimate: string | null
+  descriptionMarkdown: string
+  components: string[]
+  labels: string[]
+  jiraLinks: Array<{ type: string; key: string }>
+}
+
+export async function getPackIssuesByKeys(rawKeys: readonly string[]): Promise<Map<string, JiraPackIssueDetail>> {
+  const keys = [...new Set(rawKeys.map((k) => k.trim().toUpperCase()).filter((k) => ISSUE_KEY_RE.test(k)))]
+  const out = new Map<string, JiraPackIssueDetail>()
+  if (keys.length === 0) return out
+  const res = await jiraClient().get<{
+    issues?: Array<{
+      key?: string
+      fields?: Record<string, unknown>
+      renderedFields?: { description?: string }
+    }>
+  }>('/rest/api/2/search', {
+    params: {
+      jql: `key in (${keys.join(',')})`,
+      fields: 'summary,status,issuetype,timetracking,description,components,labels,issuelinks',
+      expand: 'renderedFields',
+      startAt: 0,
+      maxResults: Math.min(50, keys.length),
+    },
+  })
+  if (res.status >= 400) throw axiosFailure(res.status, res.data)
+  for (const item of res.data.issues ?? []) {
+    const key = (item.key ?? '').trim().toUpperCase()
+    if (!key) continue
+    const f = item.fields ?? {}
+    const tracking = asRecord(f.timetracking)
+    const estimate = asText(tracking?.originalEstimate).trim() || asText(tracking?.remainingEstimate).trim() || null
+    const renderedDesc = typeof item.renderedFields?.description === 'string' ? item.renderedFields.description : ''
+    const rawDesc = typeof f.description === 'string' ? f.description : ''
+    const descriptionMarkdown = renderedDesc
+      ? htmlToMarkdown(rewriteJiraAttachmentImgHtml(renderedDesc))
+      : rawDesc.trim()
+    const components = Array.isArray(f.components)
+      ? f.components
+          .map((c) => asText(asRecord(c)?.name).trim())
+          .filter(Boolean)
+      : []
+    const labels = Array.isArray(f.labels)
+      ? f.labels.map((l) => asText(l).trim()).filter(Boolean)
+      : []
+    const jiraLinks: Array<{ type: string; key: string }> = []
+    if (Array.isArray(f.issuelinks)) {
+      for (const link of f.issuelinks) {
+        const rec = asRecord(link)
+        const typeRec = asRecord(rec?.type)
+        const inward = asRecord(rec?.inwardIssue)
+        const outward = asRecord(rec?.outwardIssue)
+        if (inward?.key) {
+          jiraLinks.push({
+            type: asText(typeRec?.inward).trim() || asText(typeRec?.name).trim() || 'relates to',
+            key: String(inward.key).trim().toUpperCase(),
+          })
+        } else if (outward?.key) {
+          jiraLinks.push({
+            type: asText(typeRec?.outward).trim() || asText(typeRec?.name).trim() || 'relates to',
+            key: String(outward.key).trim().toUpperCase(),
+          })
+        }
+      }
+    }
+    out.set(key, {
+      key,
+      summary: asText(f.summary).trim(),
+      url: issueUrl(key),
+      issueType: asText(asRecord(f.issuetype)?.name).trim(),
+      status: statusNameOf(f.status),
+      estimate,
+      descriptionMarkdown,
+      components,
+      labels,
+      jiraLinks,
+    })
+  }
+  return out
+}
+
 export type MyDatedWorklog = WorklogEntry & {
   issueKey: string
   summary: string

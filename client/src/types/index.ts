@@ -568,6 +568,23 @@ export type PackResult = {
   dossierPath?: string | null
 }
 
+export type BatchPackItemResult = {
+  issueKey: string
+  folderKey: string
+  ok: boolean
+  specPath?: string | null
+  kickoffPath?: string | null
+  error?: string | null
+}
+
+export type BatchPackResult = {
+  parentKey: string
+  total: number
+  succeededCount: number
+  failedCount: number
+  results: BatchPackItemResult[]
+}
+
 export type BranchResult = {
   repoId: string
   repoName: string

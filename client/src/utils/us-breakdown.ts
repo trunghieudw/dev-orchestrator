@@ -479,6 +479,11 @@ export function buildUsBreakdownPrompt(options: {
       ? options.dailyTargetHours
       : 9
   const issue = context.issue
+  const rawType = (issue.issueType ?? '').trim()
+  const isStoryOrEpic =
+    !rawType || /^(?:story|user\s*story|us|epic)$/i.test(rawType) || /\buser\s*story\b/i.test(rawType)
+  const parentHeadingLabel = isStoryOrEpic ? 'User Story (US)' : rawType
+  const parentCodeLabel = isStoryOrEpic ? 'Mã US' : `Mã ${rawType}`
   const activeScopes = scopes.length > 0 ? scopes : (['BE', 'FE'] as const)
   const scopePrefixList = activeScopes
     .filter((s) => s !== 'OTHER')
@@ -486,12 +491,12 @@ export function buildUsBreakdownPrompt(options: {
     .join(', ')
 
   const lines: string[] = [
-    `# Yêu cầu phân rã User Story thành Sub-task kỹ thuật — ${issue.key}`,
+    `# Yêu cầu phân rã ${parentHeadingLabel} thành Sub-task kỹ thuật — ${issue.key}`,
     '',
-    'Bạn là kỹ sư phần mềm đang làm việc trực tiếp trên codebase cục bộ. Hãy **quét codebase thực tế** (controller/API, service, repository, schema DB, component UI, test liên quan) trước khi phân rã User Story dưới đây thành danh sách **Sub-task** sẵn sàng tạo lên Jira.',
+    `Bạn là kỹ sư phần mềm đang làm việc trực tiếp trên codebase cục bộ. Hãy **quét codebase thực tế** (controller/API, service, repository, schema DB, component UI, test liên quan) trước khi phân rã ${parentHeadingLabel} dưới đây thành danh sách **Sub-task** sẵn sàng tạo lên Jira.`,
     '',
-    '## 1. Thông tin User Story (US)',
-    `- **Mã US:** \`${issue.key}\``,
+    `## 1. Thông tin ${parentHeadingLabel}`,
+    `- **${parentCodeLabel}:** \`${issue.key}\``,
     `- **Loại issue:** ${issue.issueType || 'Story'}`,
     `- **Tiêu đề:** ${issue.summary}`,
   ]
@@ -504,7 +509,7 @@ export function buildUsBreakdownPrompt(options: {
     lines.push(`- **Epic / Issue cha:** \`${context.parent.key}\` — ${context.parent.summary}`)
   }
 
-  lines.push('', '### Mô tả & Acceptance Criteria (US)')
+  lines.push('', `### Mô tả & Acceptance Criteria (${isStoryOrEpic ? 'US' : rawType})`)
   lines.push(issue.descriptionMarkdown?.trim() ? redactText(issue.descriptionMarkdown.trim()) : '_Chưa có mô tả chi tiết trên Jira._')
 
   const validDocs = (context.confluencePages ?? []).filter((doc) => doc.markdown && doc.markdown.trim())
@@ -532,9 +537,9 @@ export function buildUsBreakdownPrompt(options: {
     }
   }
 
-  lines.push('', '## 4. Sub-task đã tồn tại trên US (KHÔNG tạo trùng)')
+  lines.push('', `## 4. Sub-task đã tồn tại trên ${isStoryOrEpic ? 'US' : issue.key} (KHÔNG tạo trùng)`)
   if (existingSubtasks.length === 0) {
-    lines.push('- _Hiện chưa có Sub-task nào trên US này._')
+    lines.push(`- _Hiện chưa có Sub-task nào trên ${isStoryOrEpic ? 'US' : rawType} này._`)
   } else {
     for (const sub of existingSubtasks) {
       lines.push(`- \`${sub.key}\` [${sub.status || 'Open'}] ${sub.summary}`)
@@ -550,6 +555,12 @@ export function buildUsBreakdownPrompt(options: {
     `3. **Giới hạn 1 ngày / Sub-task:** Mỗi Sub-task **không vượt quá 1 ngày làm việc được cấu hình (${maxDayHours}h)** (ưu tiên \`2h\`–\`6h\`). Nếu khối lượng công việc vượt quá \`${maxDayHours}h\`, bắt buộc **tách giữ tối thiểu 2 Sub-task** (không gộp quá ${maxDayHours}h vào 1 Sub-task).`,
     '4. **Định dạng estimate Jira:** Dùng chuỗi chuẩn Jira như `"2h"`, `"4h"`, `"1h 30m"`, `"45m"`.',
     '5. **Bảo mật (Zero-Leak):** Không đưa PAT, token, password, mật khẩu DB hay đường dẫn cá nhân vào kết quả.',
+    '',
+    '### Quy ước triển khai theo DEV_FLOW.md (khi chia Sub-task)',
+    `- Mỗi Sub-task là 1 phần việc gọn (<= ${maxDayHours}h), có scope \`[BE]\`/\`[FE]\`/\`[DB]\`/\`[QA]\`, tương ứng 1 đơn vị merge vào \`develop\` (\`merge = sub-task Done\`).`,
+    '- Tên nhánh gốc `feature/` | `bugfix/` | `hotfix/<KEY>` tách từ `origin/staging` (hoặc nhánh gốc ticket phụ thuộc); nhánh `-dev` tách từ `origin/develop` và chép commit riêng bằng cherry-pick; mở song song MR `Draft:` vào `staging`.',
+    '- Format commit & MR: `[<KEY>] - Mô tả ngắn`.',
+    '- **Quy tắc AI Agent (Mục 7):** Chỉ ghi file JSON phân rã, không tự commit/push/merge/force-push, dừng hỏi nếu thiếu thông tin phụ thuộc, và ghi rõ nếu chưa test giao diện.',
   )
 
   if (extraInstruction?.trim()) {

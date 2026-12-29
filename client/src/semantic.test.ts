@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { issueTypeMeta, matchesIssueTypeFilter } from './semantic'
+import { canShowSubtaskBreakdownTab, issueTypeMeta, matchesIssueTypeFilter, subtaskBreakdownTabLabel } from './semantic'
 
 describe('issueTypeMeta', () => {
   it('flags Story / User Story / US as parent container with warning tinted badge', () => {
@@ -65,5 +65,24 @@ describe('issueTypeMeta', () => {
     assert.equal(matchesIssueTypeFilter('Story', false, 'parent'), true)
     assert.equal(matchesIssueTypeFilter('Epic', false, 'parent'), true)
     assert.equal(matchesIssueTypeFilter('Bug', false, 'parent'), false)
+  })
+
+  it('unlocks Sub-task breakdown tab for Task/Bug while keeping logwork warning strictly on Story/Epic', () => {
+    for (const type of ['Story', 'User Story', 'Epic', 'Task', 'Bug']) {
+      assert.equal(canShowSubtaskBreakdownTab(type, false), true)
+    }
+    assert.equal(canShowSubtaskBreakdownTab('Sub-task', true), false)
+    assert.equal(canShowSubtaskBreakdownTab('Sub-task', false), false)
+    assert.equal(canShowSubtaskBreakdownTab('Technical Task', true), false)
+
+    assert.equal(subtaskBreakdownTabLabel('Story', 0, false), 'Phân rã US')
+    assert.equal(subtaskBreakdownTabLabel('Story', 3, false), 'Phân rã US (3)')
+    assert.equal(subtaskBreakdownTabLabel('Task', 0, false), 'Sub-task')
+    assert.equal(subtaskBreakdownTabLabel('Task', 4, false), 'Sub-task (4)')
+    assert.equal(subtaskBreakdownTabLabel('Bug', 2, false), 'Sub-task (2)')
+
+    assert.equal(issueTypeMeta('Task', false).isParentContainer, false)
+    assert.equal(issueTypeMeta('Bug', false).isParentContainer, false)
+    assert.equal(issueTypeMeta('Story', false).isParentContainer, true)
   })
 })

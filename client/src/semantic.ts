@@ -109,6 +109,25 @@ export function issueTypeMeta(issueType: string | null | undefined, subtask?: bo
   }
 }
 
+/** True for every non-Sub-task issue (Story, Epic, Task, Bug...) so users can break down into Sub-tasks. */
+export function canShowSubtaskBreakdownTab(issueType: string | null | undefined, subtask?: boolean): boolean {
+  if (subtask === true) return false
+  const raw = (issueType ?? '').trim()
+  if (/sub[- ]?task/i.test(raw)) return false
+  return true
+}
+
+/** Context-aware tab label for Alt+5: "Phân rã US" for Story/Epic, "Sub-task" for Task/Bug. */
+export function subtaskBreakdownTabLabel(
+  issueType: string | null | undefined,
+  subtaskCount = 0,
+  subtask?: boolean,
+): string {
+  const meta = issueTypeMeta(issueType, subtask)
+  const base = meta.isParentContainer ? 'Phân rã US' : 'Sub-task'
+  return subtaskCount > 0 ? `${base} (${subtaskCount})` : base
+}
+
 export type InboxTypeFilter = 'all' | 'workable' | 'subtask' | 'task_bug' | 'parent'
 
 /** Filter Jira issues in TaskInbox by type so users can hide US/Epic and focus on Sub-task/Task/Bug. */
