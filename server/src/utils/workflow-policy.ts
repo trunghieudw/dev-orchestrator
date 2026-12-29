@@ -51,6 +51,15 @@ const regexPatternSchema = z
 
 export const workflowModeSchema = z.enum(['standard', 'diverged_dev_draft'])
 export const mrTitleFormatSchema = z.enum(['bracket', 'dash'])
+export const automationLevelSchema = z.enum(['copilot', 'smart_auto'])
+
+export const workflowRadarSchema = z.object({
+  artifactPollEnabled: z.boolean().optional().default(true),
+  artifactPollIntervalMs: z.number().int().min(1500).max(10_000).optional().default(2500),
+  staleDraftWarningDays: z.number().int().min(1).max(60).optional().default(5),
+  autoFetchOnStatusChange: z.boolean().optional().default(false),
+  autoRecheckOnCommit: z.boolean().optional().default(true),
+})
 
 export const workflowBranchesSchema = z.object({
   develop: safeBranchRefSchema,
@@ -83,6 +92,8 @@ export const workflowJiraStatusesSchema = z.object({
     onStaging: safeString(60),
     readyForProd: safeString(60),
     done: safeString(60),
+    reopenedKeywords: z.array(safeString(40)).max(12).optional().default(['Reopen', 'Re-Open', 'Reopened']),
+    cancelledKeywords: z.array(safeString(40)).max(12).optional().default(['Cancelled', 'Canceled', "Won't Do"]),
   }),
   hotfixIssueType: safeString(60),
 })
@@ -137,6 +148,14 @@ export const workflowPolicySchema = z.object({
   profileName: safeString(80),
   workflowMode: workflowModeSchema.optional().default('standard'),
   mrTitleFormat: mrTitleFormatSchema.optional().default('bracket'),
+  automationLevel: automationLevelSchema.optional().default('copilot'),
+  radar: workflowRadarSchema.optional().default({
+    artifactPollEnabled: true,
+    artifactPollIntervalMs: 2500,
+    staleDraftWarningDays: 5,
+    autoFetchOnStatusChange: false,
+    autoRecheckOnCommit: true,
+  }),
   updatedAt: z.string().trim().min(1).max(64).optional(),
   branches: workflowBranchesSchema,
   tags: workflowTagsSchema,
@@ -157,6 +176,8 @@ export type WorkflowPolicyInput = {
   profileName?: string
   workflowMode?: 'standard' | 'diverged_dev_draft'
   mrTitleFormat?: 'bracket' | 'dash'
+  automationLevel?: 'copilot' | 'smart_auto'
+  radar?: Partial<NonNullable<WorkflowPolicy['radar']>>
   branches?: Partial<WorkflowPolicy['branches']>
   tags?: Partial<WorkflowPolicy['tags']>
   jiraStatuses?: {
@@ -178,6 +199,14 @@ export function createDefaultWorkflowPolicy(): WorkflowPolicy {
     profileName: 'Standard Enterprise Workflow',
     workflowMode: 'standard',
     mrTitleFormat: 'bracket',
+    automationLevel: 'copilot',
+    radar: {
+      artifactPollEnabled: true,
+      artifactPollIntervalMs: 2500,
+      staleDraftWarningDays: 5,
+      autoFetchOnStatusChange: false,
+      autoRecheckOnCommit: true,
+    },
     branches: {
       develop: 'develop',
       staging: 'staging',
@@ -207,6 +236,8 @@ export function createDefaultWorkflowPolicy(): WorkflowPolicy {
         onStaging: 'On Staging',
         readyForProd: 'Ready for Prod',
         done: 'Done',
+        reopenedKeywords: ['Reopen', 'Re-Open', 'Reopened'],
+        cancelledKeywords: ['Cancelled', 'Canceled', "Won't Do"],
       },
       hotfixIssueType: 'Hotfix',
     },
@@ -264,6 +295,14 @@ export function mergeWorkflowPolicy(base: WorkflowPolicy, patch: WorkflowPolicyI
     profileName: patch.profileName ?? base.profileName,
     workflowMode: patch.workflowMode ?? base.workflowMode ?? 'standard',
     mrTitleFormat: patch.mrTitleFormat ?? base.mrTitleFormat ?? 'bracket',
+    automationLevel: patch.automationLevel ?? base.automationLevel ?? 'copilot',
+    radar: {
+      artifactPollEnabled: patch.radar?.artifactPollEnabled ?? base.radar?.artifactPollEnabled ?? true,
+      artifactPollIntervalMs: patch.radar?.artifactPollIntervalMs ?? base.radar?.artifactPollIntervalMs ?? 2500,
+      staleDraftWarningDays: patch.radar?.staleDraftWarningDays ?? base.radar?.staleDraftWarningDays ?? 5,
+      autoFetchOnStatusChange: patch.radar?.autoFetchOnStatusChange ?? base.radar?.autoFetchOnStatusChange ?? false,
+      autoRecheckOnCommit: patch.radar?.autoRecheckOnCommit ?? base.radar?.autoRecheckOnCommit ?? true,
+    },
     updatedAt: base.updatedAt,
     branches: {
       ...base.branches,

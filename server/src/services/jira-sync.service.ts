@@ -487,6 +487,26 @@ export class JiraSyncService {
     }
   }
 
+  /** Đọc nhanh snapshot Jira đã lưu trong RAM (0 JQL dư) cho Live Task Radar. */
+  getIssueSnapshot(issueKeyRaw: string): {
+    key: string
+    summary: string
+    status: string
+    statusCategory: string | null
+    updated: string | null
+  } | null {
+    const key = issueKeyRaw.trim().toUpperCase()
+    const snap = this.snapshots.get(key)
+    if (!snap) return null
+    return {
+      key,
+      summary: snap.summary,
+      status: snap.status,
+      statusCategory: null,
+      updated: snap.updated,
+    }
+  }
+
   /** Poll ngay (nút làm mới / cửa sổ lấy lại focus), có throttle chống spam. */
   trigger(): TriggerResult {
     const now = this.deps.now()

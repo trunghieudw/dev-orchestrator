@@ -1584,6 +1584,30 @@ export type CherryPickDevResult = {
 }
 
 /**
+ * Helper dùng chung cho cả `syncCherryPickDevBranch` và `Live Task Radar`:
+ * chạy `git cherry <devBranch> <rootBranch> <limitBaseRef>` để tách đúng commit đã chép (`-`)
+ * và commit còn thiếu trên nhánh `-dev` (`+`), không đếm nhầm commit của ticket phụ thuộc.
+ */
+export async function findUnappliedCommitsForDevBranch(
+  repoPath: string,
+  rootBranch: string,
+  devBranch: string,
+  limitBaseRef: string,
+): Promise<{ ok: boolean; applied: string[]; unapplied: string[] }> {
+  const cherryRes = await runGit(repoPath, ['cherry', devBranch, rootBranch, limitBaseRef])
+  if (cherryRes.code !== 0) {
+    return { ok: false, applied: [], unapplied: [] }
+  }
+  const applied: string[] = []
+  const unapplied: string[] = []
+  for (const line of cherryRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    if (line.startsWith('+ ')) unapplied.push(line.slice(2).trim())
+    else if (line.startsWith('- ')) applied.push(line.slice(2).trim())
+  }
+  return { ok: true, applied, unapplied }
+}
+
+/**
  * Mục 3 quy trình Diverged Develop: tạo nhánh `<nhánh-gốc>-dev` từ `origin/develop` (lần đầu)
  * hoặc đồng bộ các commit mới chưa có trên `-dev` bằng `git cherry` + `git cherry-pick` theo thứ tự cũ → mới.
  * Khi gặp conflict thật sẽ dừng giữ nguyên trạng thái `CONFLICT_IN_PROGRESS` cho IDE xử lý.
@@ -1731,17 +1755,11 @@ export async function syncCherryPickDevBranch(opts: {
         log: [...log, `Không thể checkout nhánh ${devBranch}: ${coRes.stderr.trim()}`],
       }
     }
-    // Dùng `git cherry` (patch-id) để bỏ qua commit đã có trên nhánh -dev (kể cả khi Re-Open sửa lỗi).
-    const cherryRes = await runGit(repoPath, ['cherry', devBranch, cleanSource, baseRef])
-    if (cherryRes.code === 0) {
-      const pendingFullSet = new Set<string>()
-      for (const line of cherryRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-        if (line.startsWith('+ ')) {
-          pendingFullSet.add(line.slice(2).trim())
-        } else if (line.startsWith('- ')) {
-          skippedCommits.push(line.slice(2).trim())
-        }
-      }
+    // Dùng helper `findUnappliedCommitsForDevBranch` (`git cherry` patch-id) để bỏ qua commit đã có trên `-dev`.
+    const cherry = await findUnappliedCommitsForDevBranch(repoPath, cleanSource, devBranch, baseRef)
+    if (cherry.ok) {
+      skippedCommits.push(...cherry.applied)
+      const pendingFullSet = new Set(cherry.unapplied)
       if (requestedShas.length > 0) {
         commitsToPick = requestedShas.filter((sha) => {
           const isPending = Array.from(pendingFullSet).some((full) => full.startsWith(sha) || sha.startsWith(full))

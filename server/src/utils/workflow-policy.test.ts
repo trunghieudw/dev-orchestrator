@@ -114,4 +114,28 @@ describe('workflow-policy & workflow-policy.service', () => {
     fs.writeFileSync(filePath, JSON.stringify({ schemaVersion: 99, enabled: true }))
     assert.throws(() => readWorkflowPolicy(), SchemaVersionTooNewError)
   })
+
+  it('giữ schemaVersion: 1 cho automationLevel, radar clamp và keywords mở rộng', () => {
+    const defaults = createDefaultWorkflowPolicy()
+    assert.equal(defaults.schemaVersion, 1)
+    assert.equal(defaults.automationLevel, 'copilot')
+    assert.equal(defaults.radar?.artifactPollIntervalMs, 2500)
+    assert.equal(defaults.radar?.autoFetchOnStatusChange, false)
+
+    const updated = validateWorkflowPolicy(
+      {
+        automationLevel: 'smart_auto',
+        radar: {
+          artifactPollIntervalMs: 3000,
+          staleDraftWarningDays: 7,
+          autoFetchOnStatusChange: true,
+        },
+      },
+      defaults,
+    )
+    assert.equal(updated.automationLevel, 'smart_auto')
+    assert.equal(updated.radar?.artifactPollIntervalMs, 3000)
+    assert.equal(updated.radar?.staleDraftWarningDays, 7)
+    assert.throws(() => validateWorkflowPolicy({ radar: { artifactPollIntervalMs: 500 } }, defaults))
+  })
 })
