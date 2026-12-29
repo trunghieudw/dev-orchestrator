@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   release-win:
@@ -234,6 +235,18 @@ jobs:
             release/*.cer
             release/install-cert.ps1
             release/SHA256SUMS.txt
+
+      - name: Trigger GitHub Pages refresh for Stable release
+        if: ${{ success() && env.IS_PRERELEASE == 'false' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          gh workflow run pages.yml --ref main
+          Write-Host "[release] Triggered pages.yml workflow_dispatch on main for $($env:TAG_NAME)"
 
       - name: Cleanup temporary signing artifacts
         if: always()
