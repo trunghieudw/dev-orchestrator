@@ -8,6 +8,7 @@ import {
   appendNoteToTaskPack,
   assertSafeScreenshotFilename,
   decodeImageDataUrl,
+  generateBatchSubtaskTaskPacks,
   generateTaskPack,
   isBugLikeIssue,
   parseVerificationReportMarkdown,
@@ -734,5 +735,80 @@ describe('self-verifying kickoff prompt engine & verification report', () => {
       reloadConfig({ homeDir: prevHome, overrideEnv: true, migrateLegacy: false })
       await fs.rm(tmpHome, { recursive: true, force: true })
     }
+  })
+
+  it('nhúng includedSubtasks vào spec.md và kickoff-prompt.md khi xuất gộp chung 1 Pack', () => {
+    const bundleInput: TaskPackInput = {
+      ...input,
+      issue: {
+        key: 'ACME-1040',
+        summary: 'Checkout Flow v2',
+        issueType: 'Story',
+        status: 'In Progress',
+      },
+      parent: null,
+      includedSubtasks: [
+        {
+          key: 'ACME-1041',
+          summary: 'Build checkout API',
+          issueType: 'Sub-task',
+          status: 'To Do',
+          estimate: '3h',
+          descriptionMarkdown: 'Tạo endpoint POST /api/checkout',
+        },
+        {
+          key: 'ACME-1042',
+          summary: 'Build checkout modal',
+          issueType: 'Sub-task',
+          status: 'In Progress',
+          estimate: '2h',
+        },
+      ],
+    }
+
+    const spec = renderSpec(bundleInput, 'ACME-1040')
+    assert.match(spec, /## Sub-task đi kèm \(2\)/)
+    assert.match(spec, /### ACME-1041 — Build checkout API/)
+    assert.match(spec, /Tạo endpoint POST \/api\/checkout/)
+    assert.match(spec, /### ACME-1042 — Build checkout modal/)
+
+    const kickoff = renderKickoff(bundleInput, 'ACME-1040', 'origin/staging')
+    assert.match(kickoff, /## Sub-task trong gói triển khai \(2\)/)
+    assert.match(kickoff, /- \[ \] \*\*ACME-1041\*\* \(To Do · 3h\): Build checkout API/)
+    assert.match(kickoff, /Quy tắc tách Commit & Logwork khi làm gộp/)
+  })
+
+  it('generateBatchSubtaskTaskPacks xuất rời từng Sub-task và giữ partial-failure safety', async () => {
+    const batch = await generateBatchSubtaskTaskPacks({
+      parentIssue: {
+        key: 'ACME-1040',
+        summary: 'Checkout Flow v2',
+        issueType: 'Story',
+      },
+      subtasks: [
+        {
+          key: 'ACME-1041',
+          summary: 'Build checkout API',
+          issueType: 'Sub-task',
+          status: 'To Do',
+        },
+        {
+          key: 'INVALID',
+          summary: 'Bad key should fail safely',
+          issueType: 'Sub-task',
+        },
+      ],
+      confluenceDocs: [],
+      figmaUrls: [],
+      selectedRepos: [{ repoId: 'be' }],
+    })
+
+    assert.equal(batch.parentKey, 'ACME-1040')
+    assert.equal(batch.total, 2)
+    assert.equal(batch.succeededCount, 1)
+    assert.equal(batch.failedCount, 1)
+    assert.equal(batch.results[0]?.ok, true)
+    assert.equal(batch.results[0]?.folderKey, 'ACME-1041')
+    assert.equal(batch.results[1]?.ok, false)
   })
 })

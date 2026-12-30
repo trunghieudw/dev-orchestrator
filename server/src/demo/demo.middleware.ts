@@ -54,6 +54,21 @@ import {
   validateWorkflowPolicy,
   type WorkflowPolicy,
 } from '../utils/workflow-policy'
+import {
+  assertCloudSyncAllowed,
+  CrossProviderSyncBlockedError,
+  type OriginKind,
+  type WorkspaceProviderBinding,
+} from '../providers/workspace-provider'
+import {
+  createDefaultGoogleBridgeConfig,
+  mergeGoogleBridgeConfig,
+  type GoogleBridgeConfig,
+  type GoogleBridgeConfigPatch,
+} from '../utils/google-bridge-config'
+import { sanitizeCloudPayload } from '../utils/cloud-sanitizer'
+import { evaluateGoogleTaskDoR } from '../utils/google-task-dor'
+import { formatSheetA1Cell } from '../connectors/google-workspace.connector'
 import { buildBranchSlug } from '../utils/slugify'
 import type { ReleaseManifestRecord } from '../services/release-manifest.service'
 import type { InProgressGitOperation } from '../services/git-guard.service'
@@ -284,6 +299,90 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
   const demoBreakdownApplied = new Map<string, Array<{ contentHash: string; appliedAt: string; createdKeys: string[] }>>()
   const demoRepoRuntimes = new Map<string, RepoRuntimeConfig | undefined>()
   let demoWorkflowPolicy: WorkflowPolicy = { ...initialFx.workflow.policy }
+  let demoGoogleBridgeConfig: GoogleBridgeConfig = {
+    ...createDefaultGoogleBridgeConfig(),
+    enabled: false,
+    oauthClientId: 'demo-desktop-client-id.apps.googleusercontent.com',
+    appModeHint: 'testing',
+    sheets: {
+      ...createDefaultGoogleBridgeConfig().sheets,
+      spreadsheetId: 'demo-backlog-sheet-id',
+      sheetTabName: 'Backlog',
+      headerRow: 1,
+    },
+    docs: {
+      specDocId: 'demo-spec-doc-id',
+      appendProgressLog: true,
+    },
+    authMeta: {
+      email: 'user@example.com',
+      scopes: [
+        'openid',
+        'email',
+        'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/documents',
+      ],
+      connectedAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 50 * 60 * 1000).toISOString(),
+      needsReconnect: false,
+    },
+  }
+  let demoGoogleConnected = true
+  let demoProviderBinding: WorkspaceProviderBinding = {
+    workspaceRootHash: 'demo-workspace-hash',
+    provider: 'atlassian',
+    updatedAt: new Date().toISOString(),
+  }
+  const demoPulledSpecs = new Set<string>()
+  const demoGoogleBacklogRows = [
+    {
+      rowNumber: 2,
+      taskId: 'ACME-001',
+      title: 'Tối ưu bộ nhớ đệm chỉ mục tìm kiếm cục bộ',
+      status: 'Ready',
+      priorityScore: 95,
+      branchPrTag: '',
+      acNotes:
+        '[Goal] Giảm độ trễ truy vấn FTS xuống < 5ms\n[Non-Scope] Không đổi định dạng file lưu trữ\n[Files] server/src/services/notes-logic.ts\n[AC] 1000 ghi chú tìm < 5ms; rỗng không crash',
+      docSectionRef: 'ACME-001',
+      agentMode: 'auto-safe',
+    },
+    {
+      rowNumber: 3,
+      taskId: 'ACME-002',
+      title: 'Bổ sung bộ lọc theo nhãn cho bảng điều phối Sprint',
+      status: 'Ready',
+      priorityScore: 88,
+      branchPrTag: '',
+      acNotes:
+        '[Goal] Cho phép lọc nhanh theo nhiều nhãn kết hợp\n[Non-Scope] Không lưu view lên server ngoài\n[Files] client/src/components/OverviewPage.tsx\n[AC] Chọn 2 nhãn lọc đúng giao điểm; nút Xóa lọc reset mượt',
+      docSectionRef: 'ACME-002',
+      agentMode: 'supervised',
+    },
+    {
+      rowNumber: 4,
+      taskId: 'ACME-003',
+      title: 'Thiết kế khung cảnh báo lệch cấu hình môi trường',
+      status: 'Ready',
+      priorityScore: 72,
+      branchPrTag: '',
+      acNotes: '[Goal] Cảnh báo khi thiếu biến môi trường bắt buộc\n[Non-Scope] Không tự sửa file .env',
+      docSectionRef: 'ACME-003',
+      agentMode: 'supervised',
+    },
+    {
+      rowNumber: 5,
+      taskId: 'ACME-004',
+      title: 'Gia cố hàng đợi đồng bộ kết quả kiểm thử biên',
+      status: 'Testing',
+      priorityScore: 64,
+      branchPrTag: 'feat/acme-004-sync-guard (#18)',
+      acNotes:
+        '[Goal] Chống rò rỉ token khi ghi biên bản kiểm thử\n[Non-Scope] Không retry nền vô hạn\n[Files] server/src/utils/cloud-sanitizer.ts\n[AC] Sample trace: Authorization: Bearer demo_fake_bearer_token_987654321 at C:/Users/demo/debug.log',
+      docSectionRef: 'ACME-004',
+      agentMode: 'supervised-strict',
+    },
+  ]
   const demoManifests = new Map<string, ReleaseManifestRecord>(Object.entries(initialFx.workflow.manifests))
   type DemoRepoBranchState = {
     currentBranch: string | null
@@ -2702,6 +2801,7 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
           descriptionMarkdown: raw.issue?.descriptionMarkdown,
         },
         parent: raw.parent ?? null,
+        includedSubtasks: Array.isArray(raw.includedSubtasks) ? raw.includedSubtasks : [],
         folderKey,
         confluenceDocs: Array.isArray(raw.confluenceDocs) ? raw.confluenceDocs : [],
         figmaUrls: Array.isArray(raw.figmaUrls) ? raw.figmaUrls : [],
@@ -2787,6 +2887,42 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
             : null,
         relatedContextMarkdown,
         dossierPath: dossierGroupKey ? `C:/Workspace/.ai/dossiers/${dossierGroupKey}-dossier.md` : null,
+      })
+      return
+    }
+
+    if (method === 'POST' && p === '/task-pack/generate-batch') {
+      const raw = (req.body ?? {}) as {
+        parentIssue?: { key?: string; summary?: string }
+        subtasks?: Array<{ key?: string; summary?: string }>
+      }
+      const parentKey = String(raw.parentIssue?.key || 'ACME-1040').trim().toUpperCase()
+      const subtasks = Array.isArray(raw.subtasks) ? raw.subtasks : []
+      const results = subtasks.map((sub) => {
+        const subKey = String(sub.key || '').trim().toUpperCase()
+        if (!/^[A-Z][A-Z0-9]+-\d+$/.test(subKey)) {
+          return {
+            issueKey: subKey || 'UNKNOWN',
+            folderKey: subKey || 'UNKNOWN',
+            ok: false,
+            error: 'Mã Sub-task không hợp lệ',
+          }
+        }
+        return {
+          issueKey: subKey,
+          folderKey: subKey,
+          ok: true,
+          specPath: `${fx.setupStatus.aiTasksRoot}/${subKey}/spec.md`,
+          kickoffPath: `${fx.setupStatus.aiTasksRoot}/${subKey}/kickoff-prompt.md`,
+        }
+      })
+      const succeededCount = results.filter((r) => r.ok).length
+      res.json({
+        parentKey,
+        total: results.length,
+        succeededCount,
+        failedCount: results.length - succeededCount,
+        results,
       })
       return
     }
@@ -4334,6 +4470,354 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
       })
       return
     }
+    if (method === 'POST' && p === '/pipeline/visibility') {
+      const body = (req.body ?? {}) as { visible?: boolean }
+      res.json({ visible: body.visible !== false })
+      return
+    }
+    if (method === 'GET' && (p === '/pipeline/radar' || p === '/pipeline/summary')) {
+      const stgFreeze = demoWorkflowPolicy.enabled
+        ? resolveEffectiveStgFreeze(demoWorkflowPolicy, demoLiveHotfixes)
+        : { active: false, source: null, reason: null, activeHotfixes: [] }
+      const nowIso = new Date().toISOString()
+      const demoRows = [
+        {
+          issueKey: 'ACME-2041',
+          parentKey: 'ACME-2040',
+          folderKey: 'ACME-2040',
+          summary: 'Sync invoice webhook retry queue',
+          jiraStatus: 'Re-Open',
+          jiraStatusCategory: 'indeterminate',
+          bucket: 'active' as const,
+          dependsOnIssueKey: null,
+          repos: [
+            {
+              repoId: 'be',
+              repoName: 'orders-api',
+              role: 'backend',
+              rootBranch: 'feature/ACME-2041-webhook',
+              devBranch: 'feature/ACME-2041-webhook-dev',
+              inProgressGitOp: null,
+              hasConflict: false,
+              unappliedDevCommits: 2,
+              missingOnStagingCount: 0,
+              stagingVsDevelopDiffCount: 0,
+              mergeTreeConflict: false,
+              preUndraftReady: true,
+              blockingReasons: [],
+            },
+          ],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: true,
+            verdict: 'PASS' as const,
+            checks: { build: true, test: true, runtime: true, edgeCases: true },
+            uiNotTested: false,
+            visualProofCount: 2,
+            locked: false,
+          },
+          mrs: {
+            devMr: { iid: 401, webUrl: 'https://gitlab.example.com/acme/orders-api/-/merge_requests/401', sourceBranch: 'feature/ACME-2041-webhook-dev', targetBranch: 'develop', repoId: 'be' },
+            stagingMr: { iid: 402, webUrl: 'https://gitlab.example.com/acme/orders-api/-/merge_requests/402', sourceBranch: 'feature/ACME-2041-webhook', targetBranch: 'staging', isDraft: true, repoId: 'be' },
+            draftAgeDays: 2,
+          },
+          flags: ['dev_drift', 'reopen_pending'],
+          needsAction: true,
+          nextAction: { kind: 'sync_dev_branch', label: 'Sync -dev (Cherry-pick)', tone: 'warning', focusAction: 'sync_dev_branch' },
+          updatedAt: nowIso,
+        },
+        {
+          issueKey: 'ACME-2042',
+          parentKey: 'ACME-2040',
+          folderKey: 'ACME-2040',
+          summary: 'Guard batch discount calculation',
+          jiraStatus: 'Ready for Staging',
+          jiraStatusCategory: 'indeterminate',
+          bucket: 'active' as const,
+          dependsOnIssueKey: 'ACME-2039',
+          repos: [
+            {
+              repoId: 'be',
+              repoName: 'orders-api',
+              role: 'backend',
+              rootBranch: 'feature/ACME-2042-discount',
+              devBranch: 'feature/ACME-2042-discount-dev',
+              inProgressGitOp: null,
+              hasConflict: false,
+              unappliedDevCommits: 0,
+              missingOnStagingCount: 1,
+              stagingVsDevelopDiffCount: 2,
+              mergeTreeConflict: false,
+              preUndraftReady: false,
+              blockingReasons: ['Mục 4c phát hiện 2 file khác biệt với develop'],
+            },
+          ],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: true,
+            verdict: 'PASS' as const,
+            checks: { build: true, test: true, runtime: true, edgeCases: true },
+            uiNotTested: false,
+            visualProofCount: 1,
+            locked: false,
+          },
+          mrs: {
+            devMr: { iid: 403, webUrl: 'https://gitlab.example.com/acme/orders-api/-/merge_requests/403', sourceBranch: 'feature/ACME-2042-discount-dev', targetBranch: 'develop', repoId: 'be' },
+            stagingMr: { iid: 404, webUrl: 'https://gitlab.example.com/acme/orders-api/-/merge_requests/404', sourceBranch: 'feature/ACME-2042-discount', targetBranch: 'staging', isDraft: true, repoId: 'be' },
+            draftAgeDays: 1,
+          },
+          flags: ['missing_code_risk', 'dependency_blocked'],
+          needsAction: true,
+          nextAction: { kind: 'audit_staging', label: 'Kiểm Mục 4', tone: 'danger', focusAction: 'audit_staging' },
+          updatedAt: nowIso,
+        },
+        {
+          issueKey: 'ACME-2043',
+          parentKey: null,
+          folderKey: 'ACME-2043',
+          summary: 'Mobile receipt preview layout',
+          jiraStatus: 'In Progress',
+          jiraStatusCategory: 'indeterminate',
+          bucket: 'active' as const,
+          dependsOnIssueKey: null,
+          repos: [
+            {
+              repoId: 'fe',
+              repoName: 'billing-web',
+              role: 'frontend',
+              rootBranch: 'feature/ACME-2043-receipt-ui',
+              devBranch: 'feature/ACME-2043-receipt-ui-dev',
+              inProgressGitOp: null,
+              hasConflict: false,
+              unappliedDevCommits: 0,
+              missingOnStagingCount: 0,
+              stagingVsDevelopDiffCount: 0,
+              mergeTreeConflict: false,
+              preUndraftReady: true,
+              blockingReasons: [],
+            },
+          ],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: false,
+            verdict: 'PARTIAL' as const,
+            checks: { build: true, test: true, runtime: false, edgeCases: false },
+            uiNotTested: true,
+            visualProofCount: 0,
+            summaryExcerpt: 'Chưa thử giao diện trên máy ảo.',
+            locked: false,
+          },
+          mrs: { devMr: null, stagingMr: null, draftAgeDays: null },
+          flags: ['ai_proof_missing'],
+          needsAction: true,
+          nextAction: { kind: 'open_workspace', label: 'Bổ sung bằng chứng AI', tone: 'warning' },
+          updatedAt: nowIso,
+        },
+        {
+          issueKey: 'ACME-2044',
+          parentKey: null,
+          folderKey: 'ACME-2044',
+          summary: 'Export ledger CSV streaming',
+          jiraStatus: 'In Review',
+          jiraStatusCategory: 'indeterminate',
+          bucket: 'active' as const,
+          dependsOnIssueKey: null,
+          repos: [
+            {
+              repoId: 'be',
+              repoName: 'orders-api',
+              role: 'backend',
+              rootBranch: 'feature/ACME-2044-csv',
+              devBranch: 'feature/ACME-2044-csv-dev',
+              inProgressGitOp: null,
+              hasConflict: false,
+              unappliedDevCommits: 0,
+              missingOnStagingCount: 0,
+              stagingVsDevelopDiffCount: 0,
+              mergeTreeConflict: false,
+              preUndraftReady: true,
+              blockingReasons: [],
+            },
+          ],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: true,
+            verdict: 'PASS' as const,
+            checks: { build: true, test: true, runtime: true, edgeCases: true },
+            uiNotTested: false,
+            visualProofCount: 1,
+            locked: false,
+          },
+          mrs: {
+            devMr: { iid: 405, webUrl: 'https://gitlab.example.com/acme/orders-api/-/merge_requests/405', sourceBranch: 'feature/ACME-2044-csv-dev', targetBranch: 'develop', repoId: 'be' },
+            stagingMr: { iid: 406, webUrl: 'https://gitlab.example.com/acme/orders-api/-/merge_requests/406', sourceBranch: 'feature/ACME-2044-csv', targetBranch: 'staging', isDraft: true, repoId: 'be' },
+            draftAgeDays: 7,
+          },
+          flags: ['draft_stale'],
+          needsAction: true,
+          nextAction: { kind: 'open_workspace', label: 'Mở Workspace', tone: 'neutral' },
+          updatedAt: nowIso,
+        },
+        {
+          issueKey: 'ACME-2045',
+          parentKey: 'ACME-2040',
+          folderKey: 'ACME-2040',
+          summary: 'Multi-repo tax profile migration',
+          jiraStatus: 'In Review',
+          jiraStatusCategory: 'indeterminate',
+          bucket: 'active' as const,
+          dependsOnIssueKey: null,
+          repos: [
+            {
+              repoId: 'be',
+              repoName: 'orders-api',
+              role: 'backend',
+              rootBranch: 'feature/ACME-2045-tax',
+              devBranch: 'feature/ACME-2045-tax-dev',
+              inProgressGitOp: null,
+              hasConflict: false,
+              unappliedDevCommits: 0,
+              missingOnStagingCount: 0,
+              stagingVsDevelopDiffCount: 0,
+              mergeTreeConflict: false,
+              preUndraftReady: true,
+              blockingReasons: [],
+            },
+            {
+              repoId: 'fe',
+              repoName: 'billing-web',
+              role: 'frontend',
+              rootBranch: 'feature/ACME-2045-tax-ui',
+              devBranch: 'feature/ACME-2045-tax-ui-dev',
+              inProgressGitOp: 'merge',
+              hasConflict: true,
+              unappliedDevCommits: 0,
+              missingOnStagingCount: 0,
+              stagingVsDevelopDiffCount: 0,
+              mergeTreeConflict: true,
+              preUndraftReady: false,
+              blockingReasons: ['Conflict với origin/staging — tạo nhánh -staging để gỡ'],
+            },
+          ],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: true,
+            verdict: 'PASS' as const,
+            checks: { build: true, test: true, runtime: true, edgeCases: true },
+            uiNotTested: false,
+            visualProofCount: 3,
+            locked: false,
+          },
+          mrs: {
+            devMr: { iid: 407, webUrl: 'https://gitlab.example.com/acme/billing-web/-/merge_requests/407', sourceBranch: 'feature/ACME-2045-tax-ui-dev', targetBranch: 'develop', repoId: 'fe' },
+            stagingMr: { iid: 408, webUrl: 'https://gitlab.example.com/acme/billing-web/-/merge_requests/408', sourceBranch: 'feature/ACME-2045-tax-ui', targetBranch: 'staging', isDraft: true, repoId: 'fe' },
+            draftAgeDays: 2,
+          },
+          flags: ['staging_conflict'],
+          needsAction: true,
+          nextAction: { kind: 'create_staging_conflict_branch', label: 'Gỡ conflict (-staging)', tone: 'danger', focusAction: 'create_staging_conflict_branch' },
+          updatedAt: nowIso,
+        },
+        {
+          issueKey: 'ACME-2046',
+          parentKey: null,
+          folderKey: 'ACME-2046',
+          summary: 'Archive completed sprint settings',
+          jiraStatus: 'Done',
+          jiraStatusCategory: 'done',
+          bucket: 'done_cleanup' as const,
+          dependsOnIssueKey: null,
+          repos: [
+            {
+              repoId: 'be',
+              repoName: 'orders-api',
+              role: 'backend',
+              rootBranch: 'feature/ACME-2046-archive',
+              devBranch: 'feature/ACME-2046-archive-dev',
+              inProgressGitOp: null,
+              hasConflict: false,
+              unappliedDevCommits: 0,
+              missingOnStagingCount: 0,
+              stagingVsDevelopDiffCount: 0,
+              mergeTreeConflict: false,
+              preUndraftReady: true,
+              blockingReasons: [],
+            },
+          ],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: true,
+            verdict: 'PASS' as const,
+            checks: { build: true, test: true, runtime: true, edgeCases: true },
+            uiNotTested: false,
+            visualProofCount: 1,
+            locked: false,
+          },
+          mrs: { devMr: null, stagingMr: null, draftAgeDays: null },
+          flags: [],
+          needsAction: false,
+          nextAction: { kind: 'open_workspace', label: 'Xem lại / Dọn nhánh', tone: 'neutral' },
+          updatedAt: nowIso,
+        },
+      ]
+      const summary = {
+        enabled: true,
+        automationLevel: demoWorkflowPolicy.automationLevel ?? 'copilot',
+        stgFreeze,
+        activeCount: 5,
+        doneCleanupCount: 1,
+        needsActionCount: 5,
+        flagCounts: {
+          dev_drift: 1,
+          missing_code_risk: 1,
+          ai_proof_missing: 1,
+          draft_stale: 1,
+          reopen_pending: 1,
+          dependency_blocked: 1,
+          staging_conflict: 1,
+        },
+        lastScannedAt: nowIso,
+      }
+      if (p === '/pipeline/summary') {
+        res.json(summary)
+        return
+      }
+      res.json({ ...summary, rows: demoRows, visible: true })
+      return
+    }
+    if (method === 'POST' && /^\/pipeline\/tasks\/[^/]+\/refresh$/.test(p)) {
+      const issueKey = decodeURIComponent(p.split('/')[3] || 'ACME-2041').toUpperCase()
+      res.json({
+        ok: true,
+        row: {
+          issueKey,
+          parentKey: null,
+          folderKey: issueKey,
+          summary: `Refreshed demo task ${issueKey}`,
+          jiraStatus: 'In Progress',
+          jiraStatusCategory: 'indeterminate',
+          bucket: 'active',
+          dependsOnIssueKey: null,
+          repos: [],
+          aiArtifacts: {
+            hasVerificationReport: true,
+            hasHandover: true,
+            verdict: 'PASS',
+            checks: { build: true, test: true, runtime: true, edgeCases: true },
+            uiNotTested: false,
+            visualProofCount: 1,
+            locked: false,
+          },
+          mrs: { devMr: null, stagingMr: null, draftAgeDays: null },
+          flags: [],
+          needsAction: false,
+          nextAction: { kind: 'open_workspace', label: 'Mở Workspace', tone: 'neutral' },
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      return
+    }
+
     if (method === 'POST' && p === '/hotfix/post-mortem') {
       const body = (req.body ?? {}) as {
         hotfixIssueKey?: string
@@ -5150,6 +5634,321 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         readyToUndraft: true,
         blockingReasons: [],
         warnings: [],
+      })
+      return
+    }
+
+    // ========================================================================
+    // Google Ecosystem Bridge (Wave 4A: DO-019, DO-027, DO-028) — Demo Mode
+    // ========================================================================
+    if (method === 'GET' && p === '/workspace-providers/current') {
+      res.json(demoProviderBinding)
+      return
+    }
+    if (method === 'PUT' && p === '/workspace-providers/current') {
+      const body = (req.body ?? {}) as { provider?: 'atlassian' | 'google_workspace' }
+      if (body.provider !== 'atlassian' && body.provider !== 'google_workspace') {
+        res.status(400).json({ error: 'Provider không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      demoProviderBinding = {
+        ...demoProviderBinding,
+        provider: body.provider,
+        updatedAt: new Date().toISOString(),
+      }
+      res.json(demoProviderBinding)
+      return
+    }
+    if (method === 'GET' && p === '/google-bridge/config') {
+      res.json({
+        config: {
+          ...demoGoogleBridgeConfig,
+          effectiveClientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+          maskedClientId: demoGoogleBridgeConfig.oauthClientId ? '••••.com' : null,
+          hasClientSecret: false,
+          maskedClientSecret: null,
+        },
+        providerBinding: demoProviderBinding,
+      })
+      return
+    }
+    if (method === 'PUT' && p === '/google-bridge/config') {
+      const patch = (req.body ?? {}) as GoogleBridgeConfigPatch
+      demoGoogleBridgeConfig = mergeGoogleBridgeConfig(demoGoogleBridgeConfig, patch)
+      res.json({
+        config: {
+          ...demoGoogleBridgeConfig,
+          effectiveClientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+          maskedClientId: demoGoogleBridgeConfig.oauthClientId ? '••••.com' : null,
+          hasClientSecret: false,
+          maskedClientSecret: null,
+        },
+        providerBinding: demoProviderBinding,
+      })
+      return
+    }
+    if (method === 'GET' && p === '/google-bridge/auth/status') {
+      res.json({
+        connected: demoGoogleConnected,
+        email: demoGoogleConnected ? 'user@example.com' : null,
+        scopes: demoGoogleConnected ? demoGoogleBridgeConfig.authMeta.scopes : [],
+        connectedAt: demoGoogleConnected ? demoGoogleBridgeConfig.authMeta.connectedAt : null,
+        expiresAt: demoGoogleConnected ? demoGoogleBridgeConfig.authMeta.expiresAt : null,
+        needsReconnect: false,
+        appModeHint: demoGoogleBridgeConfig.appModeHint,
+        vaultMode: 'dpapi',
+        testingTokenCheck: {
+          expired: false,
+          warningSoon: demoGoogleBridgeConfig.appModeHint === 'testing',
+          daysElapsed: 5,
+          remainingHours: 48,
+        },
+        clientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+        pendingAuthInProgress: false,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/google-bridge/auth/start') {
+      demoGoogleConnected = true
+      res.json({
+        authUrl:
+          'https://accounts.google.com/o/oauth2/v2/auth?client_id=demo-desktop-client-id&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Foauth2%2Fcallback',
+        redirectUri: 'http://127.0.0.1:54321/oauth2/callback',
+        expiresInSec: 120,
+        vaultMode: 'dpapi',
+      })
+      return
+    }
+    if (method === 'POST' && p === '/google-bridge/auth/disconnect') {
+      demoGoogleConnected = false
+      res.json({
+        connected: false,
+        email: null,
+        scopes: [],
+        connectedAt: null,
+        expiresAt: null,
+        needsReconnect: false,
+        appModeHint: demoGoogleBridgeConfig.appModeHint,
+        vaultMode: 'dpapi',
+        testingTokenCheck: { expired: false, warningSoon: false, daysElapsed: null, remainingHours: null },
+        clientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+        pendingAuthInProgress: false,
+      })
+      return
+    }
+    if (method === 'GET' && p === '/google-bridge/backlog') {
+      try {
+        assertCloudSyncAllowed(demoProviderBinding, 'google_workspace')
+      } catch (err) {
+        if (err instanceof CrossProviderSyncBlockedError) {
+          res.status(403).json({ error: err.message, code: err.code, detail: err.detail, status: 403 })
+          return
+        }
+        throw err
+      }
+      if (!demoGoogleBridgeConfig.enabled) {
+        res.status(400).json({ error: 'Google Ecosystem Bridge đang tắt.', detail: null, status: 400 })
+        return
+      }
+      const tasks = demoGoogleBacklogRows
+        .map((row) => ({
+          rowNumber: row.rowNumber,
+          taskId: row.taskId,
+          title: row.title,
+          status: row.status,
+          priorityScore: row.priorityScore,
+          branchPrTag: row.branchPrTag,
+          acNotes: row.acNotes,
+          docSectionRef: row.docSectionRef,
+          originKind: 'google_workspace' as const,
+          dor: evaluateGoogleTaskDoR({
+            taskId: row.taskId,
+            title: row.title,
+            status: row.status,
+            acNotes: row.acNotes,
+            dorFields: { agentMode: row.agentMode },
+          }),
+        }))
+        .sort((a, b) => (b.priorityScore ?? 0) - (a.priorityScore ?? 0))
+
+      res.json({
+        spreadsheetId: demoGoogleBridgeConfig.sheets.spreadsheetId,
+        sheetTabName: demoGoogleBridgeConfig.sheets.sheetTabName,
+        cached: false,
+        fetchedAt: new Date().toISOString(),
+        totalCount: tasks.length,
+        readyCount: tasks.filter((t) => t.status.toLowerCase() === 'ready').length,
+        testingCount: tasks.filter((t) => t.status.toLowerCase() === 'testing').length,
+        dorFailedCount: tasks.filter((t) => !t.dor.dorPassed && !t.dor.isNonGoal).length,
+        tasks,
+      })
+      return
+    }
+    const demoPullSpecMatch = p.match(/^\/google-bridge\/tasks\/([^/]+)\/pull-spec$/)
+    if (method === 'POST' && demoPullSpecMatch) {
+      const taskId = decodeURIComponent(demoPullSpecMatch[1]!).trim().toUpperCase()
+      const body = (req.body ?? {}) as { originKind?: OriginKind }
+      try {
+        assertCloudSyncAllowed(demoProviderBinding, body.originKind ?? 'google_workspace')
+      } catch (err) {
+        if (err instanceof CrossProviderSyncBlockedError) {
+          res.status(403).json({ error: err.message, code: err.code, detail: err.detail, status: 403 })
+          return
+        }
+        throw err
+      }
+      const row = demoGoogleBacklogRows.find((item) => item.taskId === taskId)
+      if (!row) {
+        res.status(404).json({ error: `Không tìm thấy task ${taskId}`, detail: null, status: 404 })
+        return
+      }
+      const dor = evaluateGoogleTaskDoR({
+        taskId: row.taskId,
+        title: row.title,
+        status: row.status,
+        acNotes: row.acNotes,
+        dorFields: { agentMode: row.agentMode },
+      })
+      const preserved = demoPulledSpecs.has(taskId)
+      demoPulledSpecs.add(taskId)
+      const sanitizedNotes = sanitizeCloudPayload(row.acNotes, { runtimeSecrets: [] }).sanitized
+      const specMarkdown = `# [${taskId}] ${row.title}\n\n## Đặc tả chi tiết (Google Docs: demo-spec-doc-id)\n\n${sanitizedNotes}\n\n## Execution Notes\n\n- Ghi chú thực thi cục bộ cho ${taskId} được bảo toàn khi kéo mới Spec.\n`
+      res.json({
+        taskId,
+        specPath: `${fx.setupStatus.aiTasksRoot}/${taskId}/spec.md`,
+        dorStatusPath: `${fx.setupStatus.aiTasksRoot}/${taskId}/dor-status.json`,
+        preservedExecutionNotes: preserved,
+        dor,
+        specMarkdown,
+      })
+      return
+    }
+    const demoSyncResultMatch = p.match(/^\/google-bridge\/tasks\/([^/]+)\/sync-result$/)
+    if (method === 'POST' && demoSyncResultMatch) {
+      const taskId = decodeURIComponent(demoSyncResultMatch[1]!).trim().toUpperCase()
+      const body = (req.body ?? {}) as {
+        dryRun?: boolean
+        status?: string
+        branchPrTag?: string
+        acNotes?: string
+        progressSummary?: string
+        appendDocLog?: boolean
+        originKind?: OriginKind
+        skipStepIds?: Array<'sheets_update' | 'docs_append'>
+      }
+      try {
+        assertCloudSyncAllowed(demoProviderBinding, body.originKind ?? 'google_workspace')
+      } catch (err) {
+        if (err instanceof CrossProviderSyncBlockedError) {
+          res.status(403).json({ error: err.message, code: err.code, detail: err.detail, status: 403 })
+          return
+        }
+        throw err
+      }
+      const row = demoGoogleBacklogRows.find((item) => item.taskId === taskId)
+      if (!row) {
+        res.status(404).json({ error: `Không tìm thấy task ${taskId}`, detail: null, status: 404 })
+        return
+      }
+      const dryRun = body.dryRun !== false
+      const cols = demoGoogleBridgeConfig.sheets.columns
+      const targets: Array<{ field: 'status' | 'branchPrTag' | 'acNotes'; col: string; prev: string; raw: string }> = []
+      if (body.status?.trim()) targets.push({ field: 'status', col: cols.status, prev: row.status, raw: body.status.trim() })
+      if (body.branchPrTag !== undefined) targets.push({ field: 'branchPrTag', col: cols.branchPrTag, prev: row.branchPrTag, raw: body.branchPrTag.trim() })
+      if (body.acNotes !== undefined) targets.push({ field: 'acNotes', col: cols.acNotes, prev: row.acNotes, raw: body.acNotes.trim() })
+
+      const sanitizedCells = sanitizeCloudPayload(
+        targets.map((t) => t.raw),
+        {
+          runtimeSecrets: [],
+          blockedPatterns: demoGoogleBridgeConfig.sanitizer.blockedPatterns,
+          strictBlockOnResidualSecret: demoGoogleBridgeConfig.sanitizer.strictBlockOnResidualSecret,
+          sheetCells: true,
+        },
+      )
+      const cellDiffs = targets.map((t, i) => ({
+        field: t.field,
+        column: t.col,
+        cellRef: formatSheetA1Cell(demoGoogleBridgeConfig.sheets.sheetTabName, t.col, row.rowNumber),
+        previousValue: t.prev,
+        nextValue: sanitizedCells.sanitized[i] ?? '',
+      }))
+      const wantsDoc =
+        body.appendDocLog !== false &&
+        demoGoogleBridgeConfig.docs.appendProgressLog &&
+        Boolean(body.progressSummary?.trim() || body.status?.trim() || body.branchPrTag?.trim())
+      const docSan = wantsDoc
+        ? sanitizeCloudPayload(
+            `[2026-12-29] ${taskId} -> Status: ${body.status?.trim() || row.status}${body.branchPrTag?.trim() ? ` | Ref: ${body.branchPrTag.trim()}` : ''}${body.progressSummary?.trim() ? ` | ${body.progressSummary.trim()}` : ''}\n`,
+            {
+              runtimeSecrets: [],
+              blockedPatterns: demoGoogleBridgeConfig.sanitizer.blockedPatterns,
+              strictBlockOnResidualSecret: demoGoogleBridgeConfig.sanitizer.strictBlockOnResidualSecret,
+              sheetCells: false,
+            },
+          )
+        : null
+
+      const redactedCount = sanitizedCells.redactedCount + (docSan?.redactedCount ?? 0)
+      const residualSecrets = [...sanitizedCells.residualSecrets, ...(docSan?.residualSecrets ?? [])]
+      const blocked = sanitizedCells.blocked || Boolean(docSan?.blocked)
+
+      if (dryRun) {
+        res.json({
+          dryRun: true,
+          taskId,
+          rowNumber: row.rowNumber,
+          sheetTabName: demoGoogleBridgeConfig.sheets.sheetTabName,
+          cellDiffs,
+          docAppendPreview: docSan?.sanitized ?? null,
+          redactedCount,
+          residualSecrets,
+          blocked,
+        })
+        return
+      }
+      if (blocked) {
+        res.status(422).json({
+          error: 'CLOUD_SANITIZER_BLOCKED: Phát hiện secret còn sót lại.',
+          code: 'CLOUD_SANITIZER_BLOCKED',
+          detail: { residualSecrets },
+          status: 422,
+        })
+        return
+      }
+      for (const diff of cellDiffs) {
+        if (diff.field === 'status') row.status = diff.nextValue
+        if (diff.field === 'branchPrTag') row.branchPrTag = diff.nextValue
+        if (diff.field === 'acNotes') row.acNotes = diff.nextValue
+      }
+      res.json({
+        dryRun: false,
+        ok: true,
+        partialSuccess: false,
+        taskId,
+        rowNumber: row.rowNumber,
+        steps: [
+          {
+            id: 'sheets_update',
+            label: 'Cập nhật ô Google Sheets (RAW)',
+            status: cellDiffs.length > 0 ? 'succeeded' : 'skipped',
+            detail: cellDiffs.length > 0 ? `Đã cập nhật ${cellDiffs.map((d) => d.cellRef).join(', ')}` : 'Không có ô đổi',
+            retryable: false,
+          },
+          ...(docSan
+            ? [
+                {
+                  id: 'docs_append' as const,
+                  label: 'Ghi nhật ký tiến độ Google Docs',
+                  status: 'succeeded' as const,
+                  detail: `Đã nối nhật ký vào Doc ${demoGoogleBridgeConfig.docs.specDocId}`,
+                  retryable: false,
+                },
+              ]
+            : []),
+        ],
+        warnings: [],
+        redactedCount,
       })
       return
     }

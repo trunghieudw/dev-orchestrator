@@ -1,8 +1,9 @@
-import { AudioLines, Filter, Loader2, RefreshCw, Search, X } from 'lucide-react'
+import { AudioLines, ChevronDown, ChevronRight, Filter, ListTree, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { isInProgressStatus } from '../task-priority'
 import { issueTypeMeta, jiraStatusTone, matchesIssueTypeFilter, type InboxTypeFilter } from '../semantic'
 import type { AuditRange, CheckState, TaskAuditSummary, TaskSummary, TimerView } from '../types'
+import { groupInboxTasks } from '../utils/inbox-grouping'
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import { StatusBadge } from './StatusBadge'
@@ -35,6 +36,15 @@ const DONE_RANGES: Array<{ id: AuditRange; label: string }> = [
 ]
 
 const TYPE_FILTER_STORAGE_KEY = 'orchestrator-inbox-type-filter'
+const GROUP_BY_PARENT_STORAGE_KEY = 'orchestrator-inbox-group-by-parent'
+
+function loadSavedGroupByParent(): boolean {
+  try {
+    return localStorage.getItem(GROUP_BY_PARENT_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 const TYPE_FILTER_OPTIONS: Array<{ value: InboxTypeFilter; label: string }> = [
   { value: 'all', label: 'Tất cả loại' },
@@ -131,8 +141,23 @@ export function TaskInbox({
 }: Props) {
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<InboxTypeFilter>(loadSavedTypeFilter)
+  const [groupByParent, setGroupByParent] = useState<boolean>(loadSavedGroupByParent)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [now, setNow] = useState(() => Date.now())
   const anyRunning = useMemo(() => Object.values(timersByKey).some((timer) => timer.running), [timersByKey])
+
+  function updateGroupByParent(next: boolean) {
+    setGroupByParent(next)
+    try {
+      localStorage.setItem(GROUP_BY_PARENT_STORAGE_KEY, next ? '1' : '0')
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  function toggleGroupCollapsed(groupKey: string) {
+    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }))
+  }
 
   function updateTypeFilter(next: InboxTypeFilter) {
     setTypeFilter(next)
@@ -188,6 +213,73 @@ export function TaskInbox({
     () => filteredActive.filter((issue) => isUpdatedToday(issue.updated, now)).length,
     [filteredActive, now],
   )
+  const groupedActive = useMemo(
+    () => (groupByParent ? groupInboxTasks(filteredActive, issues) : []),
+    [filteredActive, groupByParent, issues],
+  )
+
+  function renderActiveIssueRow(issue: TaskSummary, indented = false) {
+    const active = issue.key === selectedKey
+    const elapsed = liveSeconds(timersByKey[issue.key], now)
+    const fresh = isUpdatedWithin24h(issue.updated, now)
+    const typeMeta = issueTypeMeta(issue.issueType, issue.subtask)
+    const parentTitle = issue.parentKey
+      ? `Parent ${issue.parentKey}${issue.parentSummary ? ` · ${issue.parentSummary}` : ''}`
+      : undefined
+    return (
+      <li key={issue.key} className={indented ? 'border-l-2 border-[var(--line-strong)] pl-2' : undefined}>
+        <button
+          type="button"
+          onClick={() => onSelect(issue.key)}
+          data-active={active ? 'true' : 'false'}
+          className="inbox-item"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="key shrink-0" title={issue.key}>
+              {issue.key}
+            </span>
+            <StatusBadge
+              tier={typeMeta.tier}
+              tone={typeMeta.tone}
+              surface="white"
+              className="shrink-0"
+              title={typeMeta.hint}
+            >
+              {typeMeta.shortLabel}
+            </StatusBadge>
+            <StatusBadge
+              tone={jiraStatusTone(issue.status, issue.statusCategory)}
+              surface="white"
+              className="min-w-0 max-w-[7rem]"
+              title={issue.status || undefined}
+            >
+              {issue.status || '—'}
+            </StatusBadge>
+            {fresh ? <span className="mark">Mới</span> : null}
+            <span className="meta nums ml-auto shrink-0">{issue.estimate || '—'}</span>
+          </div>
+          <div className="mt-1 line-clamp-2 text-[13px] leading-5" title={issue.summary}>
+            {issue.summary}
+          </div>
+          {elapsed != null ? (
+            <div
+              className="mt-1 inline-flex items-center gap-1.5 text-[13px] tabular-nums text-[#52525B]"
+              title="Timer đang chạy"
+            >
+              <AudioLines size={16} strokeWidth={1.5} className="text-[var(--badge-success-dot)]" />
+              {formatClock(elapsed)}
+            </div>
+          ) : null}
+          {!indented && issue.parentKey ? (
+            <div className="meta mt-1 truncate" title={parentTitle}>
+              Parent {issue.parentKey}
+              {issue.parentSummary ? ` · ${issue.parentSummary}` : ''}
+            </div>
+          ) : null}
+        </button>
+      </li>
+    )
+  }
 
   return (
     <aside className="inbox">
@@ -272,6 +364,17 @@ export function TaskInbox({
           >
             {typeFilter === 'workable' ? '✓ Đang ẩn US' : 'Ẩn US'}
           </button>
+          {mode === 'active' ? (
+            <button
+              type="button"
+              onClick={() => updateGroupByParent(!groupByParent)}
+              title="Gom nhóm task theo US / Issue cha để không quên ngữ cảnh"
+              className={`btn btn-xs shrink-0 ${groupByParent ? 'btn-primary' : 'btn-soft'}`}
+            >
+              <ListTree size={12} strokeWidth={1.6} />
+              <span>{groupByParent ? 'Theo US' : 'Nhóm US'}</span>
+            </button>
+          ) : null}
         </div>
 
         {mode === 'done' ? (
@@ -304,70 +407,92 @@ export function TaskInbox({
             ) : null}
             {error ? <div className="px-4 py-3 text-xs text-bad">{error}</div> : null}
             {!loading && filteredActive.length === 0 ? <div className="meta px-4 py-3">Không có task.</div> : null}
-            <ul>
-              {filteredActive.map((issue) => {
-                const active = issue.key === selectedKey
-                const elapsed = liveSeconds(timersByKey[issue.key], now)
-                const fresh = isUpdatedWithin24h(issue.updated, now)
-                const typeMeta = issueTypeMeta(issue.issueType, issue.subtask)
-                const parentTitle = issue.parentKey
-                  ? `Parent ${issue.parentKey}${issue.parentSummary ? ` · ${issue.parentSummary}` : ''}`
-                  : undefined
-                return (
-                  <li key={issue.key}>
-                    <button
-                      type="button"
-                      onClick={() => onSelect(issue.key)}
-                      data-active={active ? 'true' : 'false'}
-                      className="inbox-item"
-                    >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="key shrink-0" title={issue.key}>
-                          {issue.key}
+            {groupByParent ? (
+              <div className="divide-y divide-[var(--line)]">
+                {groupedActive.map((group) => {
+                  const collapsed = Boolean(collapsedGroups[group.groupKey])
+                  const parentMeta = group.parentIssue
+                    ? issueTypeMeta(group.parentIssue.issueType, group.parentIssue.subtask)
+                    : null
+                  const parentActive = Boolean(group.parentIssue && group.parentIssue.key === selectedKey)
+                  return (
+                    <section key={group.groupKey}>
+                      <div className="flex items-center gap-1.5 bg-[var(--surface-subtle)] px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleGroupCollapsed(group.groupKey)}
+                          className="icon-btn icon-btn-sm shrink-0"
+                          aria-label={collapsed ? 'Mở rộng nhóm' : 'Thu gọn nhóm'}
+                          title={collapsed ? 'Mở rộng nhóm' : 'Thu gọn nhóm'}
+                        >
+                          {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                        </button>
+                        {group.isStandalone ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleGroupCollapsed(group.groupKey)}
+                            className="min-w-0 flex-1 text-left text-[12px] font-medium text-[var(--muted)]"
+                          >
+                            Độc lập (Không có US/Cha)
+                          </button>
+                        ) : (
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              {group.parentIssue ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelect(group.parentIssue!.key)}
+                                  className={`key shrink-0 hover:underline ${parentActive ? 'text-[var(--ink)] font-semibold' : ''}`}
+                                  title={`Mở ${group.parentIssue.key}${group.parentIssue.summary ? ` — ${group.parentIssue.summary}` : ''}`}
+                                >
+                                  {group.groupKey}
+                                </button>
+                              ) : (
+                                <span className="key shrink-0">{group.groupKey}</span>
+                              )}
+                              {parentMeta ? (
+                                <StatusBadge
+                                  tier={parentMeta.tier}
+                                  tone={parentMeta.tone}
+                                  surface="white"
+                                  className="shrink-0"
+                                >
+                                  {parentMeta.shortLabel}
+                                </StatusBadge>
+                              ) : null}
+                              {group.parentIssue ? (
+                                <span
+                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                                  title="Issue cha này cũng đang được assign trong Workspace của bạn"
+                                >
+                                  Ở Inbox
+                                </span>
+                              ) : null}
+                            </div>
+                            {group.parentSummary ? (
+                              <div
+                                className="mt-0.5 truncate text-[12px] text-[var(--muted)]"
+                                title={group.parentSummary}
+                              >
+                                {group.parentSummary}
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
+                        <span className="meta nums shrink-0 rounded-full border border-[var(--line)] bg-[var(--surface)] px-1.5 py-0.5 text-[11px]">
+                          {group.items.length}
                         </span>
-                        <StatusBadge
-                          tier={typeMeta.tier}
-                          tone={typeMeta.tone}
-                          surface="white"
-                          className="shrink-0"
-                          title={typeMeta.hint}
-                        >
-                          {typeMeta.shortLabel}
-                        </StatusBadge>
-                        <StatusBadge
-                          tone={jiraStatusTone(issue.status, issue.statusCategory)}
-                          surface="white"
-                          className="min-w-0 max-w-[7rem]"
-                          title={issue.status || undefined}
-                        >
-                          {issue.status || '—'}
-                        </StatusBadge>
-                        {fresh ? <span className="mark">Mới</span> : null}
-                        <span className="meta nums ml-auto shrink-0">{issue.estimate || '—'}</span>
                       </div>
-                      <div className="mt-1 line-clamp-2 text-[13px] leading-5" title={issue.summary}>
-                        {issue.summary}
-                      </div>
-                      {elapsed != null ? (
-                        <div
-                          className="mt-1 inline-flex items-center gap-1.5 text-[13px] tabular-nums text-[#52525B]"
-                          title="Timer đang chạy"
-                        >
-                          <AudioLines size={16} strokeWidth={1.5} className="text-[var(--badge-success-dot)]" />
-                          {formatClock(elapsed)}
-                        </div>
+                      {!collapsed ? (
+                        <ul>{group.items.map((issue) => renderActiveIssueRow(issue, !group.isStandalone))}</ul>
                       ) : null}
-                      {issue.parentKey ? (
-                        <div className="meta mt-1 truncate" title={parentTitle}>
-                          Parent {issue.parentKey}
-                          {issue.parentSummary ? ` · ${issue.parentSummary}` : ''}
-                        </div>
-                      ) : null}
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
+                    </section>
+                  )
+                })}
+              </div>
+            ) : (
+              <ul>{filteredActive.map((issue) => renderActiveIssueRow(issue, false))}</ul>
+            )}
           </div>
         </>
       ) : (

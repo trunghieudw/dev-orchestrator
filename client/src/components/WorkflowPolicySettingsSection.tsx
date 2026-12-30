@@ -601,6 +601,98 @@ export function WorkflowPolicySettingsSection({ reloadKey, onNotify, onPolicyCha
             </div>
           </section>
 
+          {/* Automation Level & Live Task Radar (v1.3.2) */}
+          <section className="panel space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-[13px] font-semibold text-[#111111] dark:text-zinc-100">
+                Tự động hóa &amp; Live Task Radar
+              </h4>
+              <span className="text-[11px] text-[#71717A] dark:text-zinc-500">
+                Worktree Auto-Safe (v1.4.0 — sắp ra mắt)
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1 text-[12px]">
+                <span className="block font-medium text-[#3F3F46] dark:text-zinc-300">Mức độ tự động hóa</span>
+                <SelectDropdown
+                  value={policy.automationLevel ?? 'copilot'}
+                  onChange={(val) =>
+                    setPolicy({
+                      ...policy,
+                      automationLevel: val === 'smart_auto' ? 'smart_auto' : 'copilot',
+                    })
+                  }
+                  options={[
+                    { value: 'copilot', label: 'Copilot (Chỉ đọc khi quét)' },
+                    { value: 'smart_auto', label: 'Smart Auto (Tự kiểm ngầm, không tự ghi)' },
+                  ]}
+                />
+              </div>
+              <label className="space-y-1 text-[12px]">
+                <span className="font-medium text-[#3F3F46] dark:text-zinc-300">Cảnh báo Draft MR cũ (ngày)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={policy.radar?.staleDraftWarningDays ?? 5}
+                  onChange={(e) =>
+                    setPolicy({
+                      ...policy,
+                      radar: {
+                        artifactPollEnabled: policy.radar?.artifactPollEnabled ?? true,
+                        artifactPollIntervalMs: policy.radar?.artifactPollIntervalMs ?? 2500,
+                        staleDraftWarningDays: Math.min(60, Math.max(1, Number.parseInt(e.target.value, 10) || 5)),
+                        autoFetchOnStatusChange: policy.radar?.autoFetchOnStatusChange ?? false,
+                        autoRecheckOnCommit: policy.radar?.autoRecheckOnCommit ?? true,
+                      },
+                    })
+                  }
+                  className="field font-mono"
+                />
+              </label>
+              <div className="space-y-2 pt-4 text-[12px]">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={policy.radar?.artifactPollEnabled ?? true}
+                    onChange={(e) =>
+                      setPolicy({
+                        ...policy,
+                        radar: {
+                          artifactPollEnabled: e.target.checked,
+                          artifactPollIntervalMs: policy.radar?.artifactPollIntervalMs ?? 2500,
+                          staleDraftWarningDays: policy.radar?.staleDraftWarningDays ?? 5,
+                          autoFetchOnStatusChange: policy.radar?.autoFetchOnStatusChange ?? false,
+                          autoRecheckOnCommit: policy.radar?.autoRecheckOnCommit ?? true,
+                        },
+                      })
+                    }
+                  />
+                  <span>Tự quét bằng chứng AI (.ai/tasks/)</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={policy.radar?.autoFetchOnStatusChange ?? false}
+                    onChange={(e) =>
+                      setPolicy({
+                        ...policy,
+                        radar: {
+                          artifactPollEnabled: policy.radar?.artifactPollEnabled ?? true,
+                          artifactPollIntervalMs: policy.radar?.artifactPollIntervalMs ?? 2500,
+                          staleDraftWarningDays: policy.radar?.staleDraftWarningDays ?? 5,
+                          autoFetchOnStatusChange: e.target.checked,
+                          autoRecheckOnCommit: policy.radar?.autoRecheckOnCommit ?? true,
+                        },
+                      })
+                    }
+                  />
+                  <span>Tự git fetch khi đổi trạng thái (Smart Auto)</span>
+                </label>
+              </div>
+            </div>
+          </section>
+
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getJiraSyncConfig, getJiraSyncStatus, postJiraSyncVisibility, triggerJiraSync } from '../api/client'
 import {
   JIRA_SYNC_CONFIG_EVENT,
+  PIPELINE_CUSTOM_EVENT,
   SYNC_STREAM_URL,
   createFocusTriggerGate,
   createLiveSyncConnection,
@@ -78,6 +79,10 @@ export function useJiraLiveSync(options: UseJiraLiveSyncOptions = {}): UseJiraLi
       createEventSource: (url) => new EventSource(url),
       timers: realTimers,
       onStatus: applyStatus,
+      onPipelineEvent: (type, data) => {
+        if (!active) return
+        window.dispatchEvent(new CustomEvent(PIPELINE_CUSTOM_EVENT, { detail: { type, data } }))
+      },
       onConnectionChange: (next) => {
         if (active) setConnection(isDemoStatus(statusRef.current) ? 'demo' : next)
       },

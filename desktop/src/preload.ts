@@ -33,6 +33,15 @@ export type DesktopSettingsPatch = {
   quickCaptureHotkey?: string
 }
 
+export type DesktopGoogleVaultMeta = {
+  hasStoredTokens: boolean
+  encryptionAvailable: boolean
+  email: string | null
+  scopes: string[]
+  expiresAt: string | null
+  connectedAt: string | null
+}
+
 export type DesktopBridgeApi = {
   isDesktop: true
   getSettings: () => Promise<DesktopSettings>
@@ -49,6 +58,8 @@ export type DesktopBridgeApi = {
   openQuickCapture: () => Promise<void>
   hideQuickCapture: () => Promise<void>
   notifyNotesChanged: () => Promise<void>
+  getGoogleVaultMeta: () => Promise<DesktopGoogleVaultMeta>
+  clearGoogleVault: () => Promise<{ ok: boolean }>
   onUpdateState: (listener: (state: DesktopUpdateInfo) => void) => () => void
   onQuickNote: (listener: () => void) => () => void
   onOpenUpdateModal: (listener: () => void) => () => void
@@ -75,6 +86,8 @@ const bridge: DesktopBridgeApi = {
   openQuickCapture: () => ipcRenderer.invoke('desktop:open-quick-capture'),
   hideQuickCapture: () => ipcRenderer.invoke('desktop:hide-quick-capture'),
   notifyNotesChanged: () => ipcRenderer.invoke(NOTES_CHANGED_CHANNEL),
+  getGoogleVaultMeta: () => ipcRenderer.invoke('desktop:google-vault-get-meta'),
+  clearGoogleVault: () => ipcRenderer.invoke('desktop:google-vault-clear'),
   onUpdateState: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, state: DesktopUpdateInfo) => listener(state)
     ipcRenderer.on('desktop:update-state', handler)

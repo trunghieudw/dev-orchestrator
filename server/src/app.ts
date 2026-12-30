@@ -32,6 +32,8 @@ import { gitGuardRouter } from './routes/git-guard.route'
 import { gitlabRouter } from './routes/gitlab.route'
 import { releaseRouter } from './routes/release.route'
 import { hotfixRouter } from './routes/hotfix.route'
+import { pipelineRouter } from './routes/pipeline.route'
+import { googleBridgeRouter, workspaceProvidersRouter } from './routes/google-bridge.route'
 
 export type CreateAppOptions = {
   clientDistDir?: string
@@ -268,6 +270,9 @@ export function createApp(options?: CreateAppOptions): {
   app.use('/api/gitlab', gitlabRouter)
   app.use('/api/release', releaseRouter)
   app.use('/api/hotfix', hotfixRouter)
+  app.use('/api/pipeline', pipelineRouter)
+  app.use('/api/google-bridge', googleBridgeRouter)
+  app.use('/api/workspace-providers', workspaceProvidersRouter)
   app.use('/api/events', eventsRouter)
   app.use('/api/sync', syncRouter)
 
@@ -300,10 +305,16 @@ export function createApp(options?: CreateAppOptions): {
     }
     if (error instanceof ApiError) {
       const detail = typeof error.detail === 'string' ? redactSecrets(error.detail) : error.detail
+      const errCode = (error as { code?: string }).code
       if (error.status >= 500) {
         recordDiagnosticLog('error', 'api', `HTTP ${error.status}: ${error.message}`)
       }
-      res.status(error.status).json({ error: error.message, detail, status: error.status })
+      res.status(error.status).json({
+        error: error.message,
+        ...(errCode ? { code: errCode } : {}),
+        detail,
+        status: error.status,
+      })
       return
     }
     if (error instanceof ZodError) {

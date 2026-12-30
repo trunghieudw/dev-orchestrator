@@ -7,6 +7,7 @@ import {
   getAboutInfo,
   getDailyPlan,
   getDoneTasksAudit,
+  getGoogleBridgeConfig,
   getHealth,
   getJiraNotifications,
   getLastGitConflicts,
@@ -37,6 +38,7 @@ import { ConflictCheckModal } from './components/ConflictCheckModal'
 import { ContextSwitchModal } from './components/ContextSwitchModal'
 import { DailyLogworkPage, todayIso } from './components/DailyLogworkPage'
 import { DailyReportPage } from './components/DailyReportPage'
+import { DeliveryRadarPage } from './components/DeliveryRadarPage'
 import { DevNotesPage } from './components/DevNotesPage'
 import { FloatingNoteAssistant } from './components/FloatingNoteAssistant'
 import { GitResultModal } from './components/GitResultModal'
@@ -45,6 +47,7 @@ import { LiveSyncBanner } from './components/LiveSyncBanner'
 import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
 import { ReleaseHubPage } from './components/ReleaseHubPage'
+import { GoogleBridgePage } from './pages/GoogleBridgePage'
 import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
@@ -63,6 +66,7 @@ import { BANNER_PRIORITY, bannerChipLabel, selectBanners } from './banner-budget
 import { NotesProvider, useNotesContext } from './contexts/NotesContext'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
 import { useJiraLiveSync } from './hooks/useJiraLiveSync'
+import { usePipelineSummary } from './hooks/usePipelineRadar'
 import { triggerReasonText } from './jira-sync-settings'
 import { SILENT_REFRESH_DEBOUNCE_MS, computeOpenIssueBanner, createRefreshCoalescer, mergeSilentInbox, type OpenIssueBanner } from './live-sync'
 import {
@@ -75,7 +79,7 @@ import {
   type LiveNotificationAlert,
 } from './notification-inbox'
 import { isTypingTarget } from './notes'
-import { issueTypeMeta, jiraStatusTone } from './semantic'
+import { canShowSubtaskBreakdownTab, issueTypeMeta, jiraStatusTone, subtaskBreakdownTabLabel } from './semantic'
 import { primaryAction } from './task-priority'
 import type { AppAboutInfo, AuditRange, BranchResult, BranchType, ConflictCheckResponse, CurrentJiraUser, EffectiveStgFreezeState, HealthResponse, JiraNotificationItem, JiraSyncEventsPayload, LeaderCapabilities, SchedulerStatus, SetupStatus, TaskAuditDetail, TaskAuditSummary, TaskContext, TaskSummary, TimerView, WipSnapshot } from './types'
 
@@ -154,6 +158,8 @@ function AppContent() {
   const [leaderCapabilities, setLeaderCapabilities] = useState<LeaderCapabilities | null>(null)
   const [leaderTriageCount, setLeaderTriageCount] = useState<number | null>(null)
   const [workflowEnabled, setWorkflowEnabled] = useState(false)
+  const [googleHubEnabled, setGoogleHubEnabled] = useState(false)
+  const { summary: pipelineSummary } = usePipelineSummary(workflowEnabled)
   const [stgFreeze, setStgFreeze] = useState<EffectiveStgFreezeState | null>(null)
   const [releaseHubTab, setReleaseHubTab] = useState<'release-pack' | 'hotfix'>('release-pack')
   const jiraUnreadCount = useMemo(() => countUnreadNotifications(jiraNotifications), [jiraNotifications])
@@ -351,7 +357,7 @@ function AppContent() {
 
       const cached = contextCacheRef.current.get(key) ?? null
       setContext(cached)
-      if (!options?.forAudit && cached && !issueTypeMeta(cached.issue.issueType, cached.issue.subtask).isParentContainer) {
+      if (!options?.forAudit && cached && !canShowSubtaskBreakdownTab(cached.issue.issueType, cached.issue.subtask)) {
         setPane((current) => (current === 'breakdown' ? 'pack' : current))
       }
       setContextLoading(!cached)
@@ -363,8 +369,8 @@ function AppContent() {
         if (openTaskSeqRef.current !== reqId) return
         setContext(data)
         if (!options?.forAudit) {
-          const isParent = issueTypeMeta(data.issue.issueType, data.issue.subtask).isParentContainer
-          setPane((current) => (current === 'breakdown' && !isParent ? 'pack' : current))
+          const canBreakdown = canShowSubtaskBreakdownTab(data.issue.issueType, data.issue.subtask)
+          setPane((current) => (current === 'breakdown' && !canBreakdown ? 'pack' : current))
           setIssues((current) => (current.some((issue) => issue.key === data.issue.key) ? current : [data.issue, ...current]))
         }
       } catch (error) {
@@ -503,6 +509,12 @@ function AppContent() {
         if (freeze) setStgFreeze(freeze)
       } else {
         setStgFreeze(null)
+      }
+      const gRes = await getGoogleBridgeConfig().catch(() => null)
+      if (gRes) {
+        const gActive = Boolean(gRes.config.enabled && gRes.providerBinding.provider === 'google_workspace')
+        setGoogleHubEnabled(gActive)
+        setView((current) => (!gActive && current === 'google-hub' ? 'overview' : current))
       }
     } catch {
       // Bỏ qua nếu server chưa khởi động xong.
@@ -828,7 +840,7 @@ function AppContent() {
           } else if (
             event.key === '5' &&
             context?.issue.key === selectedKey &&
-            issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+            canShowSubtaskBreakdownTab(context.issue.issueType, context.issue.subtask)
           ) {
             event.preventDefault()
             setPane('breakdown')
@@ -1087,7 +1099,9 @@ function AppContent() {
             sprintRemaining={sprintRemaining}
             leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
             leaderTriageCount={leaderTriageCount}
+            radarNeedsActionCount={pipelineSummary?.needsActionCount ?? null}
             releaseEnabled={workflowEnabled}
+            googleHubEnabled={googleHubEnabled}
             noteCounts={noteCounts}
             savedWipCount={wipSnapshots.length}
             lastConflicts={lastConflicts}
@@ -1266,6 +1280,36 @@ function AppContent() {
             }}
             onNotify={notify}
             onBoardLoaded={handleLeaderBoardLoaded}
+          />
+        ) : view === 'radar' && workflowEnabled ? (
+          <DeliveryRadarPage
+            enabled={workflowEnabled}
+            onOpenTaskAction={(key) => {
+              setPane('pack')
+              setContext((current) => (current?.issue.key === key ? current : null))
+              void openTask(key)
+            }}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'workflow')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
+          />
+        ) : view === 'google-hub' && googleHubEnabled ? (
+          <GoogleBridgePage
+            reloadKey={reloadKey}
+            onNotify={notify}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'google')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
           />
         ) : view === 'release' && workflowEnabled ? (
           <ReleaseHubPage
@@ -1549,14 +1593,15 @@ function AppContent() {
                         ...(inboxMode === 'done' || doneItems.some((item) => item.key === context.issue.key)
                           ? [{ id: 'audit' as const, label: 'Soát nhanh', title: 'Phím tắt: Alt+4' }]
                           : []),
-                        ...(issueTypeMeta(context.issue.issueType, context.issue.subtask).isParentContainer
+                        ...(canShowSubtaskBreakdownTab(context.issue.issueType, context.issue.subtask)
                           ? [
                               {
                                 id: 'breakdown' as const,
-                                label:
-                                  (context.subtasks?.length ?? 0) > 0
-                                    ? `Phân rã US (${context.subtasks?.length})`
-                                    : 'Phân rã US',
+                                label: subtaskBreakdownTabLabel(
+                                  context.issue.issueType,
+                                  context.subtasks?.length ?? 0,
+                                  context.issue.subtask,
+                                ),
                                 title: 'Phím tắt: Alt+5',
                               },
                             ]
@@ -1786,6 +1831,7 @@ function AppContent() {
         issues={issues}
         leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
         releaseEnabled={workflowEnabled}
+        googleHubEnabled={googleHubEnabled}
         onClose={() => setPaletteOpen(false)}
         onNavigate={(next) => {
           if (next === 'daily') setDailySeed(null)

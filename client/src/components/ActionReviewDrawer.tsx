@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -72,6 +72,13 @@ import type {
 import { SelectDropdown } from './SelectDropdown'
 import { SlidingTabs } from './SlidingTabs'
 import type { ActionReviewDrawerTab } from './TaskWorkflowBar'
+import {
+  EMPTY_DRAWER_TRANSIENT_GIT_STATE,
+  reduceDrawerTransientOnClose,
+  reduceDrawerTransientOnIssueChange,
+  resolvePersistedDrawerMrLinks,
+  type DrawerTransientGitState,
+} from '../utils/action-review-drawer-state'
 
 type Props = {
   open: boolean
@@ -164,20 +171,51 @@ export function ActionReviewDrawer({
 
   // Git Guardrails state
   const [busyGit, setBusyGit] = useState(false)
-  const [branchResult, setBranchResult] = useState<GuardedBranchResult | null>(null)
-  const [conflictResult, setConflictResult] = useState<ConflictBranchResult | null>(null)
-  const [rebuildResult, setRebuildResult] = useState<RebuildV2Result | null>(null)
-  const [abortResult, setAbortResult] = useState<AbortGitOperationResult | null>(null)
-  const [auditResult, setAuditResult] = useState<StagingCommitAuditResult | null>(null)
-  const [tagScanResult, setTagScanResult] = useState<RepoTagScanResult | null>(null)
-  const [depCheckResult, setDepCheckResult] = useState<DependencyCheckResult | null>(null)
-  const [syncDevResult, setSyncDevResult] = useState<CherryPickDevResult | null>(null)
-  const [stagingConflictResult, setStagingConflictResult] = useState<StagingConflictBranchResult | null>(null)
-  const [preUndraftResult, setPreUndraftResult] = useState<PreUndraftAuditResult | null>(null)
-  const [dualMrsResult, setDualMrsResult] = useState<CreateDualMrsResult | null>(null)
-  const [undraftResult, setUndraftResult] = useState<UndraftStagingMrResult | null>(null)
-  const [replaceStagingResult, setReplaceStagingResult] = useState<ReplaceStagingMrResult | null>(null)
+  const [transientGit, setTransientGit] = useState<DrawerTransientGitState>(EMPTY_DRAWER_TRANSIENT_GIT_STATE)
+  const {
+    branchResult,
+    conflictResult,
+    rebuildResult,
+    abortResult,
+    auditResult,
+    tagScanResult,
+    depCheckResult,
+    syncDevResult,
+    stagingConflictResult,
+    preUndraftResult,
+    dualMrsResult,
+    undraftResult,
+    replaceStagingResult,
+  } = transientGit
+  const setBranchResult = (val: GuardedBranchResult | null) =>
+    setTransientGit((s) => ({ ...s, branchResult: val }))
+  const setConflictResult = (val: ConflictBranchResult | null) =>
+    setTransientGit((s) => ({ ...s, conflictResult: val }))
+  const setRebuildResult = (val: RebuildV2Result | null) =>
+    setTransientGit((s) => ({ ...s, rebuildResult: val }))
+  const setAbortResult = (val: AbortGitOperationResult | null) =>
+    setTransientGit((s) => ({ ...s, abortResult: val }))
+  const setAuditResult = (val: StagingCommitAuditResult | null) =>
+    setTransientGit((s) => ({ ...s, auditResult: val }))
+  const setTagScanResult = (val: RepoTagScanResult | null) =>
+    setTransientGit((s) => ({ ...s, tagScanResult: val }))
+  const setDepCheckResult = (val: DependencyCheckResult | null) =>
+    setTransientGit((s) => ({ ...s, depCheckResult: val }))
+  const setSyncDevResult = (val: CherryPickDevResult | null) =>
+    setTransientGit((s) => ({ ...s, syncDevResult: val }))
+  const setStagingConflictResult = (val: StagingConflictBranchResult | null) =>
+    setTransientGit((s) => ({ ...s, stagingConflictResult: val }))
+  const setPreUndraftResult = (val: PreUndraftAuditResult | null) =>
+    setTransientGit((s) => ({ ...s, preUndraftResult: val }))
+  const setDualMrsResult = (val: CreateDualMrsResult | null) =>
+    setTransientGit((s) => ({ ...s, dualMrsResult: val }))
+  const setUndraftResult = (val: UndraftStagingMrResult | null) =>
+    setTransientGit((s) => ({ ...s, undraftResult: val }))
+  const setReplaceStagingResult = (val: ReplaceStagingMrResult | null) =>
+    setTransientGit((s) => ({ ...s, replaceStagingResult: val }))
   const [dependsOnIssueKeyInput, setDependsOnIssueKeyInput] = useState<string>(manifest?.dependsOnIssueKey ?? '')
+  const prevIssueKeyRef = useRef<string>(state.issueKey)
+  const persistedMrLinks = useMemo(() => resolvePersistedDrawerMrLinks(state), [state])
 
   const loadDryRunPreview = useCallback(
     async (actionKindOverride?: WorkflowExecutionActionKind, mrUrlInput?: string, repoIdOverride?: string) => {
@@ -220,7 +258,13 @@ export function ActionReviewDrawer({
   )
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setTransientGit((current) => reduceDrawerTransientOnClose(current, false))
+      setExecResult(null)
+      setCreatedMrResult(null)
+      setRevertResult(null)
+      return
+    }
     setTab(initialTab)
     setExecResult(null)
     setCreatedMrResult(null)
@@ -259,19 +303,14 @@ export function ActionReviewDrawer({
   }, [open, state.manifest])
 
   useEffect(() => {
-    setBranchResult(null)
-    setConflictResult(null)
-    setRebuildResult(null)
-    setAbortResult(null)
-    setAuditResult(null)
-    setTagScanResult(null)
-    setDepCheckResult(null)
-    setSyncDevResult(null)
-    setStagingConflictResult(null)
-    setPreUndraftResult(null)
-    setDualMrsResult(null)
-    setUndraftResult(null)
-    setReplaceStagingResult(null)
+    setTransientGit((current) => {
+      const reset = reduceDrawerTransientOnIssueChange(current, prevIssueKeyRef.current, state.issueKey)
+      return reset === current ? EMPTY_DRAWER_TRANSIENT_GIT_STATE : reset
+    })
+    prevIssueKeyRef.current = state.issueKey
+    setExecResult(null)
+    setCreatedMrResult(null)
+    setRevertResult(null)
     setDependsOnIssueKeyInput(state.manifest?.dependsOnIssueKey ?? '')
   }, [state.issueKey, state.manifest?.dependsOnIssueKey])
 
@@ -648,15 +687,7 @@ export function ActionReviewDrawer({
   async function runUndraftStagingMr() {
     const latestStagingMr =
       replaceStagingResult?.newMr ??
-      state.gitlab?.stagingMr ??
-      (manifest?.stagingMr
-        ? {
-            iid: manifest.stagingMr.iid,
-            sourceBranch: manifest.stagingMr.sourceBranch,
-            title: undefined,
-            draft: manifest.stagingMr.isDraft,
-          }
-        : null) ??
+      persistedMrLinks.stagingMr ??
       dualMrsResult?.stagingMr
     if (!activeRepo || !latestStagingMr || busyGit) return
     setBusyGit(true)
@@ -686,7 +717,7 @@ export function ActionReviewDrawer({
       (activeRepo.currentBranch?.endsWith('-staging')
         ? activeRepo.currentBranch
         : `${activeRepo.expectedBranch}-staging`)
-    const oldMrIid = state.gitlab?.stagingMr?.iid ?? dualMrsResult?.stagingMr.iid
+    const oldMrIid = persistedMrLinks.stagingMr?.iid ?? dualMrsResult?.stagingMr.iid
     setBusyGit(true)
     try {
       const res = await replaceStagingGitLabMr({
@@ -1763,6 +1794,31 @@ export function ActionReviewDrawer({
                         {preUndraftResult.stackReminders.map((r, i) => (
                           <div key={i} className="text-amber-700 dark:text-amber-300">• {r}</div>
                         ))}
+                      </div>
+                    ) : null}
+
+                    {(persistedMrLinks.developMr || persistedMrLinks.stagingMr) && !dualMrsResult && !replaceStagingResult ? (
+                      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-[11.5px] dark:border-zinc-800 dark:bg-zinc-950">
+                        {persistedMrLinks.developMr ? (
+                          <a
+                            href={persistedMrLinks.developMr.webUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono text-[#111111] underline hover:opacity-80 dark:text-zinc-100"
+                          >
+                            MR develop !{persistedMrLinks.developMr.iid}
+                          </a>
+                        ) : null}
+                        {persistedMrLinks.stagingMr ? (
+                          <a
+                            href={persistedMrLinks.stagingMr.webUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono text-[#111111] underline hover:opacity-80 dark:text-zinc-100"
+                          >
+                            {persistedMrLinks.stagingMr.draft ? 'Draft ' : ''}MR staging !{persistedMrLinks.stagingMr.iid} ({persistedMrLinks.stagingMr.sourceBranch})
+                          </a>
+                        ) : null}
                       </div>
                     ) : null}
 

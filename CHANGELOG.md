@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0-beta.3] - 2026-12-29
+
+### Added & Changed
+
+- **Live Task Radar & Event Watchers (`DO-078`):**
+  - Added read-only `automationLevel` (`copilot` | `smart_auto`) and `radar` configuration in `workflow-policy.ts` (`schemaVersion: 1` preserved).
+  - Added Windows lock-resilient (`EBUSY`/`EPERM`/`ENOENT`) and `secret-guard.ts`-filtered AI artifact reader (`verification-report.ts`) plus `TaskPipelineService` (`task-pipeline.service.ts`, `/api/pipeline/*`) with 90s RAM cache, `<= 3` repo scan concurrency cap, 2.5s artifact watcher (`stop()` cleanup + visibility throttling), and `jira:sync-events` event-hub integration.
+  - Added `DeliveryRadarPage` (7-column pipeline view, 5 bottleneck filter chips, `Active` / `Done & Cleanup` tabs, multi-repo BE/FE row expansion, and 1-click Next Best Action into `ActionReviewDrawer`), single-`EventSource` SSE `CustomEvent` forwarding in `useJiraLiveSync`, `Sidebar` badge & `CommandPalette` entry, and `ACME-2041`..`ACME-2046` Demo Mode support.
+- **`ActionReviewDrawer` Lifecycle Hardening (`R-20`):**
+  - Added `action-review-drawer-state.ts` to reset transient Git/MR action banners (`dualMrsResult`, `replaceStagingResult`, and Git Guardrails transient results) when closing the drawer (`!open`) as well as on `issueKey` changes, while preserving persisted MR links from `state.gitlab` and `state.manifest`.
+- **Synced Stable `main` Improvements (`v1.2.15` `DO-079` & `v1.2.16` `DO-080`):**
+  - Merged `Task` & `Bug` Sub-task Breakdown (`Alt+5`), `DEV_FLOW.md` breakdown prompt conventions, Workspace `Theo US` hierarchy grouping (`Ở Inbox` indicator), and Bundled/Batch Sub-task Task Pack export (`Gộp chung 1 Pack` & `Xuất rời từng Sub-task`).
+
 ## [1.3.0-beta.2] - 2026-12-25
 
 ### Added
@@ -14,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Diverged Develop Flow (`-dev` Cherry-Pick + Draft Staging MR + `-staging` + Pre-Undraft Audit):**
   - Added `workflowMode` (`standard` | `diverged_dev_draft`), `mrTitleFormat` (`bracket` | `dash`), `devBranchSuffix` (`-dev`), `stagingConflictSuffix` (`-staging`), `story.readyForStaging`, and `buildDivergedDevDraftPreset()` in `workflow-policy.ts` (`schemaVersion: 1` preserved).
   - Added safe `execFile('git', args, { shell: false })` Git Engine helpers (`inspectStagingDevelopDependency`, `syncCherryPickDevBranch` with `git cherry` Re-Open sync & `CONFLICT_IN_PROGRESS` safe-stop, `createStagingConflictBranch`, `evaluatePreUndraftAudit` checking 4a/4b/4c + `.NET`/`FE` reminders).
-  - Added GitLab Draft MR flow (`Draft:` prefix, `undraftMergeRequest`, `closeMergeRequest`, `createDualMrsAction`, `undraftStagingMrAction`, `replaceStagingMrWithConflictBranchAction`), AI Agent rules in `kickoff-prompt.md`, UI controls in `WorkflowPolicySettingsSection` & `ActionReviewDrawer` (resetting state on `issueKey` change), and full `ACME-*` Demo Mode support.
+  - Added GitLab Draft MR flow (`Draft:` prefix, `undraftMergeRequest`, `closeMergeRequest`, `createDualMrsAction`, `undraftStagingMrAction`, `replaceStagingMrWithConflictBranchAction`), AI Agent rules in `kickoff-prompt.md`, UI controls in `WorkflowPolicySettingsSection` & `ActionReviewDrawer` (resetting transient state on `issueKey` change and drawer close), and full `ACME-*` Demo Mode support.
 
 ## [1.3.0-beta.1] - 2026-12-23
 
@@ -34,6 +47,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      - Added Hotfix Command Mode (`hotfix-rules.ts`, `hotfix.service.ts`, `HotfixRollbackTab.tsx`) enforcing 4 mandatory fields (`reason`, `impact`, `linkedBug`, `expeditedReason`) and `Critical` (120m) / `High` (240m) SLA countdowns, plus **3-Way Backport Tracker** (`production` → `staging` → `develop` via `execFile('git', ..., { shell: false })`) with 1-click Backport MR.
      - Added zero-N+1 `STG Freeze` automatic synchronization via Jira Live Sync (`jira-sync.service.ts`) feeding `resolveEffectiveStgFreeze()`, Pre-Staging Gatekeeper, `WorkflowStateResolver`, `ReleaseHubPage`, and a single-row global Banner in `App.tsx` (with Tech Lead manual override).
      - Added Emergency Rollback Card (reverse `deployOrder`, missing tag/migration warnings), Dry-Run Follow-up Root Cause Ticket creation (`withActiveSubmission`, `recordLocalMutation`, Partial Success), and 1-click `secret-guard.ts`-filtered Post-Mortem export to Playbook (`data/notes/playbook/`), all backed by full `ACME-*` Demo Mode support.
+
+## [1.2.16] - 2026-12-29
+
+### Added
+- **Workspace Hierarchy Grouping (`Theo US`):** Added `groupInboxTasks()` (`client/src/utils/inbox-grouping.ts`) and a **`Nhóm US` / `Theo US`** toggle in `TaskInbox` (`localStorage`-persisted) to group Sub-tasks/Tasks under their parent `US`/`Task`, highlight when the parent issue itself is also assigned in the Inbox (`Ở Inbox`), and collapse/expand groups cleanly alongside `Ẩn US`.
+- **Bundled & Batch Sub-task Task Pack Export:** Added **`Xuất kèm Sub-task`** in `TaskPackBuilder` for parent issues (`Story`/`Epic`/`Task`/`Bug` with Sub-tasks) supporting both **`Gộp chung 1 Pack`** (`includedSubtasks` in `POST /api/task-pack/generate`, `spec.md`, and `kickoff-prompt.md` with per-subtask commit prefix guidance) and **`Xuất rời từng Sub-task`** (`POST /api/task-pack/generate-batch` with partial-failure safety and Demo Mode support).
+
+## [1.2.15] - 2026-12-29
+
+### Added & Changed
+- **Task & Bug Sub-task Breakdown (`Alt+5`):** Unlocked the Sub-task Breakdown tab (`UsBreakdownPanel`) for `Task` and `Bug` issues (in addition to `Story` and `Epic`), while keeping the parent logwork warning banner strictly scoped to `Story`/`Epic`. Added contextual tab labels (`Sub-task` vs `Phân rã US`) and shared branch option wording (`Chung <PARENT-KEY>`).
+- **`DEV_FLOW.md` Alignment:** Embedded `DEV_FLOW.md` Sub-task conventions (`merge = sub-task Done`, `[<KEY>] - Mô tả ngắn` commit/MR format, and AI Agent Section 7 rules) into `buildUsBreakdownPrompt()`.
 
 ## [1.2.14] - 2026-12-22
 

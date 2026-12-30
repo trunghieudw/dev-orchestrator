@@ -25,6 +25,8 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'task-graph.json': SUPPORTED_SCHEMA_VERSION,
   'workflow-policy.json': SUPPORTED_SCHEMA_VERSION,
   'release-manifests.json': SUPPORTED_SCHEMA_VERSION,
+  'google-bridge.json': SUPPORTED_SCHEMA_VERSION,
+  'workspace-providers.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {

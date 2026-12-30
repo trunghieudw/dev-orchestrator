@@ -301,6 +301,8 @@ export type AppConfig = WorkspaceConfig & {
   postmanWorkspaceId: string
   gitlabBaseUrl: string
   gitlabPat: string
+  googleOauthClientId: string
+  googleOauthClientSecret: string
   allowSelfSignedSsl: boolean
   /** Repository / application root directory (used to locate client/dist & templates). */
   rootDir: string
@@ -510,6 +512,8 @@ export function loadConfig(options?: {
     postmanWorkspaceId: (process.env.POSTMAN_WORKSPACE_ID ?? '').trim(),
     gitlabBaseUrl: stripTrailingSlash((process.env.GITLAB_BASE_URL ?? '').trim()),
     gitlabPat: (process.env.GITLAB_PAT ?? '').trim(),
+    googleOauthClientId: (process.env.GOOGLE_OAUTH_CLIENT_ID ?? '').trim(),
+    googleOauthClientSecret: (process.env.GOOGLE_OAUTH_CLIENT_SECRET ?? '').trim(),
     allowSelfSignedSsl,
     rootDir: projectRoot,
     homeDir,

@@ -53,8 +53,11 @@ describe('hotfix.service (DO-075, DO-076)', () => {
     gitSync(repoDir, ['commit', '-m', 'fix(ACME-1099): emergency null guard'])
     const hotfixSha = gitSync(repoDir, ['rev-parse', 'HEAD'])
 
-    // Cherry-pick onto staging (different SHA, same ACME-1099 message!)
+    // Cherry-pick onto diverged staging (guaranteed different parent & SHA, same ACME-1099 message!)
     gitSync(repoDir, ['checkout', 'staging'])
+    fs.writeFileSync(path.join(repoDir, 'staging-only.txt'), 'stg\n', 'utf8')
+    gitSync(repoDir, ['add', '.'])
+    gitSync(repoDir, ['commit', '-m', 'chore: staging diverged commit'])
     gitSync(repoDir, ['cherry-pick', hotfixSha])
     // Leave develop WITHOUT the hotfix commit!
     gitSync(repoDir, ['checkout', 'production'])

@@ -34,9 +34,28 @@ describe('secret-guard', () => {
     const safeText = [
       'Gọi POST {{baseUrl}}/api/receipts với Authorization: Bearer {{accessToken}}',
       'Kiểm tra rounding decimal #ACME-1042 tại dòng 120 (#FFAA00 color)',
+      'PAT: [REDACTED]',
     ].join('\n')
 
     assert.deepEqual(detectSecrets(safeText), [])
     assert.equal(redactText(safeText), safeText)
+  })
+
+  it('catches trailing or prefixed secrets attached to [REDACTED] placeholders', () => {
+    const leaked = [
+      'PAT: [REDACTED]myrealkey123',
+      'Bearer [REDACTED]trailingsecret99',
+      'token=myrealkey123[REDACTED]',
+    ].join('\n')
+
+    const warnings = detectSecrets(leaked)
+    assert.ok(warnings.some((w) => w.type === 'key_value_secret' && w.label.includes('PAT')))
+    assert.ok(warnings.some((w) => w.type === 'bearer_token'))
+    assert.ok(warnings.some((w) => w.type === 'key_value_secret' && w.label.includes('token')))
+
+    const redacted = redactText(leaked)
+    assert.equal(redacted.includes('myrealkey123'), false)
+    assert.equal(redacted.includes('trailingsecret99'), false)
+    assert.equal(redacted, 'PAT: [REDACTED]\nBearer [REDACTED]\ntoken=[REDACTED]')
   })
 })

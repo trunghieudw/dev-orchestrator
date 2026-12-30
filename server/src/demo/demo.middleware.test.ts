@@ -290,6 +290,29 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.ok(metaJson.inheritedComponents.includes('Inventory'))
       assert.equal(metaJson.existingSubtasks.some((s) => s.key === 'ACME-1051'), true)
 
+      // Task parent (ACME-1057) also supports subtask-meta & bulk creation in Demo Mode
+      const taskMetaRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1057/subtask-meta`)
+      assert.equal(taskMetaRes.status, 200)
+      const taskMetaJson = (await taskMetaRes.json()) as {
+        canCreate: boolean
+        parentIssueType: string
+        defaultIssueTypeId: string
+      }
+      assert.equal(taskMetaJson.canCreate, true)
+      assert.equal(taskMetaJson.parentIssueType, 'Task')
+      assert.equal(taskMetaJson.defaultIssueTypeId, '10003')
+
+      const taskBulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1057/subtasks/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ summary: '[BE] Export CSV streaming', originalEstimate: '2h' }],
+        }),
+      })
+      assert.equal(taskBulkRes.status, 200)
+      const taskBulkJson = (await taskBulkRes.json()) as { createdCount: number }
+      assert.equal(taskBulkJson.createdCount, 1)
+
       const bulkRes = await fetch(`${baseUrl}/api/jira/tasks/ACME-1042/subtasks/bulk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1113,6 +1136,134 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       assert.equal(replaceJson.ok, true)
       assert.equal(replaceJson.newMr.draft, true)
       assert.equal(replaceJson.closedOldMr.state, 'closed')
+
+      const bundleRes = await fetch(`${baseUrl}/api/task-pack/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issue: { key: 'ACME-1040', summary: 'Batch receipt US', issueType: 'Story' },
+          includedSubtasks: [
+            { key: 'ACME-1041', summary: 'API part', issueType: 'Sub-task', status: 'To Do' },
+            { key: 'ACME-1042', summary: 'FE part', issueType: 'Sub-task', status: 'In Progress' },
+          ],
+          folderKey: 'ACME-1040',
+          confluenceDocs: [],
+          figmaUrls: [],
+          selectedRepos: [],
+          dryRun: true,
+        }),
+      })
+      assert.equal(bundleRes.status, 200)
+      const bundleJson = (await bundleRes.json()) as { specMarkdown: string; kickoffMarkdown: string }
+      assert.match(bundleJson.specMarkdown, /## Sub-task đi kèm \(2\)/)
+      assert.match(bundleJson.kickoffMarkdown, /## Sub-task trong gói triển khai \(2\)/)
+
+      const batchRes = await fetch(`${baseUrl}/api/task-pack/generate-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parentIssue: { key: 'ACME-1040', summary: 'Batch receipt US' },
+          subtasks: [
+            { key: 'ACME-1041', summary: 'API part' },
+            { key: 'BAD', summary: 'Invalid' },
+          ],
+        }),
+      })
+      assert.equal(batchRes.status, 200)
+      const batchJson = (await batchRes.json()) as {
+        total: number
+        succeededCount: number
+        failedCount: number
+        results: Array<{ issueKey: string; ok: boolean }>
+      }
+      assert.equal(batchJson.total, 2)
+      assert.equal(batchJson.succeededCount, 1)
+      assert.equal(batchJson.failedCount, 1)
+      assert.equal(batchJson.results[0]?.ok, true)
+      assert.equal(batchJson.results[1]?.ok, false)
+
+      // v1.3.2 Live Task Radar Demo endpoints
+      const radarRes = await fetch(`${baseUrl}/api/pipeline/radar`)
+      assert.equal(radarRes.status, 200)
+      const radarJson = (await radarRes.json()) as {
+        activeCount: number
+        doneCleanupCount: number
+        needsActionCount: number
+        rows: Array<{ issueKey: string; flags: string[]; bucket: string; repos: unknown[] }>
+      }
+      assert.equal(radarJson.activeCount, 5)
+      assert.equal(radarJson.doneCleanupCount, 1)
+      assert.equal(radarJson.needsActionCount, 5)
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2041' && r.flags.includes('dev_drift')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2042' && r.flags.includes('missing_code_risk')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2043' && r.flags.includes('ai_proof_missing')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2044' && r.flags.includes('draft_stale')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2045' && r.repos.length === 2 && r.flags.includes('staging_conflict')))
+      assert.ok(radarJson.rows.some((r) => r.issueKey === 'ACME-2046' && r.bucket === 'done_cleanup'))
+
+      const radarRefreshRes = await fetch(`${baseUrl}/api/pipeline/tasks/ACME-2041/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fetch: false }),
+      })
+      assert.equal(radarRefreshRes.status, 200)
+
+      // Wave 4A Google Ecosystem Bridge Demo endpoints & Cross-Provider Barrier
+      const blockedBeforeSwitch = await fetch(`${baseUrl}/api/google-bridge/backlog`)
+      assert.equal(blockedBeforeSwitch.status, 403)
+      const googleBlockedJson = (await blockedBeforeSwitch.json()) as { code: string }
+      assert.equal(googleBlockedJson.code, 'CROSS_PROVIDER_SYNC_BLOCKED')
+
+      await fetch(`${baseUrl}/api/workspace-providers/current`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'google_workspace' }),
+      })
+      await fetch(`${baseUrl}/api/google-bridge/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+
+      const gBacklogRes = await fetch(`${baseUrl}/api/google-bridge/backlog`)
+      assert.equal(gBacklogRes.status, 200)
+      const gBacklogJson = (await gBacklogRes.json()) as {
+        spreadsheetId: string
+        totalCount: number
+        dorFailedCount: number
+        tasks: Array<{ taskId: string; dor: { dorPassed: boolean; extracted: { agentMode: string | null } } }>
+      }
+      assert.equal(gBacklogJson.spreadsheetId, 'demo-backlog-sheet-id')
+      assert.equal(gBacklogJson.totalCount, 4)
+      assert.equal(gBacklogJson.dorFailedCount, 1)
+      assert.equal(gBacklogJson.tasks.find((t) => t.taskId === 'ACME-001')?.dor.extracted.agentMode, 'auto-safe')
+      assert.equal(gBacklogJson.tasks.find((t) => t.taskId === 'ACME-003')?.dor.dorPassed, false)
+
+      const jiraOriginBlocked = await fetch(`${baseUrl}/api/google-bridge/tasks/ACME-001/sync-result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, status: 'Done', originKind: 'jira' }),
+      })
+      assert.equal(jiraOriginBlocked.status, 403)
+
+      const drySyncRes = await fetch(`${baseUrl}/api/google-bridge/tasks/ACME-004/sync-result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dryRun: true,
+          status: 'Done',
+          acNotes: '=SUM(1,2) Authorization: Bearer demo_fake_bearer_token_987654321',
+        }),
+      })
+      assert.equal(drySyncRes.status, 200)
+      const drySyncJson = (await drySyncRes.json()) as {
+        redactedCount: number
+        cellDiffs: Array<{ field: string; nextValue: string }>
+      }
+      assert.ok(drySyncJson.redactedCount >= 1)
+      const acDiff = drySyncJson.cellDiffs.find((c) => c.field === 'acNotes')
+      assert.equal(acDiff?.nextValue.startsWith("'="), true)
+      assert.equal(acDiff?.nextValue.includes('demo_fake_bearer_token_987654321'), false)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

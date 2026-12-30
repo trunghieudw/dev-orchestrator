@@ -69,6 +69,8 @@ function collectRuntimeSecrets(): string[] {
     if (config.confluencePat) secrets.push(config.confluencePat)
     if (config.postmanApiKey) secrets.push(config.postmanApiKey)
     if (config.gitlabPat) secrets.push(config.gitlabPat)
+    if (config.googleOauthClientSecret) secrets.push(config.googleOauthClientSecret)
+    if (config.googleOauthClientId && config.googleOauthClientId.length >= 12) secrets.push(config.googleOauthClientId)
     if (config.jiraBaseUrl) secrets.push(config.jiraBaseUrl)
     if (config.confluenceBaseUrl) secrets.push(config.confluenceBaseUrl)
     if (config.gitlabBaseUrl) secrets.push(config.gitlabBaseUrl)

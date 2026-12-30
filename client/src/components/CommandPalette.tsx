@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, Rocket, Search, Settings, Users } from 'lucide-react'
+import { Archive, Box, ChartNoAxesColumn, ClipboardList, Clock, GitCompareArrows, House, Moon, Plug, Radar, Rocket, Search, Settings, Users } from 'lucide-react'
 import { DevNotesIcon } from './DevNotesIcon'
 import { useNotesContext } from '../contexts/NotesContext'
 import type { AppView } from './Sidebar'
@@ -10,6 +10,7 @@ type Props = {
   issues: TaskSummary[]
   leaderEnabled?: boolean
   releaseEnabled?: boolean
+  googleHubEnabled?: boolean
   onClose: () => void
   onNavigate: (view: AppView) => void
   onOpenTask: (key: string) => void
@@ -36,13 +37,15 @@ const PAGES: Array<{ id: AppView; label: string; icon: IconComp }> = [
   { id: 'daily', label: 'Daily Logwork (9h)', icon: Clock },
   { id: 'report', label: 'Kiểm tra & Sprint', icon: ChartNoAxesColumn },
   { id: 'leader', label: 'Team Hub (Leader Board)', icon: Users },
+  { id: 'radar', label: 'Theo dõi Task (Live Task Radar)', icon: Radar },
   { id: 'release', label: 'Release & Hotfix (PROD DoR)', icon: Rocket },
+  { id: 'google-hub', label: 'PO/PM Hub (Google Workspace Bridge)', icon: Plug },
   { id: 'settings', label: 'Cấu hình Auto 9h', icon: Settings },
 ]
 
 const KEY_RE = /^[A-Za-z][A-Za-z0-9]+-\d+$/
 
-export function CommandPalette({ open, issues, leaderEnabled = false, releaseEnabled = false, onClose, onNavigate, onOpenTask, onOpenNote, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
+export function CommandPalette({ open, issues, leaderEnabled = false, releaseEnabled = false, googleHubEnabled = false, onClose, onNavigate, onOpenTask, onOpenNote, onOpenContextSwitch, onOpenConflictCheck, onOpenShutdown }: Props) {
   const { activeNotes: notes } = useNotesContext()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -87,7 +90,8 @@ export function CommandPalette({ open, issues, leaderEnabled = false, releaseEna
     }
     for (const page of PAGES) {
       if (page.id === 'leader' && !leaderEnabled) continue
-      if (page.id === 'release' && !releaseEnabled) continue
+      if ((page.id === 'radar' || page.id === 'release') && !releaseEnabled) continue
+      if (page.id === 'google-hub' && !googleHubEnabled) continue
       if (!needle || page.label.toLowerCase().includes(needle)) {
         list.push({
           id: `page-${page.id}`,
@@ -139,7 +143,7 @@ export function CommandPalette({ open, issues, leaderEnabled = false, releaseEna
       })
     }
     return list
-  }, [key, leaderEnabled, needle, noteHits, onNavigate, onOpenConflictCheck, onOpenContextSwitch, onOpenNote, onOpenShutdown, onOpenTask, releaseEnabled, taskHits])
+  }, [googleHubEnabled, key, leaderEnabled, needle, noteHits, onNavigate, onOpenConflictCheck, onOpenContextSwitch, onOpenNote, onOpenShutdown, onOpenTask, releaseEnabled, taskHits])
 
   useEffect(() => {
     setActiveIndex(0)

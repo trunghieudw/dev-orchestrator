@@ -239,4 +239,67 @@ describe('US Breakdown service (getSubtaskCreateMeta & createBulkSubtasks)', () 
       await fs.rm(tmpRoot, { recursive: true, force: true })
     }
   })
+
+  it('allows getSubtaskCreateMeta and createBulkSubtasks for Task parent while still blocking Sub-task parent', async () => {
+    const taskMeta = await getSubtaskCreateMeta('ACME-1044', {
+      getParentIssue: async () => ({
+        key: 'ACME-1044',
+        fields: {
+          summary: 'Implement audit log Task',
+          project: { key: 'ACME' },
+          issuetype: { name: 'Task', subtask: false },
+          components: [{ name: 'API' }],
+          priority: { name: 'Medium' },
+          subtasks: [],
+        },
+      }),
+      getDailyTargetHours: async () => 9,
+      checkCreatePermission: async () => true,
+      fetchCreateMetaSplitTypes: async () => [{ id: '10003', name: 'Sub-task', subtask: true }],
+      fetchCreateMetaSplitFields: async () => ({ summary: { required: true } }),
+    })
+    assert.equal(taskMeta.canCreate, true)
+    assert.equal(taskMeta.parentIssueType, 'Task')
+    assert.equal(taskMeta.defaultIssueTypeId, '10003')
+
+    const subtaskParentMeta = await getSubtaskCreateMeta('ACME-1051', {
+      getParentIssue: async () => ({
+        key: 'ACME-1051',
+        fields: {
+          summary: 'Existing sub-task',
+          project: { key: 'ACME' },
+          issuetype: { name: 'Sub-task', subtask: true },
+          subtasks: [],
+        },
+      }),
+      getDailyTargetHours: async () => 9,
+    })
+    assert.equal(subtaskParentMeta.canCreate, false)
+    assert.match(subtaskParentMeta.warning ?? '', /Sub-task lồng bên trong Sub-task/)
+
+    const bulk = await createBulkSubtasks(
+      'ACME-1044',
+      { items: [{ summary: '[BE] Task child subtask', originalEstimate: '2h' }] },
+      {
+        getParentIssue: async () => ({
+          key: 'ACME-1044',
+          fields: {
+            summary: 'Implement audit log Task',
+            project: { key: 'ACME' },
+            issuetype: { name: 'Task', subtask: false },
+            subtasks: [],
+          },
+        }),
+        getDailyTargetHours: async () => 9,
+        checkCreatePermission: async () => true,
+        fetchCreateMetaSplitTypes: async () => [{ id: '10003', name: 'Sub-task', subtask: true }],
+        fetchCreateMetaSplitFields: async () => ({ summary: { required: true } }),
+        createIssue: async () => ({ status: 201, data: { key: 'ACME-1071' } }),
+        recordMutation: () => {},
+        buildIssueUrl: (k) => `https://jira.example.com/browse/${k}`,
+      },
+    )
+    assert.equal(bulk.createdCount, 1)
+    assert.equal(bulk.results[0]?.key, 'ACME-1071')
+  })
 })
