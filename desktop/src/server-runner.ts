@@ -1,10 +1,19 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { utilityProcess, type UtilityProcess } from 'electron'
+import { GoogleOAuthVault } from './google-oauth-vault'
 
 const MAX_BOOT_LOG_LINES = 80
-const SENSITIVE_KEYS = ['JIRA_PAT', 'CONFLUENCE_PAT', 'POSTMAN_API_KEY', 'POSTMAN_WORKSPACE_ID']
+const SENSITIVE_KEYS = [
+  'JIRA_PAT',
+  'CONFLUENCE_PAT',
+  'GITLAB_PAT',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
+  'POSTMAN_API_KEY',
+  'POSTMAN_WORKSPACE_ID',
+]
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -80,9 +89,16 @@ export class EmbeddedServerRunner {
   private stopping = false
   private port = 3456
   private readonly homeDir: string
+  private readonly googleVault: GoogleOAuthVault
+  private readonly pendingClearAcks = new Map<string, () => void>()
 
-  constructor(homeDir: string) {
+  constructor(homeDir: string, googleVault?: GoogleOAuthVault) {
     this.homeDir = homeDir
+    this.googleVault = googleVault ?? new GoogleOAuthVault(homeDir)
+  }
+
+  getGoogleVault(): GoogleOAuthVault {
+    return this.googleVault
   }
 
   getPort(): number {
@@ -134,12 +150,56 @@ export class EmbeddedServerRunner {
     child.stderr?.on('data', (buf: Buffer) => {
       this.appendLog(buf.toString('utf8'))
     })
+    child.on('message', (msg: unknown) => {
+      if (msg && typeof msg === 'object' && !Array.isArray(msg)) {
+        const raw = msg as { type?: string; requestId?: string }
+        if (raw.type === 'google-vault:clear-ram-ack' && typeof raw.requestId === 'string') {
+          const resolver = this.pendingClearAcks.get(raw.requestId)
+          if (resolver) {
+            this.pendingClearAcks.delete(raw.requestId)
+            resolver()
+          }
+          return
+        }
+      }
+      const reply = this.googleVault.handleUtilityBrokerMessage(msg)
+      if (reply && this.child === child) {
+        child.postMessage(reply)
+      }
+    })
     child.on('exit', (code) => {
       this.appendLog(`[server-runner] Embedded server exited with code ${code}`)
       if (this.child === child) this.child = null
+      for (const resolver of this.pendingClearAcks.values()) resolver()
+      this.pendingClearAcks.clear()
     })
 
     return this.port
+  }
+
+  async clearGoogleVaultSession(timeoutMs = 1200): Promise<void> {
+    this.googleVault.clear()
+    const proc = this.child
+    if (!proc) return
+    const requestId = crypto.randomUUID()
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingClearAcks.delete(requestId)
+        resolve()
+      }, timeoutMs)
+      if (typeof timer.unref === 'function') timer.unref()
+      this.pendingClearAcks.set(requestId, () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      try {
+        proc.postMessage({ type: 'google-vault:clear-ram', requestId })
+      } catch {
+        clearTimeout(timer)
+        this.pendingClearAcks.delete(requestId)
+        resolve()
+      }
+    })
   }
 
   async waitForServerHealth(port: number, timeoutMs = 15000): Promise<void> {
