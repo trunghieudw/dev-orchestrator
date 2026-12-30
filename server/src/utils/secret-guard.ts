@@ -18,7 +18,8 @@ export type SecretGuardOptions = {
   includeEmailsAndPaths?: boolean
 }
 
-const KNOWN_PLACEHOLDER_RE = /^(?:\{\{[^}]+\}\}|\[redacted[^\]]*\]|<redacted>|<internal_url>|<user_home>|<pat>|<token>|changeme|your[_-]?token|xxx+|000+)$/i
+const KNOWN_PLACEHOLDER_RE =
+  /^(?:\{\{[^}]+\}\}|\[redacted(?:_[a-z0-9_-]+)?\]|<redacted>|<internal_url>|<user_home>|<pat>|<token>|changeme|your[_-]?token|xxx+|000+)$/i
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -38,12 +39,13 @@ function isPlaceholder(val: string): boolean {
 }
 
 const HEADER_VALUE_RE = /\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key|X-Auth-Token)\b\s*:\s*([^\r\n]+)/gi
-const BEARER_BASIC_RE = /\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{6,})/gi
+const BEARER_BASIC_RE =
+  /\b(Bearer|Basic)\s+((?:\[[A-Za-z0-9_-]{2,}\][^\s,;}"'\r\n]*)|[A-Za-z0-9._~+/=-]{6,})/gi
 const JWT_RE = /\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,})\b/g
 const COOKIE_TOKEN_RE = /\b(JSESSIONID|atlassian\.xsrf\.token|seraph\.rememberme\.cookie)\s*=\s*([^;\s]+)/gi
 const PREFIX_TOKEN_RE = /\b(glpat-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|PMAK-[A-Za-z0-9-]{16,}|sk-[A-Za-z0-9_-]{20,})\b/g
 const KV_SECRET_RE =
-  /(["']?\b[a-z0-9_]*(?:pat|token|secret|password|passwd|pwd|apikey|api_key|private_key)\b["']?)(\s*[:=]\s*)(["']?)([^"'\s,;}\]\r\n]{4,})\3/gi
+  /(["']?\b[a-z0-9_]*(?:pat|token|secret|password|passwd|pwd|apikey|api_key|private_key)\b["']?)(\s*[:=]\s*)(["']?)((?:[^"'\s,;}\]\r\n]*\[[A-Za-z0-9_-]{2,}\](?:[^"'\s,;}\]\r\n]|\[[A-Za-z0-9_-]{2,}\])*)|[^"'\s,;}\]\r\n]{4,})\3/gi
 const CONN_STRING_RE = /\b((?:postgres|postgresql|mysql|mssql|sqlserver|mongodb|redis|amqps?):\/\/[^:\s/]+:)([^@\s]+)@/gi
 
 /**

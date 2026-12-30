@@ -54,6 +54,21 @@ import {
   validateWorkflowPolicy,
   type WorkflowPolicy,
 } from '../utils/workflow-policy'
+import {
+  assertCloudSyncAllowed,
+  CrossProviderSyncBlockedError,
+  type OriginKind,
+  type WorkspaceProviderBinding,
+} from '../providers/workspace-provider'
+import {
+  createDefaultGoogleBridgeConfig,
+  mergeGoogleBridgeConfig,
+  type GoogleBridgeConfig,
+  type GoogleBridgeConfigPatch,
+} from '../utils/google-bridge-config'
+import { sanitizeCloudPayload } from '../utils/cloud-sanitizer'
+import { evaluateGoogleTaskDoR } from '../utils/google-task-dor'
+import { formatSheetA1Cell } from '../connectors/google-workspace.connector'
 import { buildBranchSlug } from '../utils/slugify'
 import type { ReleaseManifestRecord } from '../services/release-manifest.service'
 import type { InProgressGitOperation } from '../services/git-guard.service'
@@ -284,6 +299,90 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
   const demoBreakdownApplied = new Map<string, Array<{ contentHash: string; appliedAt: string; createdKeys: string[] }>>()
   const demoRepoRuntimes = new Map<string, RepoRuntimeConfig | undefined>()
   let demoWorkflowPolicy: WorkflowPolicy = { ...initialFx.workflow.policy }
+  let demoGoogleBridgeConfig: GoogleBridgeConfig = {
+    ...createDefaultGoogleBridgeConfig(),
+    enabled: false,
+    oauthClientId: 'demo-desktop-client-id.apps.googleusercontent.com',
+    appModeHint: 'testing',
+    sheets: {
+      ...createDefaultGoogleBridgeConfig().sheets,
+      spreadsheetId: 'demo-backlog-sheet-id',
+      sheetTabName: 'Backlog',
+      headerRow: 1,
+    },
+    docs: {
+      specDocId: 'demo-spec-doc-id',
+      appendProgressLog: true,
+    },
+    authMeta: {
+      email: 'user@example.com',
+      scopes: [
+        'openid',
+        'email',
+        'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/documents',
+      ],
+      connectedAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 50 * 60 * 1000).toISOString(),
+      needsReconnect: false,
+    },
+  }
+  let demoGoogleConnected = true
+  let demoProviderBinding: WorkspaceProviderBinding = {
+    workspaceRootHash: 'demo-workspace-hash',
+    provider: 'atlassian',
+    updatedAt: new Date().toISOString(),
+  }
+  const demoPulledSpecs = new Set<string>()
+  const demoGoogleBacklogRows = [
+    {
+      rowNumber: 2,
+      taskId: 'ACME-001',
+      title: 'Tối ưu bộ nhớ đệm chỉ mục tìm kiếm cục bộ',
+      status: 'Ready',
+      priorityScore: 95,
+      branchPrTag: '',
+      acNotes:
+        '[Goal] Giảm độ trễ truy vấn FTS xuống < 5ms\n[Non-Scope] Không đổi định dạng file lưu trữ\n[Files] server/src/services/notes-logic.ts\n[AC] 1000 ghi chú tìm < 5ms; rỗng không crash',
+      docSectionRef: 'ACME-001',
+      agentMode: 'auto-safe',
+    },
+    {
+      rowNumber: 3,
+      taskId: 'ACME-002',
+      title: 'Bổ sung bộ lọc theo nhãn cho bảng điều phối Sprint',
+      status: 'Ready',
+      priorityScore: 88,
+      branchPrTag: '',
+      acNotes:
+        '[Goal] Cho phép lọc nhanh theo nhiều nhãn kết hợp\n[Non-Scope] Không lưu view lên server ngoài\n[Files] client/src/components/OverviewPage.tsx\n[AC] Chọn 2 nhãn lọc đúng giao điểm; nút Xóa lọc reset mượt',
+      docSectionRef: 'ACME-002',
+      agentMode: 'supervised',
+    },
+    {
+      rowNumber: 4,
+      taskId: 'ACME-003',
+      title: 'Thiết kế khung cảnh báo lệch cấu hình môi trường',
+      status: 'Ready',
+      priorityScore: 72,
+      branchPrTag: '',
+      acNotes: '[Goal] Cảnh báo khi thiếu biến môi trường bắt buộc\n[Non-Scope] Không tự sửa file .env',
+      docSectionRef: 'ACME-003',
+      agentMode: 'supervised',
+    },
+    {
+      rowNumber: 5,
+      taskId: 'ACME-004',
+      title: 'Gia cố hàng đợi đồng bộ kết quả kiểm thử biên',
+      status: 'Testing',
+      priorityScore: 64,
+      branchPrTag: 'feat/acme-004-sync-guard (#18)',
+      acNotes:
+        '[Goal] Chống rò rỉ token khi ghi biên bản kiểm thử\n[Non-Scope] Không retry nền vô hạn\n[Files] server/src/utils/cloud-sanitizer.ts\n[AC] Sample trace: Authorization: Bearer demo_fake_bearer_token_987654321 at C:/Users/demo/debug.log',
+      docSectionRef: 'ACME-004',
+      agentMode: 'supervised-strict',
+    },
+  ]
   const demoManifests = new Map<string, ReleaseManifestRecord>(Object.entries(initialFx.workflow.manifests))
   type DemoRepoBranchState = {
     currentBranch: string | null
@@ -5535,6 +5634,321 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         readyToUndraft: true,
         blockingReasons: [],
         warnings: [],
+      })
+      return
+    }
+
+    // ========================================================================
+    // Google Ecosystem Bridge (Wave 4A: DO-019, DO-027, DO-028) — Demo Mode
+    // ========================================================================
+    if (method === 'GET' && p === '/workspace-providers/current') {
+      res.json(demoProviderBinding)
+      return
+    }
+    if (method === 'PUT' && p === '/workspace-providers/current') {
+      const body = (req.body ?? {}) as { provider?: 'atlassian' | 'google_workspace' }
+      if (body.provider !== 'atlassian' && body.provider !== 'google_workspace') {
+        res.status(400).json({ error: 'Provider không hợp lệ', detail: null, status: 400 })
+        return
+      }
+      demoProviderBinding = {
+        ...demoProviderBinding,
+        provider: body.provider,
+        updatedAt: new Date().toISOString(),
+      }
+      res.json(demoProviderBinding)
+      return
+    }
+    if (method === 'GET' && p === '/google-bridge/config') {
+      res.json({
+        config: {
+          ...demoGoogleBridgeConfig,
+          effectiveClientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+          maskedClientId: demoGoogleBridgeConfig.oauthClientId ? '••••.com' : null,
+          hasClientSecret: false,
+          maskedClientSecret: null,
+        },
+        providerBinding: demoProviderBinding,
+      })
+      return
+    }
+    if (method === 'PUT' && p === '/google-bridge/config') {
+      const patch = (req.body ?? {}) as GoogleBridgeConfigPatch
+      demoGoogleBridgeConfig = mergeGoogleBridgeConfig(demoGoogleBridgeConfig, patch)
+      res.json({
+        config: {
+          ...demoGoogleBridgeConfig,
+          effectiveClientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+          maskedClientId: demoGoogleBridgeConfig.oauthClientId ? '••••.com' : null,
+          hasClientSecret: false,
+          maskedClientSecret: null,
+        },
+        providerBinding: demoProviderBinding,
+      })
+      return
+    }
+    if (method === 'GET' && p === '/google-bridge/auth/status') {
+      res.json({
+        connected: demoGoogleConnected,
+        email: demoGoogleConnected ? 'user@example.com' : null,
+        scopes: demoGoogleConnected ? demoGoogleBridgeConfig.authMeta.scopes : [],
+        connectedAt: demoGoogleConnected ? demoGoogleBridgeConfig.authMeta.connectedAt : null,
+        expiresAt: demoGoogleConnected ? demoGoogleBridgeConfig.authMeta.expiresAt : null,
+        needsReconnect: false,
+        appModeHint: demoGoogleBridgeConfig.appModeHint,
+        vaultMode: 'dpapi',
+        testingTokenCheck: {
+          expired: false,
+          warningSoon: demoGoogleBridgeConfig.appModeHint === 'testing',
+          daysElapsed: 5,
+          remainingHours: 48,
+        },
+        clientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+        pendingAuthInProgress: false,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/google-bridge/auth/start') {
+      demoGoogleConnected = true
+      res.json({
+        authUrl:
+          'https://accounts.google.com/o/oauth2/v2/auth?client_id=demo-desktop-client-id&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Foauth2%2Fcallback',
+        redirectUri: 'http://127.0.0.1:54321/oauth2/callback',
+        expiresInSec: 120,
+        vaultMode: 'dpapi',
+      })
+      return
+    }
+    if (method === 'POST' && p === '/google-bridge/auth/disconnect') {
+      demoGoogleConnected = false
+      res.json({
+        connected: false,
+        email: null,
+        scopes: [],
+        connectedAt: null,
+        expiresAt: null,
+        needsReconnect: false,
+        appModeHint: demoGoogleBridgeConfig.appModeHint,
+        vaultMode: 'dpapi',
+        testingTokenCheck: { expired: false, warningSoon: false, daysElapsed: null, remainingHours: null },
+        clientIdConfigured: Boolean(demoGoogleBridgeConfig.oauthClientId),
+        pendingAuthInProgress: false,
+      })
+      return
+    }
+    if (method === 'GET' && p === '/google-bridge/backlog') {
+      try {
+        assertCloudSyncAllowed(demoProviderBinding, 'google_workspace')
+      } catch (err) {
+        if (err instanceof CrossProviderSyncBlockedError) {
+          res.status(403).json({ error: err.message, code: err.code, detail: err.detail, status: 403 })
+          return
+        }
+        throw err
+      }
+      if (!demoGoogleBridgeConfig.enabled) {
+        res.status(400).json({ error: 'Google Ecosystem Bridge đang tắt.', detail: null, status: 400 })
+        return
+      }
+      const tasks = demoGoogleBacklogRows
+        .map((row) => ({
+          rowNumber: row.rowNumber,
+          taskId: row.taskId,
+          title: row.title,
+          status: row.status,
+          priorityScore: row.priorityScore,
+          branchPrTag: row.branchPrTag,
+          acNotes: row.acNotes,
+          docSectionRef: row.docSectionRef,
+          originKind: 'google_workspace' as const,
+          dor: evaluateGoogleTaskDoR({
+            taskId: row.taskId,
+            title: row.title,
+            status: row.status,
+            acNotes: row.acNotes,
+            dorFields: { agentMode: row.agentMode },
+          }),
+        }))
+        .sort((a, b) => (b.priorityScore ?? 0) - (a.priorityScore ?? 0))
+
+      res.json({
+        spreadsheetId: demoGoogleBridgeConfig.sheets.spreadsheetId,
+        sheetTabName: demoGoogleBridgeConfig.sheets.sheetTabName,
+        cached: false,
+        fetchedAt: new Date().toISOString(),
+        totalCount: tasks.length,
+        readyCount: tasks.filter((t) => t.status.toLowerCase() === 'ready').length,
+        testingCount: tasks.filter((t) => t.status.toLowerCase() === 'testing').length,
+        dorFailedCount: tasks.filter((t) => !t.dor.dorPassed && !t.dor.isNonGoal).length,
+        tasks,
+      })
+      return
+    }
+    const demoPullSpecMatch = p.match(/^\/google-bridge\/tasks\/([^/]+)\/pull-spec$/)
+    if (method === 'POST' && demoPullSpecMatch) {
+      const taskId = decodeURIComponent(demoPullSpecMatch[1]!).trim().toUpperCase()
+      const body = (req.body ?? {}) as { originKind?: OriginKind }
+      try {
+        assertCloudSyncAllowed(demoProviderBinding, body.originKind ?? 'google_workspace')
+      } catch (err) {
+        if (err instanceof CrossProviderSyncBlockedError) {
+          res.status(403).json({ error: err.message, code: err.code, detail: err.detail, status: 403 })
+          return
+        }
+        throw err
+      }
+      const row = demoGoogleBacklogRows.find((item) => item.taskId === taskId)
+      if (!row) {
+        res.status(404).json({ error: `Không tìm thấy task ${taskId}`, detail: null, status: 404 })
+        return
+      }
+      const dor = evaluateGoogleTaskDoR({
+        taskId: row.taskId,
+        title: row.title,
+        status: row.status,
+        acNotes: row.acNotes,
+        dorFields: { agentMode: row.agentMode },
+      })
+      const preserved = demoPulledSpecs.has(taskId)
+      demoPulledSpecs.add(taskId)
+      const sanitizedNotes = sanitizeCloudPayload(row.acNotes, { runtimeSecrets: [] }).sanitized
+      const specMarkdown = `# [${taskId}] ${row.title}\n\n## Đặc tả chi tiết (Google Docs: demo-spec-doc-id)\n\n${sanitizedNotes}\n\n## Execution Notes\n\n- Ghi chú thực thi cục bộ cho ${taskId} được bảo toàn khi kéo mới Spec.\n`
+      res.json({
+        taskId,
+        specPath: `${fx.setupStatus.aiTasksRoot}/${taskId}/spec.md`,
+        dorStatusPath: `${fx.setupStatus.aiTasksRoot}/${taskId}/dor-status.json`,
+        preservedExecutionNotes: preserved,
+        dor,
+        specMarkdown,
+      })
+      return
+    }
+    const demoSyncResultMatch = p.match(/^\/google-bridge\/tasks\/([^/]+)\/sync-result$/)
+    if (method === 'POST' && demoSyncResultMatch) {
+      const taskId = decodeURIComponent(demoSyncResultMatch[1]!).trim().toUpperCase()
+      const body = (req.body ?? {}) as {
+        dryRun?: boolean
+        status?: string
+        branchPrTag?: string
+        acNotes?: string
+        progressSummary?: string
+        appendDocLog?: boolean
+        originKind?: OriginKind
+        skipStepIds?: Array<'sheets_update' | 'docs_append'>
+      }
+      try {
+        assertCloudSyncAllowed(demoProviderBinding, body.originKind ?? 'google_workspace')
+      } catch (err) {
+        if (err instanceof CrossProviderSyncBlockedError) {
+          res.status(403).json({ error: err.message, code: err.code, detail: err.detail, status: 403 })
+          return
+        }
+        throw err
+      }
+      const row = demoGoogleBacklogRows.find((item) => item.taskId === taskId)
+      if (!row) {
+        res.status(404).json({ error: `Không tìm thấy task ${taskId}`, detail: null, status: 404 })
+        return
+      }
+      const dryRun = body.dryRun !== false
+      const cols = demoGoogleBridgeConfig.sheets.columns
+      const targets: Array<{ field: 'status' | 'branchPrTag' | 'acNotes'; col: string; prev: string; raw: string }> = []
+      if (body.status?.trim()) targets.push({ field: 'status', col: cols.status, prev: row.status, raw: body.status.trim() })
+      if (body.branchPrTag !== undefined) targets.push({ field: 'branchPrTag', col: cols.branchPrTag, prev: row.branchPrTag, raw: body.branchPrTag.trim() })
+      if (body.acNotes !== undefined) targets.push({ field: 'acNotes', col: cols.acNotes, prev: row.acNotes, raw: body.acNotes.trim() })
+
+      const sanitizedCells = sanitizeCloudPayload(
+        targets.map((t) => t.raw),
+        {
+          runtimeSecrets: [],
+          blockedPatterns: demoGoogleBridgeConfig.sanitizer.blockedPatterns,
+          strictBlockOnResidualSecret: demoGoogleBridgeConfig.sanitizer.strictBlockOnResidualSecret,
+          sheetCells: true,
+        },
+      )
+      const cellDiffs = targets.map((t, i) => ({
+        field: t.field,
+        column: t.col,
+        cellRef: formatSheetA1Cell(demoGoogleBridgeConfig.sheets.sheetTabName, t.col, row.rowNumber),
+        previousValue: t.prev,
+        nextValue: sanitizedCells.sanitized[i] ?? '',
+      }))
+      const wantsDoc =
+        body.appendDocLog !== false &&
+        demoGoogleBridgeConfig.docs.appendProgressLog &&
+        Boolean(body.progressSummary?.trim() || body.status?.trim() || body.branchPrTag?.trim())
+      const docSan = wantsDoc
+        ? sanitizeCloudPayload(
+            `[2026-12-29] ${taskId} -> Status: ${body.status?.trim() || row.status}${body.branchPrTag?.trim() ? ` | Ref: ${body.branchPrTag.trim()}` : ''}${body.progressSummary?.trim() ? ` | ${body.progressSummary.trim()}` : ''}\n`,
+            {
+              runtimeSecrets: [],
+              blockedPatterns: demoGoogleBridgeConfig.sanitizer.blockedPatterns,
+              strictBlockOnResidualSecret: demoGoogleBridgeConfig.sanitizer.strictBlockOnResidualSecret,
+              sheetCells: false,
+            },
+          )
+        : null
+
+      const redactedCount = sanitizedCells.redactedCount + (docSan?.redactedCount ?? 0)
+      const residualSecrets = [...sanitizedCells.residualSecrets, ...(docSan?.residualSecrets ?? [])]
+      const blocked = sanitizedCells.blocked || Boolean(docSan?.blocked)
+
+      if (dryRun) {
+        res.json({
+          dryRun: true,
+          taskId,
+          rowNumber: row.rowNumber,
+          sheetTabName: demoGoogleBridgeConfig.sheets.sheetTabName,
+          cellDiffs,
+          docAppendPreview: docSan?.sanitized ?? null,
+          redactedCount,
+          residualSecrets,
+          blocked,
+        })
+        return
+      }
+      if (blocked) {
+        res.status(422).json({
+          error: 'CLOUD_SANITIZER_BLOCKED: Phát hiện secret còn sót lại.',
+          code: 'CLOUD_SANITIZER_BLOCKED',
+          detail: { residualSecrets },
+          status: 422,
+        })
+        return
+      }
+      for (const diff of cellDiffs) {
+        if (diff.field === 'status') row.status = diff.nextValue
+        if (diff.field === 'branchPrTag') row.branchPrTag = diff.nextValue
+        if (diff.field === 'acNotes') row.acNotes = diff.nextValue
+      }
+      res.json({
+        dryRun: false,
+        ok: true,
+        partialSuccess: false,
+        taskId,
+        rowNumber: row.rowNumber,
+        steps: [
+          {
+            id: 'sheets_update',
+            label: 'Cập nhật ô Google Sheets (RAW)',
+            status: cellDiffs.length > 0 ? 'succeeded' : 'skipped',
+            detail: cellDiffs.length > 0 ? `Đã cập nhật ${cellDiffs.map((d) => d.cellRef).join(', ')}` : 'Không có ô đổi',
+            retryable: false,
+          },
+          ...(docSan
+            ? [
+                {
+                  id: 'docs_append' as const,
+                  label: 'Ghi nhật ký tiến độ Google Docs',
+                  status: 'succeeded' as const,
+                  detail: `Đã nối nhật ký vào Doc ${demoGoogleBridgeConfig.docs.specDocId}`,
+                  retryable: false,
+                },
+              ]
+            : []),
+        ],
+        warnings: [],
+        redactedCount,
       })
       return
     }

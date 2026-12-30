@@ -1207,6 +1207,63 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
         body: JSON.stringify({ fetch: false }),
       })
       assert.equal(radarRefreshRes.status, 200)
+
+      // Wave 4A Google Ecosystem Bridge Demo endpoints & Cross-Provider Barrier
+      const blockedBeforeSwitch = await fetch(`${baseUrl}/api/google-bridge/backlog`)
+      assert.equal(blockedBeforeSwitch.status, 403)
+      const googleBlockedJson = (await blockedBeforeSwitch.json()) as { code: string }
+      assert.equal(googleBlockedJson.code, 'CROSS_PROVIDER_SYNC_BLOCKED')
+
+      await fetch(`${baseUrl}/api/workspace-providers/current`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'google_workspace' }),
+      })
+      await fetch(`${baseUrl}/api/google-bridge/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+
+      const gBacklogRes = await fetch(`${baseUrl}/api/google-bridge/backlog`)
+      assert.equal(gBacklogRes.status, 200)
+      const gBacklogJson = (await gBacklogRes.json()) as {
+        spreadsheetId: string
+        totalCount: number
+        dorFailedCount: number
+        tasks: Array<{ taskId: string; dor: { dorPassed: boolean; extracted: { agentMode: string | null } } }>
+      }
+      assert.equal(gBacklogJson.spreadsheetId, 'demo-backlog-sheet-id')
+      assert.equal(gBacklogJson.totalCount, 4)
+      assert.equal(gBacklogJson.dorFailedCount, 1)
+      assert.equal(gBacklogJson.tasks.find((t) => t.taskId === 'ACME-001')?.dor.extracted.agentMode, 'auto-safe')
+      assert.equal(gBacklogJson.tasks.find((t) => t.taskId === 'ACME-003')?.dor.dorPassed, false)
+
+      const jiraOriginBlocked = await fetch(`${baseUrl}/api/google-bridge/tasks/ACME-001/sync-result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, status: 'Done', originKind: 'jira' }),
+      })
+      assert.equal(jiraOriginBlocked.status, 403)
+
+      const drySyncRes = await fetch(`${baseUrl}/api/google-bridge/tasks/ACME-004/sync-result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dryRun: true,
+          status: 'Done',
+          acNotes: '=SUM(1,2) Authorization: Bearer demo_fake_bearer_token_987654321',
+        }),
+      })
+      assert.equal(drySyncRes.status, 200)
+      const drySyncJson = (await drySyncRes.json()) as {
+        redactedCount: number
+        cellDiffs: Array<{ field: string; nextValue: string }>
+      }
+      assert.ok(drySyncJson.redactedCount >= 1)
+      const acDiff = drySyncJson.cellDiffs.find((c) => c.field === 'acNotes')
+      assert.equal(acDiff?.nextValue.startsWith("'="), true)
+      assert.equal(acDiff?.nextValue.includes('demo_fake_bearer_token_987654321'), false)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

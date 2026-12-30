@@ -16,6 +16,7 @@ import {
   NOTES_SCHEMA_VERSION,
   SchemaVersionTooNewError,
   SUPPORTED_SCHEMA_VERSION,
+  SUPPORTED_SCHEMA_VERSIONS,
 } from './storage-guard'
 
 const tempDirs: string[] = []
@@ -214,5 +215,45 @@ describe('storage-guard', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+
+  it('registers google-bridge.json and workspace-providers.json at schemaVersion=1 and blocks schemaVersion=2', () => {
+    assert.equal(SUPPORTED_SCHEMA_VERSIONS['google-bridge.json'], 1)
+    assert.equal(SUPPORTED_SCHEMA_VERSIONS['workspace-providers.json'], 1)
+
+    const home = makeTempHome()
+    fs.writeFileSync(
+      path.join(home, 'data', 'google-bridge.json'),
+      JSON.stringify({ schemaVersion: 1, enabled: false }),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(home, 'data', 'workspace-providers.json'),
+      JSON.stringify({ schemaVersion: 1, bindings: {} }),
+      'utf8',
+    )
+    assert.equal(auditStorageSchemas(home).ok, true)
+
+    fs.writeFileSync(
+      path.join(home, 'data', 'google-bridge.json'),
+      JSON.stringify({ schemaVersion: 2, enabled: true }),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(home, 'data', 'workspace-providers.json'),
+      JSON.stringify({ schemaVersion: 2, bindings: {} }),
+      'utf8',
+    )
+    const audit = auditStorageSchemas(home)
+    assert.equal(audit.ok, false)
+    assert.equal(audit.conflicts.length, 2)
+    assert.throws(
+      () => assertSchemaNotNewer({ schemaVersion: 2 }, 'google-bridge.json'),
+      (err: unknown) => err instanceof SchemaVersionTooNewError && err.code === 'SCHEMA_VERSION_TOO_NEW',
+    )
+    assert.throws(
+      () => assertSchemaNotNewer({ schemaVersion: 2 }, 'workspace-providers.json'),
+      (err: unknown) => err instanceof SchemaVersionTooNewError && err.code === 'SCHEMA_VERSION_TOO_NEW',
+    )
   })
 })
