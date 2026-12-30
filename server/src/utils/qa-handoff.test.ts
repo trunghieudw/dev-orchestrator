@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { analyzeQaHandoff, parseGitNumstat } from './qa-handoff'
+import { analyzeQaHandoff, buildEnterpriseQcHandoffComment, parseGitNumstat } from './qa-handoff'
 
 describe('qa-handoff analyzer', () => {
   it('parses git diff --numstat including binary files and aggregates duplicate paths', () => {
@@ -76,5 +76,59 @@ describe('qa-handoff analyzer', () => {
     assert.match(report.renderedComment, /Có thay đổi DB Migration \/ SQL/)
     assert.match(report.renderedComment, /Validate trọng lượng inventory batch/)
     assert.match(report.renderedComment, /- \[ \] Kiểm tra chạy DB Migration/)
+  })
+
+  it('buildEnterpriseQcHandoffComment sinh đủ 6 mục Mục 6.4 và che 100% PAT/Bearer/password qua secret-guard', () => {
+    const res = buildEnterpriseQcHandoffComment({
+      issueKey: 'ACME-1042',
+      parentKey: 'ACME-1040',
+      summary: 'Receipt idempotency',
+      manifest: {
+        services: [
+          {
+            repoId: 'be',
+            repoName: 'orders-api',
+            branch: 'feat/ACME-1042-receipts',
+            headCommitSha: 'deadbeef123456',
+          },
+        ],
+        dependencyOrder: ['be', 'admin'],
+        migration: {
+          hasMigration: true,
+          scripts: ['db/042_add_key.sql'],
+          rollbackSteps: 'DROP INDEX ux_receipt_key;',
+        },
+        configChange: {
+          hasConfigChange: true,
+          keys: ['IDEMPOTENCY_TTL_SEC'],
+          note: 'Set 86400 on staging',
+        },
+        releaseNotesInternal: 'Use Bearer ghp_1234567890abcdefghijklmnop1234567890 in header check. password=my_db_pass_123',
+        rollbackPlan: 'Redeploy v2026.12.10',
+      },
+      mrUrls: ['https://gitlab.example.com/acme/orders-api/-/merge_requests/19'],
+      verification: {
+        exists: true,
+        status: 'PASS',
+        checkedCount: 4,
+        totalChecks: 4,
+        previewMarkdown: '- [x] Happy path 200 OK',
+      },
+      runtimeSecrets: ['CUSTOM_RUNTIME_PAT_998877'],
+      impactedModulesNote: 'Sync module uses CUSTOM_RUNTIME_PAT_998877',
+    })
+
+    assert.match(res.comment, /1\. Nhánh \/ MR tham chiếu:/)
+    assert.match(res.comment, /2\. Commit Hash:/)
+    assert.match(res.comment, /deadbeef12/)
+    assert.match(res.comment, /3\. Tóm tắt thay đổi:/)
+    assert.match(res.comment, /4\. Cách test & Bằng chứng tự kiểm:/)
+    assert.match(res.comment, /5\. DB Migration & Env\/Config:/)
+    assert.match(res.comment, /6\. Ảnh hưởng module khác:/)
+    assert.ok(res.redactedCount >= 2)
+    assert.equal(res.comment.includes('ghp_1234567890'), false)
+    assert.equal(res.comment.includes('my_db_pass_123'), false)
+    assert.equal(res.comment.includes('CUSTOM_RUNTIME_PAT_998877'), false)
+    assert.match(res.comment, /\[REDACTED\]/)
   })
 })

@@ -750,6 +750,15 @@ if (singleInstanceLock) {
       assertTrustedIpcSender(event, serverRunner.getPort())
       await bootServerAndLoadWindow()
     })
+    ipcMain.handle('desktop:google-vault-get-meta', (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      return serverRunner.getGoogleVault().getPublicMeta()
+    })
+    ipcMain.handle('desktop:google-vault-clear', async (event) => {
+      assertTrustedIpcSender(event, serverRunner.getPort())
+      await serverRunner.clearGoogleVaultSession()
+      return { ok: true }
+    })
 
     await bootServerAndLoadWindow()
     updater.startSchedule()

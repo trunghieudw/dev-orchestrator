@@ -18,6 +18,7 @@ import { invalidateActivityCache } from './activity.service'
 import { probeConfluencePat, type ConfluenceSelfInfo } from './confluence.service'
 import { validateRepoPath } from './git.service'
 import { clearJiraFieldCache, probeJiraPat, type JiraSelfInfo } from './jira.service'
+import { clearGitLabConnectorCache, probeGitLabPat, type GitLabClientFactory, type GitLabUserInfo } from '../connectors/gitlab.connector'
 import { readJsonFile, withFileLock, writeJsonAtomic, writeTextAtomic } from '../utils/json-file'
 
 export type SetupState = {
@@ -36,6 +37,9 @@ export type SetupStatus = {
   maskedJiraPat: string | null
   hasConfluencePat: boolean
   maskedConfluencePat: string | null
+  hasGitlabPat?: boolean
+  maskedGitlabPat?: string | null
+  gitlabBaseUrl?: string
   allowSelfSignedSsl: boolean
   jiraBaseUrl: string
   confluenceBaseUrl: string
@@ -49,6 +53,8 @@ export type SaveSetupInput = {
   jiraPat?: string
   confluenceBaseUrl: string
   confluencePat?: string
+  gitlabBaseUrl?: string
+  gitlabPat?: string
   allowSelfSignedSsl: boolean
   aiTasksRoot?: string
   defaultBaseBranch?: string
@@ -159,6 +165,9 @@ export function buildSetupStatus(config: AppConfig, state: SetupState): SetupSta
     maskedJiraPat: maskSecret(config.jiraPat),
     hasConfluencePat,
     maskedConfluencePat: maskSecret(config.confluencePat),
+    hasGitlabPat: Boolean(config.gitlabPat.trim()),
+    maskedGitlabPat: maskSecret(config.gitlabPat),
+    gitlabBaseUrl: config.gitlabBaseUrl,
     allowSelfSignedSsl: config.allowSelfSignedSsl,
     jiraBaseUrl: config.jiraBaseUrl,
     confluenceBaseUrl: config.confluenceBaseUrl,
@@ -247,6 +256,93 @@ export async function testConfluenceSetup(input: {
   }
 }
 
+export async function testGitLabSetup(input: {
+  baseUrl?: string
+  pat?: string
+  allowSelfSignedSsl?: boolean
+  clientFactory?: GitLabClientFactory
+}): Promise<{ ok: true; user: GitLabUserInfo } | { ok: false; error: string }> {
+  const config = rootDirOverride ? reloadConfig({ rootDir: rootDirOverride }) : getConfig()
+  const baseUrl = (input.baseUrl ?? '').trim().replace(/\/+$/, '') || config.gitlabBaseUrl
+  const targetOrigin = normalizeHttpOrigin(baseUrl)
+  if (!targetOrigin) {
+    return { ok: false, error: 'URL GitLab không hợp lệ (chỉ hỗ trợ http:// hoặc https://)' }
+  }
+  const explicitPat = (input.pat ?? '').trim()
+  let pat = explicitPat
+  if (!pat) {
+    const savedOrigin = normalizeHttpOrigin(config.gitlabBaseUrl)
+    if (!savedOrigin || targetOrigin !== savedOrigin) {
+      return {
+        ok: false,
+        error:
+          'URL GitLab đã đổi máy chủ — vui lòng nhập GITLAB_PAT mới cho máy chủ này (không tái sử dụng PAT cũ).',
+      }
+    }
+    pat = config.gitlabPat
+  }
+  const allowSsl = input.allowSelfSignedSsl ?? config.allowSelfSignedSsl
+  if (!pat) {
+    return { ok: false, error: 'Vui lòng nhập GitLab Personal Access Token (GITLAB_PAT)' }
+  }
+  try {
+    const user = await probeGitLabPat({
+      baseUrl,
+      pat,
+      allowSelfSignedSsl: allowSsl,
+      clientFactory: input.clientFactory,
+    })
+    return { ok: true, user }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Không kiểm tra được kết nối GitLab'
+    return { ok: false, error: message }
+  }
+}
+
+export async function saveGitLabSetup(input: {
+  gitlabBaseUrl?: string
+  gitlabPat?: string
+  clearPat?: boolean
+  allowSelfSignedSsl?: boolean
+}): Promise<SetupStatus> {
+  return withFileLock('setup-save', async () => {
+    const rootDir = activeRootDir()
+    const current = rootDirOverride ? reloadConfig({ rootDir: rootDirOverride, homeDir: rootDirOverride }) : getConfig()
+    const nextUrl =
+      input.gitlabBaseUrl !== undefined ? input.gitlabBaseUrl.trim().replace(/\/+$/, '') : current.gitlabBaseUrl
+    if (nextUrl && !normalizeHttpOrigin(nextUrl)) {
+      throw new Error('GitLab Base URL không hợp lệ (chỉ hỗ trợ http:// hoặc https://)')
+    }
+
+    const envUpdates: Record<string, string> = {
+      GITLAB_BASE_URL: nextUrl,
+    }
+    if (input.clearPat) {
+      envUpdates.GITLAB_PAT = ''
+    } else if (input.gitlabPat?.trim()) {
+      envUpdates.GITLAB_PAT = input.gitlabPat.trim()
+    }
+    if (input.allowSelfSignedSsl !== undefined) {
+      envUpdates.ALLOW_SELF_SIGNED_SSL = input.allowSelfSignedSsl ? 'true' : 'false'
+    }
+
+    const existingEnv = await readEnvBase(rootDir)
+    const nextEnvText = upsertEnvText(existingEnv, envUpdates)
+    await writeTextAtomic(path.join(rootDir, '.env'), nextEnvText)
+
+    for (const [key, value] of Object.entries(envUpdates)) {
+      process.env[key] = value
+    }
+
+    clearGitLabConnectorCache()
+    const reloaded = rootDirOverride
+      ? reloadConfig({ rootDir: rootDirOverride, homeDir: rootDirOverride, overrideEnv: true })
+      : reloadConfig({ homeDir: rootDir, overrideEnv: true })
+    const state = await readSetupState()
+    return buildSetupStatus(reloaded, state)
+  })
+}
+
 export async function validateSetupRepo(repoPath: string) {
   return validateRepoPath(repoPath)
 }
@@ -284,8 +380,13 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
     }
     const nextJiraPat = input.jiraPat?.trim()
     const nextConfluencePat = input.confluencePat?.trim()
+    const nextGitlabPat = input.gitlabPat?.trim()
     if (nextJiraPat) envUpdates.JIRA_PAT = nextJiraPat
     if (nextConfluencePat) envUpdates.CONFLUENCE_PAT = nextConfluencePat
+    if (input.gitlabBaseUrl !== undefined) {
+      envUpdates.GITLAB_BASE_URL = input.gitlabBaseUrl.trim().replace(/\/+$/, '')
+    }
+    if (nextGitlabPat) envUpdates.GITLAB_PAT = nextGitlabPat
 
     const existingEnv = await readEnvBase(rootDir)
     const nextEnvText = upsertEnvText(existingEnv, envUpdates)
@@ -323,6 +424,7 @@ export async function saveSetup(input: SaveSetupInput): Promise<SetupStatus> {
       ? reloadConfig({ rootDir: rootDirOverride, homeDir: rootDirOverride, overrideEnv: true })
       : reloadConfig({ homeDir: rootDir, overrideEnv: true })
     clearJiraFieldCache()
+    clearGitLabConnectorCache()
     if (!rootDirOverride) {
       invalidateActivityCache()
     }

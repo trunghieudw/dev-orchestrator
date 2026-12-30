@@ -16,6 +16,9 @@ export const JIRA_SYNC_CONFIG_EVENT = 'dev-orchestrator:jira-sync-config'
 export const SYNC_STREAM_URL = '/api/events/stream'
 export const SSE_EVENT_SYNC_EVENTS = 'jira:sync-events'
 export const SSE_EVENT_SYNC_STATUS = 'jira:sync-status'
+export const SSE_EVENT_PIPELINE_SNAPSHOT = 'pipeline:snapshot-updated'
+export const SSE_EVENT_PIPELINE_ARTIFACT = 'pipeline:artifact-ready'
+export const PIPELINE_CUSTOM_EVENT = 'pipeline:event'
 /** Throttle phía client khi cửa sổ lấy lại focus (server tự giới hạn thêm 15s). */
 export const FOCUS_TRIGGER_THROTTLE_MS = 25_000
 export const RECONNECT_BASE_MS = 1_000
@@ -275,6 +278,7 @@ export type LiveSyncConnectionOptions = {
   createEventSource: (url: string) => EventSourceLike
   timers: TimerApi
   onSyncEvents: (payload: JiraSyncEventsPayload) => void
+  onPipelineEvent?: (type: typeof SSE_EVENT_PIPELINE_SNAPSHOT | typeof SSE_EVENT_PIPELINE_ARTIFACT, data: unknown) => void
   onStatus: (status: JiraSyncStatus) => void
   onConnectionChange: (state: LiveSyncConnectionState) => void
 }
@@ -386,15 +390,28 @@ export function createLiveSyncConnection(options: LiveSyncConnectionOptions): Li
       emitState(rawState === 'reconnecting' || rawState === 'connecting' ? 'open' : rawState)
     }
 
+    const onPipelineSnapshot = (event: SseMessageLike) => {
+      if (!isCurrent()) return
+      options.onPipelineEvent?.(SSE_EVENT_PIPELINE_SNAPSHOT, parseSseJson(event.data))
+    }
+    const onPipelineArtifact = (event: SseMessageLike) => {
+      if (!isCurrent()) return
+      options.onPipelineEvent?.(SSE_EVENT_PIPELINE_ARTIFACT, parseSseJson(event.data))
+    }
+
     es.addEventListener('open', onOpen)
     es.addEventListener('error', onError)
     es.addEventListener(SSE_EVENT_SYNC_EVENTS, onSyncEvents)
     es.addEventListener(SSE_EVENT_SYNC_STATUS, onStatus)
+    es.addEventListener(SSE_EVENT_PIPELINE_SNAPSHOT, onPipelineSnapshot)
+    es.addEventListener(SSE_EVENT_PIPELINE_ARTIFACT, onPipelineArtifact)
     detach = () => {
       es.removeEventListener('open', onOpen)
       es.removeEventListener('error', onError)
       es.removeEventListener(SSE_EVENT_SYNC_EVENTS, onSyncEvents)
       es.removeEventListener(SSE_EVENT_SYNC_STATUS, onStatus)
+      es.removeEventListener(SSE_EVENT_PIPELINE_SNAPSHOT, onPipelineSnapshot)
+      es.removeEventListener(SSE_EVENT_PIPELINE_ARTIFACT, onPipelineArtifact)
     }
   }
 

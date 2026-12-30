@@ -26,7 +26,7 @@ import { analyzeQaHandoff, parseGitNumstat, type NumstatFile, type QaHandoffRepo
 import type { QaApiTestEvidence } from '../utils/api-test'
 import { isProtectedBranchName } from '../utils/task-audit'
 
-export const BRANCH_NAME_RE = /^(feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+$/
+export const BRANCH_NAME_RE = /^(feat|fix|feature|bugfix|hotfix)\/[A-Z0-9]+-\d+-[a-z0-9-]+(?:-(develop|v2))?$/
 
 export function isValidBranchName(name: string): boolean {
   return BRANCH_NAME_RE.test(name)
@@ -310,7 +310,7 @@ export async function createBranches(items: BranchRequest[]): Promise<BranchResu
         path: repo.path,
         branchName,
         status: 'invalid_branch',
-        message: 'Tên nhánh không khớp ^(feature|bugfix|hotfix)/[A-Z0-9]+-\\d+-[a-z0-9-]+$',
+        message: 'Tên nhánh không khớp ^(feat|fix|feature|bugfix|hotfix)/[A-Z0-9]+-\\d+-[a-z0-9-]+(?:-(develop|v2))?$',
         dirtyFiles: [],
         log: [],
       })

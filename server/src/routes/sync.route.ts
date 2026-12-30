@@ -9,6 +9,7 @@ import {
 } from '../services/jira-notifications.service'
 import { readJiraSyncConfig, updateJiraSyncConfig } from '../services/jira-sync-config.service'
 import { jiraSyncService, type JiraSyncService } from '../services/jira-sync.service'
+import { taskPipelineService } from '../services/task-pipeline.service'
 
 export const SSE_HEARTBEAT_MS = 25_000
 const SSE_RETRY_MS = 5_000
@@ -98,6 +99,7 @@ export function createSyncRouter(service: JiraSyncService = jiraSyncService): Ro
   router.post('/jira/visibility', (req, res, next) => {
     try {
       const body = visibilitySchema.parse(req.body ?? {})
+      taskPipelineService.setVisibility(body.visible)
       res.json(service.setVisibility(body.visible))
     } catch (error) {
       next(error)

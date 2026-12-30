@@ -15,7 +15,7 @@ export class ApiError extends Error {
 
 export function redactSecrets(text: string, extraSecrets: string[] = []): string {
   if (!text) return ''
-  const secrets = [process.env.JIRA_PAT, process.env.CONFLUENCE_PAT, process.env.POSTMAN_API_KEY, ...extraSecrets]
+  const secrets = [process.env.JIRA_PAT, process.env.CONFLUENCE_PAT, process.env.POSTMAN_API_KEY, process.env.GITLAB_PAT, ...extraSecrets]
     .map((value) => (typeof value === 'string' ? value.trim() : ''))
     .filter((value) => value.length > 0)
     .sort((a, b) => b.length - a.length)
@@ -32,6 +32,22 @@ export function createPatClient(baseURL: string, pat: string, allowSelfSignedSsl
     timeout: 30000,
     headers: {
       Authorization: `Bearer ${pat}`,
+      Accept: 'application/json',
+    },
+    validateStatus: () => true,
+  }
+  if (allowSelfSignedSsl) {
+    config.httpsAgent = new https.Agent({ rejectUnauthorized: false })
+  }
+  return axios.create(config)
+}
+
+export function createGitLabPatClient(baseURL: string, pat: string, allowSelfSignedSsl: boolean): AxiosInstance {
+  const config: AxiosRequestConfig = {
+    baseURL: baseURL.replace(/\/+$/, ''),
+    timeout: 30000,
+    headers: {
+      'PRIVATE-TOKEN': pat,
       Accept: 'application/json',
     },
     validateStatus: () => true,

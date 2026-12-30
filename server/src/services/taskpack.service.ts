@@ -24,6 +24,7 @@ import {
 } from '../utils/task-graph'
 import { attachRepoRuntimes } from './repo-runtime-store'
 import { fetchJiraAttachmentBinary } from './jira.service'
+import { readWorkflowPolicy } from './workflow-policy.service'
 
 export type PackIssue = {
   key: string
@@ -113,6 +114,7 @@ export type RenderKickoffOptions = {
   runtimeSecretsOverride?: readonly string[]
   hasRelatedContext?: boolean
   dossierGroupKey?: string | null
+  workflowPolicyEnabled?: boolean
 }
 
 export type VerificationReportStatus = 'PASS' | 'PARTIAL' | 'BLOCKED' | 'UNKNOWN'
@@ -150,6 +152,7 @@ export type TaskPackIo = {
   fetchJiraAttachmentBinary?: typeof fetchJiraAttachmentBinary
   relatedNotes?: RelatedTaskNote[]
   devNoteBacklinks?: string[]
+  workflowPolicyEnabled?: boolean
 }
 
 function safeKey(raw: string, label: string): string {
@@ -673,6 +676,25 @@ function buildKickoffPayload(
   lines.push('4. Không commit. Không push ở bước kickoff này.')
   lines.push('5. **Chỉ giữ đúng file mình sửa:** tuyệt đối không `git add` file ngoài phạm vi task hoặc thư mục `.ai/`.')
   lines.push('6. **Protected branch & MR (`staging` → `develop`):** luôn push đúng nhánh (`git push -u origin <branchName>`) rồi tạo Merge Request (không push `<branch>:staging` hay `<branch>:develop`). Nếu sau khi code cần đưa vào `origin/develop`, kiểm tra trước `git log --oneline origin/develop..HEAD` và `git diff --name-only origin/develop...HEAD`; nếu thấy kéo theo commit/file thừa từ `staging`, tạo nhánh sạch từ `origin/develop` rồi `git cherry-pick <commit-của-mình>` để chỉ giữ duy nhất các file đã sửa.')
+  const workflowPolicy = (() => {
+    try {
+      return readWorkflowPolicy()
+    } catch {
+      return null
+    }
+  })()
+  if (workflowPolicy?.enabled && workflowPolicy.workflowMode === 'diverged_dev_draft') {
+    lines.push('')
+    lines.push('### Quy tắc AI Agent (Diverged Develop + Draft Staging MR)')
+    lines.push(`- **Nhánh gốc & nhánh \`${workflowPolicy.branches.devBranchSuffix || '-dev'}\`:** Code và sửa lỗi chỉ thực hiện trên nhánh gốc (tách từ \`origin/${workflowPolicy.branches.staging}\` hoặc nhánh ticket phụ thuộc). Tuyệt đối không merge \`${workflowPolicy.branches.develop}\` vào nhánh gốc; nhánh \`${workflowPolicy.branches.devBranchSuffix || '-dev'}\` tách từ \`origin/${workflowPolicy.branches.develop}\` và chỉ nhận commit qua \`git cherry-pick\`.`)
+    lines.push('- **Chỉ commit, push khi người dùng bảo.** Tuyệt đối **không merge, không approve MR**.')
+    lines.push(`- **MR song song & Draft Staging:** Khi được yêu cầu mở MR cho task, tạo cả 2 MR (\`${workflowPolicy.branches.devBranchSuffix || '-dev'} → ${workflowPolicy.branches.develop}\` và \`nhánh gốc → ${workflowPolicy.branches.staging}\` ở dạng **Draft**). Chỉ bỏ Draft khi ticket ở trạng thái **${workflowPolicy.jiraStatuses.story.readyForStaging || 'Ready for Staging'}** và Checklist Pre-Undraft (4a/4b/4c) đạt.`)
+    lines.push(`- **Bảo vệ nhánh môi trường & DB:** Không push thẳng \`${workflowPolicy.branches.develop}\` / \`${workflowPolicy.branches.staging}\` / \`${workflowPolicy.branches.production}\`, không force push, không chạy migration trên DB dùng chung nếu chưa được yêu cầu.`)
+    lines.push('- **Trung thực trạng thái:** Phụ thuộc hoặc yêu cầu chưa rõ thì dừng lại hỏi. Chưa test, chưa thử giao diện thì nói rõ.')
+    if (workflowPolicy.mrTitleFormat === 'dash') {
+      lines.push(`- **Định dạng Commit / Tiêu đề MR:** \`[${input.issue.key}] - Mô tả ngắn\`.`)
+    }
+  }
   lines.push('')
 
   if (repos.length > 0 && profile !== 'light') {
@@ -1028,6 +1050,36 @@ function buildKickoffPayload(
     lines.push('- <Việc còn mở / lưu ý kế thừa>')
     lines.push('```')
     lines.push('')
+
+    const workflowEnabled =
+      options.workflowPolicyEnabled ??
+      (() => {
+        try {
+          return readWorkflowPolicy().enabled
+        } catch {
+          return false
+        }
+      })()
+
+    if (workflowEnabled) {
+      lines.push(
+        `**Nếu Workspace đang bật Enterprise Workflow Policy, đồng thời sinh nháp \`.ai/tasks/${folderKey}/deployment-manifest.draft.json\` (JSON thuần, KHÔNG bọc markdown fence, tuyệt đối KHÔNG chứa token/secret):**`,
+      )
+      lines.push('')
+      lines.push('```json')
+      lines.push('{')
+      lines.push('  "checklist": { "localBuildPass": true, "unitTestsPass": true, "selfTestedAc": true },')
+      lines.push('  "dependencyOrder": ["<repo-be>", "<repo-fe>"],')
+      lines.push('  "migration": { "hasMigration": false, "scripts": [], "rollbackSteps": "" },')
+      lines.push('  "configChange": { "hasConfigChange": false, "keys": [], "note": "" },')
+      lines.push('  "releaseNotesInternal": "<Tóm tắt kỹ thuật cho nhóm Dev/DevOps>",')
+      lines.push('  "releaseNotesUser": "<Mô tả ngắn gọn giá trị nghiệp vụ nếu có>",')
+      lines.push('  "rollbackPlan": "<Các bước hoàn tác an toàn nếu deploy lỗi>"')
+      lines.push('}')
+      lines.push('```')
+      lines.push('')
+    }
+
     lines.push('**Chốt vệ sinh Git trước khi commit (không tự `git push`):**')
     lines.push('- Chạy `git status --porcelain` xác nhận đã loại trừ `.ai/`, lockfile ngoài phạm vi và `test/__tmp_ui_proof_delete_me_test.dart`; chỉ stage tường minh các file code/test đã sửa và commit theo convention của repo (`AGENTS.md` / `git log -n 5 --oneline`).')
     lines.push('')
@@ -1157,6 +1209,7 @@ export async function generateTaskPack(input: TaskPackInput, io: TaskPackIo = {}
   const kickoffBuild = buildKickoffPayload(input, folderKey, baseBranch, {
     hasRelatedContext: shouldEmitRelatedContext,
     dossierGroupKey,
+    workflowPolicyEnabled: io.workflowPolicyEnabled,
   })
   const kickoffMarkdown = kickoffBuild.markdown
   const { dir } = packDir(folderKey, io.tasksRootOverride)

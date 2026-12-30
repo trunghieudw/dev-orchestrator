@@ -229,13 +229,20 @@ export type SetupStatus = {
   maskedJiraPat: string | null
   hasConfluencePat: boolean
   maskedConfluencePat: string | null
+  hasGitlabPat?: boolean
+  maskedGitlabPat?: string | null
   allowSelfSignedSsl: boolean
   jiraBaseUrl: string
   confluenceBaseUrl: string
+  gitlabBaseUrl?: string
   aiTasksRoot: string
   defaultBaseBranch: string
   repos: SetupRepoConfig[]
 }
+
+export type SetupTestGitLabResult =
+  | { ok: true; user: { id: number; username: string; name: string; webUrl?: string; host?: string } }
+  | { ok: false; error: string }
 
 export type SetupTestJiraResult =
   | { ok: true; user: { displayName: string; name: string | null; emailAddress: string | null } }
@@ -2049,4 +2056,1365 @@ export type LeaderQuickActionBody = {
   assigneeUsername?: string
   transitionId?: string
   note?: string
+}
+
+// --- v1.3.0 Enterprise Workflow Policy, Git Guardrails & Release Manifests (DO-067..069) ---
+
+export type WorkflowPolicy = {
+  schemaVersion: 1
+  enabled: boolean
+  profileName: string
+  workflowMode?: 'standard' | 'diverged_dev_draft'
+  mrTitleFormat?: 'bracket' | 'dash'
+  automationLevel?: AutomationLevel
+  radar?: RadarPolicyConfig
+  updatedAt?: string
+  branches: {
+    develop: string
+    staging: string
+    production: string
+    allowedPrefixes: string[]
+    defaultFeaturePrefix: string
+    defaultBugfixPrefix: string
+    conflictSuffix: string
+    cleanRebuildSuffix: string
+    devBranchSuffix?: string
+    stagingConflictSuffix?: string
+  }
+  tags: {
+    qcPattern: string
+    prodPattern: string
+  }
+  jiraStatuses: {
+    subtask: {
+      todo: string
+      inProgress: string
+      done: string
+    }
+    story: {
+      inProgress: string
+      inReview: string
+      readyForStaging?: string
+      onStaging: string
+      readyForProd: string
+      done: string
+      reopenedKeywords?: string[]
+      cancelledKeywords?: string[]
+    }
+    hotfixIssueType: string
+  }
+  schedule: {
+    timezone: string
+    stagingCutoffDay: number
+    stagingCutoffHour: number
+    stagingCutoffMinute: number
+    releaseDay: number
+    releaseWindowStart: string
+    releaseWindowEnd: string
+    blockOnStagingCutoff: boolean
+  }
+  approvals: {
+    minMrApprovals: number
+    requireRollbackForMigration: boolean
+    maxCommitAgeWarningDays: number
+  }
+  gitlab: {
+    enabled: boolean
+    baseUrl: string
+    projectMappings: Record<string, string>
+  }
+  stgFreeze?: {
+    manualOverride: boolean
+    manualUnfreezeOverride?: boolean
+    autoSyncFromJiraHotfix?: boolean
+    reason: string
+  }
+  hotfixSlaMinutes?: {
+    critical: number
+    high: number
+  }
+}
+
+export type WorkflowPolicyInput = {
+  enabled?: boolean
+  profileName?: string
+  workflowMode?: 'standard' | 'diverged_dev_draft'
+  mrTitleFormat?: 'bracket' | 'dash'
+  automationLevel?: AutomationLevel
+  radar?: Partial<RadarPolicyConfig>
+  branches?: Partial<WorkflowPolicy['branches']>
+  tags?: Partial<WorkflowPolicy['tags']>
+  jiraStatuses?: {
+    subtask?: Partial<WorkflowPolicy['jiraStatuses']['subtask']>
+    story?: Partial<WorkflowPolicy['jiraStatuses']['story']>
+    hotfixIssueType?: string
+  }
+  schedule?: Partial<WorkflowPolicy['schedule']>
+  approvals?: Partial<WorkflowPolicy['approvals']>
+  gitlab?: Partial<WorkflowPolicy['gitlab']>
+  stgFreeze?: {
+    manualOverride?: boolean
+    reason?: string
+  }
+}
+
+export type ManifestChecklist = {
+  localBuildPass: boolean
+  unitTestsPass: boolean
+  selfTestedAc: boolean
+}
+
+export type ManifestServiceImpact = {
+  repoId: string
+  repoName?: string
+  branch?: string
+  baseBranch?: string
+  headCommitSha?: string
+  role?: string
+  buildProfile?: string
+  deployTarget?: string
+  changedFilesCount?: number
+  deployOrder?: number
+  dependsOn?: string[]
+  previousProdTag?: string | null
+  qcTag?: string | null
+}
+
+export type ReleaseManifestRecord = {
+  schemaVersion: 1
+  issueKey: string
+  parentKey?: string | null
+  folderKey: string
+  workspaceRootHash: string
+  checklist: ManifestChecklist
+  services: ManifestServiceImpact[]
+  dependencyOrder: string[]
+  migration: {
+    hasMigration: boolean
+    scripts: string[]
+    rollbackSteps: string
+  }
+  configChange: {
+    hasConfigChange: boolean
+    keys: string[]
+    note: string
+  }
+  releaseNotesInternal: string
+  releaseNotesUser: string
+  rollbackPlan: string
+  rollbackTag?: string | null
+  qcTag?: string | null
+  riskLevel?: 'low' | 'medium' | 'high'
+  hasDowntime?: boolean
+  dependsOnIssueKey?: string | null
+  dependsOnBranch?: string | null
+  devMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    repoId: string
+  } | null
+  stagingMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    isDraft: boolean
+    repoId: string
+  } | null
+  aiDraftUsed: boolean
+  aiDraftWarnings: string[]
+  approvedByUser: boolean
+  approvedAt?: string | null
+  updatedAt: string
+  exportedPath?: string | null
+}
+
+export type RepoTagScanResult = {
+  repoId?: string
+  repoName?: string
+  latestQcTag: string | null
+  previousStableProdTag: string | null
+  qcTags: string[]
+  prodTags: string[]
+  fetched: boolean
+  warnings: string[]
+}
+
+export type BranchContaminationAudit = {
+  branchName: string
+  branchExists: boolean
+  stagingRef: string | null
+  developRef: string | null
+  clean: boolean
+  reason: 'clean' | 'develop_merged' | 'branched_from_develop' | 'missing_refs'
+  suspiciousCommits: Array<{ sha: string; subject: string }>
+  aheadOfStagingCount: number
+  ownCommitCount: number
+  recommendedAction: 'none' | 'rebuild_v2' | 'create_branch'
+  warnings: string[]
+}
+
+export type WorkflowStepId = 'branch' | 'code' | 'develop' | 'manifest' | 'staging' | 'qa' | 'release'
+export type WorkflowStepStatus = 'done' | 'current' | 'pending' | 'blocked'
+
+export type WorkflowStepItem = {
+  id: WorkflowStepId
+  label: string
+  status: WorkflowStepStatus
+  detail?: string
+}
+
+export type PreflightChipAction =
+  | 'create_guarded_branch'
+  | 'create_conflict_branch'
+  | 'rebuild_v2'
+  | 'abort_git_op'
+  | 'review_manifest'
+  | 'audit_staging'
+  | 'scan_tags'
+  | 'open_settings'
+  | 'start_task'
+  | 'complete_subtask'
+  | 'complete_subtask_and_handoff_us'
+  | 'handoff_qc'
+  | 'create_dev_mr'
+  | 'create_stg_mr'
+  | 'create_dual_mrs'
+  | 'undraft_staging_mr'
+  | 'replace_staging_mr'
+  | 'check_dependency'
+  | 'sync_dev_branch'
+  | 'create_staging_conflict_branch'
+  | 'promote_staging'
+  | 'open_gitlab_mr'
+  | 'configure_gitlab'
+
+export type PreflightChip = {
+  id: string
+  label: string
+  severity: 'pass' | 'warn' | 'fail'
+  message: string
+  action?: PreflightChipAction
+  actionLabel?: string
+}
+
+export type NextBestActionKind = PreflightChipAction | 'copy_kickoff_hint'
+
+export type NextBestAction = {
+  id: string
+  kind: NextBestActionKind
+  label: string
+  description: string
+  tone: 'primary' | 'warning' | 'danger' | 'success' | 'neutral'
+  disabled?: boolean
+}
+
+export type RepoWorkflowSnapshot = {
+  repoId: string
+  repoName: string
+  repoPath: string
+  exists: boolean
+  expectedBranch: string
+  isHotfix: boolean
+  currentBranch: string | null
+  branchExistsForIssue: boolean
+  dirty: boolean
+  dirtyFilesCount: number
+  inProgress: 'merge' | 'cherry-pick' | 'rebase' | null
+  conflictedFiles: string[]
+  contamination: BranchContaminationAudit | null
+  tagScan: RepoTagScanResult
+}
+
+export type WorkflowEntityKind = 'subtask' | 'story'
+
+export type ParentSubtaskGate = {
+  parentKey: string
+  totalSubtasks: number
+  doneCount: number
+  remainingSubtasks: Array<{ key: string; summary: string; status: string }>
+  allSubtasksDone: boolean
+  isLastOpenSubtask: boolean
+  canHandoffParentAfterComplete: boolean
+}
+
+export type ReopenDetectionResult = {
+  reopenDetected: boolean
+  reason: string | null
+  verificationNeedsRefresh: boolean
+}
+
+export type TaskWorkflowState = {
+  enabled: boolean
+  issueKey: string
+  folderKey: string
+  entityKind: WorkflowEntityKind
+  currentStatus: string | null
+  parentKey: string | null
+  isHotfix: boolean
+  policySummary: {
+    profileName: string
+    developBranch: string
+    stagingBranch: string
+    productionBranch: string
+    defaultFeaturePrefix: string
+    defaultBugfixPrefix: string
+  }
+  steps: WorkflowStepItem[]
+  chips: PreflightChip[]
+  nextBestAction: NextBestAction | null
+  secondaryActions: NextBestAction[]
+  cutoff: {
+    isPastCutoff: boolean
+    shouldBlock: boolean
+    currentWeekday: number
+    currentTimeLabel: string
+    cutoffTimeLabel: string
+    reason: string | null
+  }
+  repos: RepoWorkflowSnapshot[]
+  verification: {
+    exists: boolean
+    status: string | null
+    checkedCount: number
+    totalChecks: number
+  }
+  manifest: ReleaseManifestRecord | null
+  parentSubtaskGate: ParentSubtaskGate | null
+  reopen: ReopenDetectionResult
+  gitlab?: {
+    configured: boolean
+    baseUrl: string | null
+    developMr: GitLabMergeRequestInspection | null
+    stagingMr: GitLabMergeRequestInspection | null
+    preStagingGate: PreStagingGateResult | null
+    warnings: string[]
+  }
+  evaluatedAt: string
+}
+
+export type WorkflowExecutionActionKind =
+  | 'start_task'
+  | 'complete_subtask'
+  | 'complete_subtask_and_handoff_us'
+  | 'handoff_qc'
+  | 'create_dev_mr'
+  | 'create_stg_mr'
+  | 'create_dual_mrs'
+  | 'undraft_staging_mr'
+  | 'replace_staging_mr'
+  | 'check_dependency'
+  | 'sync_dev_branch'
+  | 'create_staging_conflict_branch'
+  | 'promote_staging'
+
+export type WorkflowExecutionStepResult = {
+  id: string
+  label: string
+  issueKey?: string
+  status: 'done' | 'skipped' | 'failed'
+  detail?: string
+  error?: string
+  retryable: boolean
+}
+
+export type WorkflowActionExecutionResult = {
+  ok: boolean
+  partialSuccess: boolean
+  actionKind: WorkflowExecutionActionKind
+  issueKey: string
+  parentKey: string | null
+  steps: WorkflowExecutionStepResult[]
+  warnings: string[]
+  commentRedactedCount: number
+}
+
+export type WorkflowDryRunPreflightCheck = {
+  id: string
+  label: string
+  severity: 'pass' | 'warn' | 'fail'
+  message: string
+  blocking: boolean
+}
+
+export type WorkflowDryRunTransition = {
+  issueKey: string
+  entityLabel: string
+  fromStatus: string
+  toStatus: string
+  transitionId: string | null
+  transitionName: string | null
+  willSkip: boolean
+}
+
+export type WorkflowActionDryRunPreview = {
+  actionKind: WorkflowExecutionActionKind
+  issueKey: string
+  entityKind: WorkflowEntityKind
+  currentStatus: string
+  parentKey: string | null
+  parentCurrentStatus: string | null
+  preflightChecks: WorkflowDryRunPreflightCheck[]
+  canExecute: boolean
+  jiraTransitions: WorkflowDryRunTransition[]
+  commentPreview: string
+  commentRedactedCount: number
+  subtaskGate: ParentSubtaskGate | null
+  reopen: ReopenDetectionResult
+  canCombineParentHandoff: boolean
+  defaultCombineParentHandoff: boolean
+  verification: {
+    exists: boolean
+    status: string | null
+    checkedCount: number
+    totalChecks: number
+  }
+  mrPreview?: {
+    repoId: string
+    repoName: string
+    sourceBranch: string
+    targetBranch: string
+    isStagingTarget: boolean
+    title: string
+    description: string
+    redactedCount: number
+  } | null
+  preStagingGate?: PreStagingGateResult | null
+  suggestedQcTag?: string | null
+}
+
+export type GuardedBranchResult = {
+  repoId?: string
+  status: 'created' | 'checked_out' | 'dirty' | 'invalid_branch' | 'missing_base_ref' | 'exists' | 'error'
+  branchName: string
+  baseRef: string | null
+  headSha: string | null
+  dirtyFiles: string[]
+  contamination: BranchContaminationAudit | null
+  tagScan: RepoTagScanResult | null
+  log: string[]
+  message: string
+}
+
+export type ConflictBranchResult = {
+  repoId?: string
+  status: 'merged_clean' | 'conflict_ready_for_ide' | 'dirty' | 'invalid_branch' | 'missing_ref' | 'error'
+  sourceBranch: string
+  conflictBranch: string
+  targetRef: string
+  headSha: string | null
+  conflictedFiles: string[]
+  instructions: string[]
+  log: string[]
+  message: string
+}
+
+export type RebuildV2Result = {
+  repoId?: string
+  status: 'rebuilt_clean' | 'conflict_ready_for_ide' | 'dirty' | 'invalid_branch' | 'no_commits' | 'missing_ref' | 'error'
+  sourceBranch: string
+  v2Branch: string
+  baseRef: string
+  headSha: string | null
+  appliedCommits: string[]
+  pendingCommits: string[]
+  conflictingCommit: string | null
+  conflictedFiles: string[]
+  instructions: string[]
+  log: string[]
+  message: string
+}
+
+export type AbortGitOperationResult = {
+  repoId?: string
+  status: 'aborted' | 'nothing_to_abort' | 'error'
+  abortedType: 'merge' | 'cherry-pick' | 'rebase' | null
+  currentBranch: string | null
+  cleanAfterAbort: boolean
+  message: string
+}
+
+export type StagingCommitAuditResult = {
+  repoId?: string
+  branchName: string
+  stagingRef: string | null
+  clean: boolean
+  commits: Array<{
+    sha: string
+    shortSha: string
+    subject: string
+    authorDate: string
+    ageDays: number
+    isMerge: boolean
+    matchesPrefix: boolean
+    mentionsIssueKey: boolean
+    warnings: string[]
+  }>
+  warnings: string[]
+}
+
+export type GitLabUserInfo = {
+  id: number
+  username: string
+  name: string
+  webUrl?: string
+  host: string
+}
+
+export type GitLabResolvedProject = {
+  projectId: string
+  pathWithNamespace: string
+  webUrl: string
+  defaultBranch?: string
+  host: string
+}
+
+export type GitLabMergeRequestInspection = {
+  iid: number
+  id: number
+  title: string
+  description: string
+  state: 'opened' | 'merged' | 'closed' | string
+  sourceBranch: string
+  targetBranch: string
+  webUrl: string
+  mergeStatus?: string
+  detailedMergeStatus?: string
+  hasConflicts: boolean
+  draft?: boolean
+  mergeCommitSha: string | null
+  createdAt?: string
+  updatedAt?: string
+  approvalsCount: number
+  approvalsRequired: number
+  approved: boolean
+  unresolvedDiscussionsCount: number
+  pipeline: {
+    id: number
+    status: string
+    webUrl: string
+  } | null
+}
+
+export type PreStagingGateCheck = {
+  id: string
+  label: string
+  severity: 'pass' | 'warn' | 'fail'
+  message: string
+  blocking: boolean
+}
+
+export type PreStagingGateResult = {
+  ready: boolean
+  blocked: boolean
+  repoPath: string
+  branchName: string
+  stagingRef: string | null
+  stgFreezeActive: boolean
+  stgFreezeReason: string | null
+  pastCutoff: {
+    isPastCutoff: boolean
+    shouldBlock: boolean
+    currentWeekday: number
+    currentTimeLabel: string
+    cutoffTimeLabel: string
+    reason: string | null
+  }
+  contamination: BranchContaminationAudit
+  foreignCommitsCount: number
+  hasConflictInProgress: boolean
+  checks: PreStagingGateCheck[]
+  recommendedAction: 'create_staging_mr' | 'rebuild_v2' | 'wait_unfreeze' | 'resolve_conflicts'
+  repoId?: string
+}
+
+export type GitLabStatusResponse = {
+  configured: boolean
+  connected: boolean
+  baseUrl: string | null
+  user: GitLabUserInfo | null
+  error: string | null
+}
+
+export type CreateGitLabMrResult = {
+  ok: boolean
+  created: boolean
+  repoId: string
+  projectId: string
+  targetKind: 'develop' | 'staging'
+  mr: GitLabMergeRequestInspection
+  redactedCount: number
+  preStagingGate: PreStagingGateResult | null
+  warnings: string[]
+}
+
+export type GitLabRevertResult = {
+  ok?: boolean
+  mrIid: number
+  webUrl: string
+  branchName: string
+  revertedCommitSha: string
+}
+
+export type DependencyCheckResult = {
+  repoId?: string
+  hasDivergence: boolean
+  stagingRef: string | null
+  developRef: string | null
+  changedFiles: Array<{ status: string; path: string }>
+  developOnlyCommits: Array<{ sha: string; subject: string }>
+  fileOwners: Array<{ file: string; sha: string; author: string; summary: string }>
+  warnings: string[]
+}
+
+export type CherryPickDevResult = {
+  repoId?: string
+  status: 'synced' | 'up_to_date' | 'conflict' | 'dirty' | 'in_progress' | 'missing_refs' | 'error'
+  sourceBranch: string
+  devBranch: string
+  developRef: string | null
+  baseRef: string | null
+  appliedCommits: string[]
+  skippedCommits: string[]
+  conflictedFiles: string[]
+  headSha: string | null
+  log: string[]
+}
+
+export type StagingConflictBranchResult = {
+  repoId?: string
+  status: 'created' | 'conflict' | 'dirty' | 'in_progress' | 'missing_refs' | 'error'
+  sourceBranch: string
+  stagingConflictBranch: string
+  stagingRef: string | null
+  conflictedFiles: string[]
+  headSha: string | null
+  log: string[]
+}
+
+export type PreUndraftAuditResult = {
+  repoId?: string
+  activeBranch: string
+  isUsingStagingConflictBranch: boolean
+  stagingRef: string | null
+  developRef: string | null
+  developCommits: Array<{ sha: string; subject: string }>
+  stagingPendingCommits: Array<{ sha: string; subject: string }>
+  missingOnStagingFromDevelop: Array<{ sha: string; subject: string }>
+  touchedFiles: string[]
+  mergeTreeSupported: boolean
+  mergeTreeConflict: boolean
+  stagingVsDevelopDiffs: Array<{ status: string; path: string }>
+  stackReminders: string[]
+  readyToUndraft: boolean
+  blockingReasons: string[]
+  warnings: string[]
+}
+
+export type CreateDualMrsResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  projectId: string
+  devBranch: string
+  sourceBranch: string
+  devMr: GitLabMergeRequestInspection
+  stagingMr: GitLabMergeRequestInspection
+  jiraCommented: boolean
+  redactedCount: number
+  warnings: string[]
+}
+
+export type UndraftStagingMrResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  mr: GitLabMergeRequestInspection
+  audit: PreUndraftAuditResult
+}
+
+export type ReplaceStagingMrResult = {
+  ok: boolean
+  issueKey: string
+  repoId: string
+  newMr: GitLabMergeRequestInspection
+  closedOldMr: GitLabMergeRequestInspection | null
+  jiraCommented: boolean
+  warnings: string[]
+}
+
+// --- v1.3.2 Live Task Radar & Event Watchers ---
+
+export type AutomationLevel = 'copilot' | 'smart_auto'
+
+export type RadarPolicyConfig = {
+  artifactPollEnabled: boolean
+  artifactPollIntervalMs: number
+  staleDraftWarningDays: number
+  autoFetchOnStatusChange: boolean
+  autoRecheckOnCommit: boolean
+}
+
+export type PipelineAlertFlag =
+  | 'dev_drift'
+  | 'missing_code_risk'
+  | 'ai_proof_missing'
+  | 'draft_stale'
+  | 'reopen_pending'
+  | 'dependency_blocked'
+  | 'staging_conflict'
+
+export type PipelineBucket = 'active' | 'done_cleanup'
+
+export type PipelineRepoStatus = {
+  repoId: string
+  repoName: string
+  role: string
+  rootBranch: string | null
+  devBranch: string | null
+  inProgressGitOp: 'merge' | 'cherry-pick' | 'rebase' | null
+  hasConflict: boolean
+  unappliedDevCommits: number
+  missingOnStagingCount: number
+  stagingVsDevelopDiffCount: number
+  mergeTreeConflict: boolean
+  preUndraftReady: boolean
+  blockingReasons: string[]
+}
+
+export type PipelineNextAction = {
+  kind:
+    | 'create_staging_conflict_branch'
+    | 'sync_dev_branch'
+    | 'check_dependency'
+    | 'undraft_staging_mr'
+    | 'create_dual_mrs'
+    | 'review_manifest'
+    | 'audit_staging'
+    | 'open_workspace'
+  label: string
+  tone: 'primary' | 'warning' | 'danger' | 'success' | 'neutral'
+  focusAction?: string
+}
+
+export type PipelineTaskRow = {
+  issueKey: string
+  parentKey: string | null
+  folderKey: string
+  summary: string
+  jiraStatus: string
+  jiraStatusCategory: string | null
+  bucket: PipelineBucket
+  dependsOnIssueKey: string | null
+  repos: PipelineRepoStatus[]
+  aiArtifacts: {
+    hasVerificationReport: boolean
+    hasHandover: boolean
+    verdict: 'PASS' | 'PARTIAL' | 'BLOCKED' | 'MISSING'
+    checks: { build: boolean; test: boolean; runtime: boolean; edgeCases: boolean }
+    uiNotTested: boolean
+    visualProofCount: number
+    summaryExcerpt?: string
+    locked: boolean
+  }
+  mrs: {
+    devMr: ReleaseManifestRecord['devMr'] | null
+    stagingMr: ReleaseManifestRecord['stagingMr'] | null
+    draftAgeDays: number | null
+  }
+  flags: PipelineAlertFlag[]
+  needsAction: boolean
+  nextAction: PipelineNextAction
+  updatedAt: string
+}
+
+export type PipelineSummaryResponse = {
+  enabled: boolean
+  automationLevel: AutomationLevel
+  stgFreeze: {
+    active: boolean
+    source: string | null
+    reason: string | null
+    activeHotfixes: Array<{ issueKey: string; summary: string; status: string; severity: 'critical' | 'high'; createdAt?: string | null }>
+  }
+  activeCount: number
+  doneCleanupCount: number
+  needsActionCount: number
+  flagCounts: Record<PipelineAlertFlag, number>
+  lastScannedAt: string
+}
+
+export type PipelineRadarResponse = PipelineSummaryResponse & {
+  rows: PipelineTaskRow[]
+  visible: boolean
+}
+
+export type PromoteStagingResult = WorkflowActionExecutionResult & {
+  qcTag: string
+}
+
+// --- v1.3.3 Phase 4: Release & Hotfix Hub, Production DoR & Bulk [Build] Subtasks (DO-074) ---
+
+export type DorStatus = 'ready' | 'warning' | 'blocked'
+
+export type DorCheckItem = {
+  id: string
+  label: string
+  severity: 'pass' | 'warn' | 'fail'
+  blocking: boolean
+  message: string
+}
+
+export type DorEvaluation = {
+  score: number
+  status: DorStatus
+  checks: DorCheckItem[]
+  missingFields: string[]
+}
+
+export type ReleaseCandidateStoryView = {
+  issueKey: string
+  summary: string
+  status: string
+  issueType: string
+  url: string | null
+  assigneeName: string | null
+  sprintName: string | null
+  updatedAt: string | null
+  manifest: ReleaseManifestRecord | null
+  verificationStatus: string | null
+  dor: DorEvaluation
+  missingFields: string[]
+}
+
+export type AggregatedMigrationEntry = {
+  issueKey: string
+  scripts: string[]
+  rollbackSteps: string
+}
+
+export type AggregatedConfigEntry = {
+  issueKey: string
+  keys: string[]
+  note: string
+}
+
+export type AggregatedReleaseService = {
+  serviceKey: string
+  serviceName: string
+  repoId: string
+  repoPath: string | null
+  role: string | null
+  issueKeys: string[]
+  branch: string | null
+  commitHash: string | null
+  qcTag: string | null
+  previousProdTag: string | null
+  buildProfile: string | null
+  deployTarget: string | null
+  deployOrder: number | null
+  dependsOn: string[]
+  migrations: AggregatedMigrationEntry[]
+  envOrConfigChanges: AggregatedConfigEntry[]
+  releaseNotesInternal: string[]
+  releaseNotesUser: string[]
+  dor: DorEvaluation
+}
+
+export type DependencyIssue = {
+  type: 'cycle' | 'order_conflict' | 'external_dependency'
+  severity: 'fail' | 'warn'
+  services: string[]
+  message: string
+}
+
+export type ReleaseReadinessResponse = {
+  sprintName: string | null
+  schedule: {
+    cutoff: {
+      isPastCutoff: boolean
+      shouldBlock: boolean
+      currentWeekday: number
+      currentTimeLabel: string
+      cutoffTimeLabel: string
+      reason: string | null
+    }
+    releaseDayLabel: string
+    releaseWindow: string
+    stgFreezeActive: boolean
+    stgFreezeReason: string | null
+  }
+  cache: {
+    cached: boolean
+    fetchedAt: string
+    ttlSeconds: number
+  }
+  readyForProd: ReleaseCandidateStoryView[]
+  onStagingWatch: ReleaseCandidateStoryView[]
+  services: AggregatedReleaseService[]
+  dependencyIssues: DependencyIssue[]
+  summary: {
+    readyForProdCount: number
+    onStagingCount: number
+    readyServicesCount: number
+    blockedServicesCount: number
+    warningServicesCount: number
+  }
+  warnings: string[]
+}
+
+export type ReleaseServiceInlinePatch = {
+  serviceName: string
+  repoId?: string
+  deployOrder?: number | null
+  buildProfile?: string
+  deployTarget?: string
+  dependsOn?: string[]
+  previousProdTag?: string | null
+  qcTag?: string | null
+  headCommitSha?: string
+}
+
+export type ReleaseManifestProdPatch = {
+  previousProdTag?: string | null
+  qcTag?: string | null
+  releaseNotesInternal?: string
+  releaseNotesUser?: string
+  rollbackPlan?: string
+  riskLevel?: 'low' | 'medium' | 'high'
+  hasDowntime?: boolean
+  dependsOnIssueKey?: string | null
+  dependsOnBranch?: string | null
+  devMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    repoId: string
+  } | null
+  stagingMr?: {
+    iid: number
+    webUrl: string
+    sourceBranch: string
+    targetBranch: string
+    isDraft: boolean
+    repoId: string
+  } | null
+  approvedByUser?: boolean
+  migration?: {
+    hasMigration?: boolean
+    scripts?: string[]
+    rollbackSteps?: string
+  }
+  configChange?: {
+    hasConfigChange?: boolean
+    keys?: string[]
+    note?: string
+  }
+  servicePatch?: ReleaseServiceInlinePatch
+}
+
+export type BuildSubtaskPreviewItem = {
+  serviceKey: string
+  serviceName: string
+  issueKeys: string[]
+  deployOrder: number | null
+  qcTag: string | null
+  previousProdTag: string | null
+  summary: string
+  description: string
+  redactedCount: number
+  alreadyExists: boolean
+  existingKey: string | null
+  dorStatus: DorStatus
+}
+
+export type BuildSubtasksPreviewResponse = {
+  parentIssueKey: string
+  meta: SubtaskCreateMeta
+  items: BuildSubtaskPreviewItem[]
+  dependencyIssues: DependencyIssue[]
+  redactedCount: number
+}
+
+export type BuildSubtaskExecutionItem = {
+  serviceName: string
+  summary: string
+  status: 'created' | 'skipped' | 'failed'
+  issueKey?: string
+  url?: string
+  error?: string
+  retryable: boolean
+}
+
+export type BuildSubtasksExecutionResult = {
+  ok: boolean
+  partialSuccess: boolean
+  parentIssueKey: string
+  createdCount: number
+  skippedCount: number
+  failedCount: number
+  items: BuildSubtaskExecutionItem[]
+  redactedCount: number
+  warnings: string[]
+}
+
+export type ProdDeployPackResult = {
+  ok: boolean
+  title: string
+  markdown: string
+  redactedCount: number
+  publishedIssueKey: string | null
+}
+
+// --- v1.3.4 Phase 5: Hotfix Command Mode, STG Freeze Live Sync, Rollback & Post-Mortem (DO-075, DO-076) ---
+
+export type HotfixSeverity = 'critical' | 'high'
+
+export type HotfixMandatoryMeta = {
+  reason: string
+  impact: string
+  linkedBug: string
+  expeditedReason: string
+  followupIssueKey?: string | null
+}
+
+export type HotfixSlaStatus = {
+  severity: HotfixSeverity
+  targetMinutes: number
+  elapsedMinutes: number
+  remainingMinutes: number
+  status: 'on_track' | 'warning' | 'breached'
+  startedAt: string
+  deadlineIso: string
+}
+
+export type LiveHotfixTicket = {
+  issueKey: string
+  summary: string
+  status: string
+  severity: HotfixSeverity
+  createdAt: string
+  url?: string | null
+}
+
+export type EffectiveStgFreezeState = {
+  active: boolean
+  source: 'manual' | 'jira_live_sync' | 'both' | 'none'
+  overriddenOff: boolean
+  manualOverride: boolean
+  manualUnfreezeOverride: boolean
+  autoSyncFromJiraHotfix: boolean
+  reason: string | null
+  activeHotfixKeys: string[]
+  activeHotfixes: LiveHotfixTicket[]
+}
+
+export type ActiveHotfixItemView = {
+  issueKey: string
+  summary: string
+  status: string
+  severity: HotfixSeverity
+  createdAt: string
+  url: string | null
+  sla: HotfixSlaStatus
+  manifest: ReleaseManifestRecord | null
+  hotfixMeta: HotfixMandatoryMeta | null
+  mandatoryValidation: {
+    valid: boolean
+    missingFields: Array<'reason' | 'impact' | 'linkedBug' | 'expeditedReason'>
+  }
+}
+
+export type RollbackCandidateSummary = {
+  issueKey: string
+  updatedAt: string
+  servicesCount: number
+  hasMigration: boolean
+  previousProdTag: string | null
+  qcTag: string | null
+}
+
+export type HotfixOverviewResponse = {
+  enabled: boolean
+  effectiveStgFreeze: EffectiveStgFreezeState
+  activeHotfixes: ActiveHotfixItemView[]
+  rollbackCandidates: RollbackCandidateSummary[]
+  repos: Array<{ id: string; name: string; path: string }>
+}
+
+export type BackportBranchStatusItem = {
+  key: 'production' | 'staging' | 'develop'
+  ref: string
+  merged: boolean
+  detectionMethod: 'ancestor' | 'cherry_pick_key' | 'none'
+  matchedCommitSha?: string | null
+  openMr?: {
+    iid: number
+    webUrl: string
+    state: string
+  } | null
+}
+
+export type ThreeWayBackportInspection = {
+  repoId: string | null
+  repoPath: string
+  issueKey: string | null
+  commitHash: string | null
+  complete3Way: boolean
+  branches: BackportBranchStatusItem[]
+  warnings: string[]
+}
+
+export type CreateBackportMrResult = {
+  ok: boolean
+  created: boolean
+  targetBranchKey: 'staging' | 'develop'
+  targetBranch: string
+  mr: {
+    iid: number
+    title: string
+    webUrl: string
+    state: string
+    sourceBranch: string
+    targetBranch: string
+  } | null
+  fallbackCommand: string | null
+  redactedCount: number
+  warnings: string[]
+}
+
+export type RollbackServiceRow = {
+  rollbackOrder: number
+  deployOrder: number | null
+  serviceName: string
+  repoId: string
+  deployTarget: string | null
+  currentTag: string | null
+  previousProdTag: string | null
+  hasMigration: boolean
+  migrationRollback: string | null
+}
+
+export type RollbackRunbookResult = {
+  issueKey: string
+  servicesOrderedForRollback: RollbackServiceRow[]
+  missingPreviousProdTags: string[]
+  missingMigrationRollbacks: string[]
+  markdown: string
+  redactedCount: number
+}
+
+export type FollowupRootCauseResult = {
+  ok: boolean
+  partialSuccess: boolean
+  hotfixIssueKey: string
+  createdKey: string
+  createdUrl: string | null
+  linked: boolean
+  linkWarning: string | null
+  redactedCount: number
+}
+
+export type PostMortemPlaybookResult = {
+  ok: boolean
+  noteId: string
+  title: string
+  mdRelativePath: string | null
+  markdown: string
+  redactedCount: number
+}
+
+// ============================================================================
+// Google Ecosystem Bridge (Wave 4A: DO-019, DO-027, DO-028)
+// ============================================================================
+
+export type WorkspaceProviderKind = 'atlassian' | 'google_workspace'
+export type OriginKind = 'atlassian' | 'jira' | 'confluence' | 'google_workspace' | 'local'
+
+export type WorkspaceProviderBinding = {
+  workspaceRootHash: string
+  provider: WorkspaceProviderKind
+  updatedAt: string
+}
+
+export type GoogleBridgeSheetsConfig = {
+  spreadsheetId: string
+  sheetTabName: string
+  headerRow: number
+  columns: {
+    taskId: string
+    title: string
+    status: string
+    priorityScore: string
+    branchPrTag: string
+    acNotes: string
+    docSectionRef: string
+  }
+  dorColumns: {
+    objectiveAndNonScope: string
+    targetFilesOrModules: string
+    acceptanceCriteriaAndEdgeCases: string
+    agentMode: string
+  }
+}
+
+export type GoogleBridgeConfigView = {
+  schemaVersion: 1
+  enabled: boolean
+  oauthClientId: string
+  effectiveClientIdConfigured: boolean
+  maskedClientId: string | null
+  hasClientSecret: boolean
+  maskedClientSecret: string | null
+  appModeHint: 'testing' | 'production'
+  sheets: GoogleBridgeSheetsConfig
+  docs: {
+    specDocId: string
+    appendProgressLog: boolean
+  }
+  sanitizer: {
+    strictBlockOnResidualSecret: boolean
+    blockedPatterns: string[]
+  }
+  authMeta: {
+    email: string | null
+    scopes: string[]
+    connectedAt: string | null
+    expiresAt: string | null
+    needsReconnect: boolean
+  }
+  updatedAt?: string
+}
+
+export type GoogleBridgeConfigPatch = {
+  enabled?: boolean
+  oauthClientId?: string
+  oauthClientSecret?: string
+  clearOauthClientSecret?: boolean
+  appModeHint?: 'testing' | 'production'
+  sheets?: Partial<Omit<GoogleBridgeSheetsConfig, 'columns' | 'dorColumns'>> & {
+    columns?: Partial<GoogleBridgeSheetsConfig['columns']>
+    dorColumns?: Partial<GoogleBridgeSheetsConfig['dorColumns']>
+  }
+  docs?: Partial<GoogleBridgeConfigView['docs']>
+  sanitizer?: Partial<GoogleBridgeConfigView['sanitizer']>
+}
+
+export type GoogleVaultMode = 'dpapi' | 'session_memory_only' | 'unavailable'
+
+export type GoogleOAuthStatus = {
+  connected: boolean
+  email: string | null
+  scopes: string[]
+  connectedAt: string | null
+  expiresAt: string | null
+  needsReconnect: boolean
+  appModeHint: 'testing' | 'production'
+  vaultMode: GoogleVaultMode
+  testingTokenCheck: {
+    expired: boolean
+    warningSoon: boolean
+    daysElapsed: number | null
+    remainingHours: number | null
+  }
+  clientIdConfigured: boolean
+  pendingAuthInProgress: boolean
+}
+
+export type GoogleAgentMode = 'auto-safe' | 'supervised' | 'supervised-strict'
+
+export type GoogleDoRFieldKey =
+  | 'objectiveAndNonScope'
+  | 'targetFilesOrModules'
+  | 'acceptanceCriteriaAndEdgeCases'
+  | 'agentMode'
+
+export type GoogleTaskDoREvaluation = {
+  dorPassed: boolean
+  passedCount: number
+  totalRequired: 4
+  missingFields: GoogleDoRFieldKey[]
+  isNonGoal: boolean
+  extracted: {
+    objectiveAndNonScope: string
+    targetFilesOrModules: string
+    acceptanceCriteriaAndEdgeCases: string
+    agentMode: GoogleAgentMode | null
+  }
+}
+
+export type GoogleBacklogTaskRow = {
+  rowNumber: number
+  taskId: string
+  title: string
+  status: string
+  priorityScore: number | null
+  branchPrTag: string
+  acNotes: string
+  docSectionRef: string
+  originKind: 'google_workspace'
+  dor: GoogleTaskDoREvaluation
+}
+
+export type GoogleBacklogResponse = {
+  spreadsheetId: string
+  sheetTabName: string
+  cached: boolean
+  fetchedAt: string
+  totalCount: number
+  readyCount: number
+  testingCount: number
+  dorFailedCount: number
+  tasks: GoogleBacklogTaskRow[]
+}
+
+export type PullGoogleSpecResult = {
+  taskId: string
+  specPath: string
+  dorStatusPath: string
+  preservedExecutionNotes: boolean
+  dor: GoogleTaskDoREvaluation
+  specMarkdown: string
+}
+
+export type GoogleSheetCellDiff = {
+  field: 'status' | 'branchPrTag' | 'acNotes'
+  column: string
+  cellRef: string
+  previousValue: string
+  nextValue: string
+}
+
+export type SyncGoogleResultDryRunResponse = {
+  dryRun: true
+  taskId: string
+  rowNumber: number
+  sheetTabName: string
+  cellDiffs: GoogleSheetCellDiff[]
+  docAppendPreview: string | null
+  redactedCount: number
+  residualSecrets: Array<{ type: string; label: string; preview: string }>
+  blocked: boolean
+}
+
+export type SyncGoogleStepOutcome = {
+  id: 'sheets_update' | 'docs_append'
+  label: string
+  status: 'succeeded' | 'failed' | 'skipped'
+  detail: string
+  retryable: boolean
+}
+
+export type SyncGoogleResultExecuteResponse = {
+  dryRun: false
+  ok: boolean
+  partialSuccess: boolean
+  taskId: string
+  rowNumber: number
+  steps: SyncGoogleStepOutcome[]
+  warnings: string[]
+  redactedCount: number
 }

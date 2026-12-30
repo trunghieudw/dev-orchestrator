@@ -192,4 +192,38 @@ describe('diagnostics', () => {
     assert.equal(cleaned.includes('private-core-repo'), false)
     assert.equal(cleaned.includes('Node v20 on core'), true)
   })
+
+  it('collectRuntimeSecretsList includes GITLAB_PAT and GITLAB_BASE_URL and redactSecrets hides GITLAB_PAT', async () => {
+    const { collectRuntimeSecretsList } = await import('./diagnostics')
+    const { redactSecrets } = await import('./http')
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-orch-diag-gitlab-'))
+    tempDirs.push(home)
+    fs.writeFileSync(
+      path.join(home, '.env'),
+      'PORT=3456\nGITLAB_BASE_URL=https://gitlab.internal-secret.example\nGITLAB_PAT=glpat-runtime0000secret\n',
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(home, 'workspace.config.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        jiraBaseUrl: 'https://jira.example.local',
+        confluenceBaseUrl: 'https://wiki.example.local',
+        aiTasksRoot: '/tmp/tasks',
+        defaultBaseBranch: 'origin/staging',
+        repos: [{ id: 'be', name: 'orders-api', path: '/tmp/orders-api', matchKeywords: ['[BE]'] }],
+      }),
+      'utf8',
+    )
+    process.env.DEV_ORCHESTRATOR_HOME = home
+    reloadConfig({ homeDir: home, overrideEnv: true, migrateLegacy: false })
+
+    const secrets = collectRuntimeSecretsList()
+    assert.equal(secrets.includes('glpat-runtime0000secret'), true)
+    assert.equal(secrets.includes('https://gitlab.internal-secret.example'), true)
+
+    const maskedHttp = redactSecrets('Header PRIVATE-TOKEN glpat-runtime0000secret failed')
+    assert.equal(maskedHttp.includes('glpat-runtime0000secret'), false)
+    assert.match(maskedHttp, /\[redacted\]/)
+  })
 })

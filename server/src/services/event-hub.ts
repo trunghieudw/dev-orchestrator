@@ -1,4 +1,9 @@
-export const SERVER_EVENT_NAMES = ['jira:sync-events', 'jira:sync-status'] as const
+export const SERVER_EVENT_NAMES = [
+  'jira:sync-events',
+  'jira:sync-status',
+  'pipeline:snapshot-updated',
+  'pipeline:artifact-ready',
+] as const
 export type ServerEventName = (typeof SERVER_EVENT_NAMES)[number]
 
 export type ServerEventListener = (event: ServerEventName, data: unknown) => void

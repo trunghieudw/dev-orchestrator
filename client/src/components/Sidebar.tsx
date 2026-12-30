@@ -16,7 +16,9 @@ import {
   Moon,
   PanelLeft,
   Plug,
+  Radar,
   RefreshCw,
+  Rocket,
   Search,
   Settings,
   Sparkles,
@@ -44,7 +46,18 @@ import { getLatestVersionLabel, getUpdatePercent } from '../utils/desktop-update
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { NotificationInboxPanel } from './NotificationInboxPanel'
 
-export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'leader' | 'settings'
+export type AppView =
+  | 'overview'
+  | 'workspace'
+  | 'notes'
+  | 'daily-report'
+  | 'daily'
+  | 'report'
+  | 'leader'
+  | 'radar'
+  | 'release'
+  | 'google-hub'
+  | 'settings'
 
 type Props = {
   view: AppView
@@ -52,6 +65,9 @@ type Props = {
   sprintRemaining: number | null
   leaderEnabled?: boolean
   leaderTriageCount?: number | null
+  radarNeedsActionCount?: number | null
+  releaseEnabled?: boolean
+  googleHubEnabled?: boolean
   noteCounts: { open: number; urgent: number; running?: boolean }
   savedWipCount?: number
   lastConflicts?: ConflictCheckResponse | null
@@ -118,6 +134,9 @@ export function Sidebar({
   sprintRemaining,
   leaderEnabled = false,
   leaderTriageCount = null,
+  radarNeedsActionCount = null,
+  releaseEnabled = false,
+  googleHubEnabled = false,
   noteCounts,
   savedWipCount = 0,
   lastConflicts = null,
@@ -573,6 +592,23 @@ export function Sidebar({
                 ) : null,
               )
             : null}
+          {releaseEnabled
+            ? renderNavItem(
+                'radar',
+                'Theo dõi Task',
+                Radar,
+                radarNeedsActionCount != null && radarNeedsActionCount > 0 ? (
+                  <span
+                    title={`${radarNeedsActionCount} task cần thao tác trên Live Task Radar`}
+                    className="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[#18181B] px-1.5 text-[11px] font-semibold tabular-nums text-white"
+                  >
+                    {radarNeedsActionCount}
+                  </span>
+                ) : null,
+              )
+            : null}
+          {releaseEnabled ? renderNavItem('release', 'Release & Hotfix', Rocket) : null}
+          {googleHubEnabled ? renderNavItem('google-hub', 'PO/PM Hub', Plug) : null}
         </div>
 
         {groupLabel('Hệ thống')}

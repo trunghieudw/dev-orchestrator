@@ -299,6 +299,10 @@ export type AppConfig = WorkspaceConfig & {
   confluencePat: string
   postmanApiKey: string
   postmanWorkspaceId: string
+  gitlabBaseUrl: string
+  gitlabPat: string
+  googleOauthClientId: string
+  googleOauthClientSecret: string
   allowSelfSignedSsl: boolean
   /** Repository / application root directory (used to locate client/dist & templates). */
   rootDir: string
@@ -440,7 +444,7 @@ export function ensureUserHomeInitialized(
     } else if (fs.existsSync(exampleEnv)) {
       fs.copyFileSync(exampleEnv, homeEnv)
     } else {
-      fs.writeFileSync(homeEnv, 'PORT=3456\nJIRA_PAT=\nCONFLUENCE_PAT=\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
+      fs.writeFileSync(homeEnv, 'PORT=3456\nJIRA_PAT=\nCONFLUENCE_PAT=\nGITLAB_BASE_URL=\nGITLAB_PAT=\nALLOW_SELF_SIGNED_SSL=true\n', 'utf8')
     }
   }
 
@@ -506,6 +510,10 @@ export function loadConfig(options?: {
     confluencePat: (process.env.CONFLUENCE_PAT ?? '').trim(),
     postmanApiKey: (process.env.POSTMAN_API_KEY ?? '').trim(),
     postmanWorkspaceId: (process.env.POSTMAN_WORKSPACE_ID ?? '').trim(),
+    gitlabBaseUrl: stripTrailingSlash((process.env.GITLAB_BASE_URL ?? '').trim()),
+    gitlabPat: (process.env.GITLAB_PAT ?? '').trim(),
+    googleOauthClientId: (process.env.GOOGLE_OAUTH_CLIENT_ID ?? '').trim(),
+    googleOauthClientSecret: (process.env.GOOGLE_OAUTH_CLIENT_SECRET ?? '').trim(),
     allowSelfSignedSsl,
     rootDir: projectRoot,
     homeDir,

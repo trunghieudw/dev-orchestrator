@@ -9,7 +9,7 @@ const __dirname = path.dirname(__filename)
 const repoRoot = path.resolve(__dirname, '..')
 
 const PERSONAL_PATH_PATTERNS = [/\b[DE]:[\\/]/i, /C:[\\/]Users[\\/]/i, /\/Users\/[^/\s"']+/i]
-const SENSITIVE_ENV_KEYS = ['JIRA_PAT', 'CONFLUENCE_PAT', 'POSTMAN_API_KEY', 'POSTMAN_WORKSPACE_ID']
+const SENSITIVE_ENV_KEYS = ['JIRA_PAT', 'CONFLUENCE_PAT', 'POSTMAN_API_KEY', 'POSTMAN_WORKSPACE_ID', 'GITLAB_PAT']
 const TEXT_EXTENSIONS = new Set([
   '.js',
   '.mjs',

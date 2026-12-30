@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0-beta.3] - 2026-12-29
+
+### Added & Changed
+
+- **Live Task Radar & Event Watchers (`DO-078`):**
+  - Added read-only `automationLevel` (`copilot` | `smart_auto`) and `radar` configuration in `workflow-policy.ts` (`schemaVersion: 1` preserved).
+  - Added Windows lock-resilient (`EBUSY`/`EPERM`/`ENOENT`) and `secret-guard.ts`-filtered AI artifact reader (`verification-report.ts`) plus `TaskPipelineService` (`task-pipeline.service.ts`, `/api/pipeline/*`) with 90s RAM cache, `<= 3` repo scan concurrency cap, 2.5s artifact watcher (`stop()` cleanup + visibility throttling), and `jira:sync-events` event-hub integration.
+  - Added `DeliveryRadarPage` (7-column pipeline view, 5 bottleneck filter chips, `Active` / `Done & Cleanup` tabs, multi-repo BE/FE row expansion, and 1-click Next Best Action into `ActionReviewDrawer`), single-`EventSource` SSE `CustomEvent` forwarding in `useJiraLiveSync`, `Sidebar` badge & `CommandPalette` entry, and `ACME-2041`..`ACME-2046` Demo Mode support.
+- **`ActionReviewDrawer` Lifecycle Hardening (`R-20`):**
+  - Added `action-review-drawer-state.ts` to reset transient Git/MR action banners (`dualMrsResult`, `replaceStagingResult`, and Git Guardrails transient results) when closing the drawer (`!open`) as well as on `issueKey` changes, while preserving persisted MR links from `state.gitlab` and `state.manifest`.
+- **Synced Stable `main` Improvements (`v1.2.15` `DO-079` & `v1.2.16` `DO-080`):**
+  - Merged `Task` & `Bug` Sub-task Breakdown (`Alt+5`), `DEV_FLOW.md` breakdown prompt conventions, Workspace `Theo US` hierarchy grouping (`Ở Inbox` indicator), and Bundled/Batch Sub-task Task Pack export (`Gộp chung 1 Pack` & `Xuất rời từng Sub-task`).
+
+## [1.3.0-beta.2] - 2026-12-25
+
+### Added
+
+- **Diverged Develop Flow (`-dev` Cherry-Pick + Draft Staging MR + `-staging` + Pre-Undraft Audit):**
+  - Added `workflowMode` (`standard` | `diverged_dev_draft`), `mrTitleFormat` (`bracket` | `dash`), `devBranchSuffix` (`-dev`), `stagingConflictSuffix` (`-staging`), `story.readyForStaging`, and `buildDivergedDevDraftPreset()` in `workflow-policy.ts` (`schemaVersion: 1` preserved).
+  - Added safe `execFile('git', args, { shell: false })` Git Engine helpers (`inspectStagingDevelopDependency`, `syncCherryPickDevBranch` with `git cherry` Re-Open sync & `CONFLICT_IN_PROGRESS` safe-stop, `createStagingConflictBranch`, `evaluatePreUndraftAudit` checking 4a/4b/4c + `.NET`/`FE` reminders).
+  - Added GitLab Draft MR flow (`Draft:` prefix, `undraftMergeRequest`, `closeMergeRequest`, `createDualMrsAction`, `undraftStagingMrAction`, `replaceStagingMrWithConflictBranchAction`), AI Agent rules in `kickoff-prompt.md`, UI controls in `WorkflowPolicySettingsSection` & `ActionReviewDrawer` (resetting transient state on `issueKey` change and drawer close), and full `ACME-*` Demo Mode support.
+
+## [1.3.0-beta.1] - 2026-12-23
+
+### Added
+
+- **Enterprise Delivery Lifecycle (`DO-067` → `DO-076`):**
+  1. **Enterprise Policy Engine, Release Manifests, Git Guardrails & `WorkflowStateResolver` (`DO-067`–`DO-069`):**
+     - Added isolated `<homeDir>/data/workflow-policy.json` (`schemaVersion: 1`, `enabled: false` by default for Progressive Disclosure) and `<homeDir>/data/release-manifests.json` (`schemaVersion: 1`, partitioned per `workspaceRootHash`), registered in `storage-guard.ts` for automatic backup and downgrade protection while keeping `workspace.config.json` unchanged at `schemaVersion: 2`.
+     - Added `git-guard.service.ts` (`BRANCH_NAME_RE`, `develop` contamination detection without false positives, `-develop` conflict branch and `-v2` clean rebuild wizards stopping safely for IDE resolution, QC/Prod tag scanner) plus `WorkflowStateResolver` (`GET /api/workflow/task-state/:issueKey`), Phase 5 AI `deployment-manifest.draft.json` generation, `TaskWorkflowBar`, `ActionReviewDrawer`, and `WorkflowPolicySettingsSection`.
+  2. **Jira Dual State Machine, Dry-Run `ActionReviewDrawer` & Handoff QC 6.4 (`DO-070`–`DO-071`):**
+     - Added dynamic Sub-task / User Story state machine (`jira-workflow-machine.ts`), Re-Open Bug loop detection, unified **Preflight Checks → Dry-Run Preview → 1-Click Execute** flow with Partial Success retry, 100% Sub-task Done gate, `secret-guard.ts`-filtered Section 6.4 QC Comment generator (`qa-handoff.ts`), and 1-click final Sub-task + parent US handoff (wrapped with `withActiveSubmission` and `recordLocalMutation`).
+  3. **GitLab PAT Connector, MR 5.6 & Pre-Staging Gatekeeper (`DO-072`–`DO-073`):**
+     - Added secure `GITLAB_PAT` integration (`.env` storage, `maskSecret()`, strict **Host-Origin Guard** on `POST /api/setup/gitlab/test`, `ALLOW_SELF_SIGNED_SSL`, `redactSecrets`, `collectRuntimeSecretsList()`, `verify:zero-leak`), SSH/HTTPS remote project mapping (`gitlab.connector.ts`), `GitLabSettingsCard`, Section 5.6 MR template (`gitlab-mr-template.ts`), pipeline/approvals/discussions status, MR revert, Pre-Staging Gatekeeper (cutoff & `STG Freeze` checks), and 1-click `qc-v*` tag + `On Staging` Jira promote.
+  4. **Independent `ReleaseHubPage`, Production DoR & `[Build]` Subtask Generator (`DO-074`):**
+     - Added standalone `ReleaseHubPage` (strictly separated from `TaskPackBuilder.tsx` with Progressive Disclosure on `Sidebar` and `CommandPalette`), automated Production DoR & dependency-cycle checker (`release-dor.ts`), Sprint `Ready for Prod` / `On Staging` aggregator (`release-pack.service.ts`), idempotent bulk `[Build] {service}` Jira subtask creation, and `secret-guard.ts`-filtered `[PROD Deploy]` + Release Notes export.
+  5. **Hotfix Command Mode, `STG Freeze` Jira Live Sync, Emergency Rollback & Post-Mortem (`DO-075`–`DO-076`):**
+     - Added Hotfix Command Mode (`hotfix-rules.ts`, `hotfix.service.ts`, `HotfixRollbackTab.tsx`) enforcing 4 mandatory fields (`reason`, `impact`, `linkedBug`, `expeditedReason`) and `Critical` (120m) / `High` (240m) SLA countdowns, plus **3-Way Backport Tracker** (`production` → `staging` → `develop` via `execFile('git', ..., { shell: false })`) with 1-click Backport MR.
+     - Added zero-N+1 `STG Freeze` automatic synchronization via Jira Live Sync (`jira-sync.service.ts`) feeding `resolveEffectiveStgFreeze()`, Pre-Staging Gatekeeper, `WorkflowStateResolver`, `ReleaseHubPage`, and a single-row global Banner in `App.tsx` (with Tech Lead manual override).
+     - Added Emergency Rollback Card (reverse `deployOrder`, missing tag/migration warnings), Dry-Run Follow-up Root Cause Ticket creation (`withActiveSubmission`, `recordLocalMutation`, Partial Success), and 1-click `secret-guard.ts`-filtered Post-Mortem export to Playbook (`data/notes/playbook/`), all backed by full `ACME-*` Demo Mode support.
+
 ## [1.2.16] - 2026-12-29
 
 ### Added

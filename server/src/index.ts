@@ -2,6 +2,7 @@ import path from 'node:path'
 import { createApp } from './app'
 import { getConfig, resolveAppHomeDir } from './config'
 import { jiraSyncService } from './services/jira-sync.service'
+import { taskPipelineService } from './services/task-pipeline.service'
 import { startScheduler } from './services/scheduler.service'
 import { getBuildInfo } from './utils/build-info'
 import { recordDiagnosticLog } from './utils/diagnostics'
@@ -32,6 +33,7 @@ if (storageGuard.ok) {
   startScheduler()
   // Tự bỏ qua khi Demo Mode, khi tắt trong cấu hình hoặc khi chưa có JIRA_PAT.
   jiraSyncService.start()
+  taskPipelineService.start()
 } else {
   recordDiagnosticLog(
     'warn',

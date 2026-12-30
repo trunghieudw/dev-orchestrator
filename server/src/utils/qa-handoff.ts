@@ -1,5 +1,6 @@
 import { buildSuggestedComment } from './commit-comment'
 import { formatApiTestQaSection, type QaApiTestEvidence } from './api-test'
+import { detectSecrets, redactText } from './secret-guard'
 
 export type NumstatFile = {
   path: string
@@ -314,4 +315,242 @@ export function formatQaHandoffComment(data: Omit<QaHandoffReport, 'renderedComm
   }
 
   return lines.join('\n')
+}
+
+export type EnterpriseQcManifestService = {
+  repoId: string
+  repoName?: string
+  branch?: string
+  baseBranch?: string
+  headCommitSha?: string
+}
+
+export type EnterpriseQcHandoffInput = {
+  issueKey: string
+  parentKey?: string | null
+  summary?: string
+  manifest?: {
+    services?: EnterpriseQcManifestService[]
+    dependencyOrder?: string[]
+    migration?: {
+      hasMigration: boolean
+      scripts: string[]
+      rollbackSteps: string
+    }
+    configChange?: {
+      hasConfigChange: boolean
+      keys: string[]
+      note: string
+    }
+    releaseNotesInternal?: string
+    releaseNotesUser?: string
+    rollbackPlan?: string
+    rollbackTag?: string | null
+    qcTag?: string | null
+  } | null
+  mrUrls?: readonly string[]
+  extraBranches?: ReadonlyArray<{ repoName: string; branch: string; commitSha?: string }>
+  summaryPoints?: readonly string[]
+  verification?: {
+    exists: boolean
+    status?: string | null
+    checkedCount?: number
+    totalChecks?: number
+    previewMarkdown?: string | null
+  } | null
+  impactedModulesNote?: string
+  runtimeSecrets?: readonly string[]
+}
+
+export type EnterpriseQcHandoffResult = {
+  comment: string
+  redactedCount: number
+  missingSections: string[]
+}
+
+function extractVerificationHighlights(previewMarkdown: string | null | undefined): string[] {
+  if (!previewMarkdown) return []
+  const highlights: string[] = []
+  for (const rawLine of previewMarkdown.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#') || line === '---') continue
+    if (/^-\s*\[[xX]\]\s+/.test(line)) {
+      highlights.push(line.replace(/^-\s*\[[xX]\]\s+/, '').trim())
+    } else if (/^\|[^|]+\|\s*PASS\b/i.test(line)) {
+      const cells = line
+        .split('|')
+        .map((c) => c.trim())
+        .filter(Boolean)
+      if (cells.length >= 2) highlights.push(`${cells[0]}: ${cells.slice(1).join(' / ')}`)
+    }
+    if (highlights.length >= 6) break
+  }
+  return highlights
+}
+
+/**
+ * Mở rộng qa-handoff.ts (DO-071): sinh Comment QC chuẩn Mục 6.4 từ Release Manifest + Git + Verification Report
+ * và bắt buộc lọc qua secret-guard trước khi preview/post lên Jira.
+ */
+export function buildEnterpriseQcHandoffComment(
+  input: EnterpriseQcHandoffInput,
+): EnterpriseQcHandoffResult {
+  const missingSections: string[] = []
+  const lines: string[] = []
+  const issueKey = input.issueKey.trim().toUpperCase()
+  const parentKey = input.parentKey?.trim().toUpperCase() || null
+  const summary = input.summary?.trim() || ''
+
+  const headerParts = [`[QC Handoff 6.4] ${issueKey}`]
+  if (parentKey && parentKey !== issueKey) headerParts.push(`(US: ${parentKey})`)
+  if (summary) headerParts.push(`— ${summary}`)
+  lines.push(headerParts.join(' '))
+  lines.push('')
+
+  // 1. Nhánh / MR tham chiếu
+  const services = input.manifest?.services ?? []
+  const branchEntries = new Map<string, { label: string; branch: string; commitSha?: string }>()
+  for (const svc of services) {
+    if (!svc.branch) continue
+    const label = svc.repoName || svc.repoId
+    branchEntries.set(`${label}:${svc.branch}`, {
+      label,
+      branch: svc.branch,
+      commitSha: svc.headCommitSha,
+    })
+  }
+  for (const extra of input.extraBranches ?? []) {
+    if (!extra.branch) continue
+    const key = `${extra.repoName}:${extra.branch}`
+    if (!branchEntries.has(key)) {
+      branchEntries.set(key, {
+        label: extra.repoName,
+        branch: extra.branch,
+        commitSha: extra.commitSha,
+      })
+    }
+  }
+  const cleanMrUrls = (input.mrUrls ?? []).map((u) => u.trim()).filter(Boolean)
+
+  lines.push('1. Nhánh / MR tham chiếu:')
+  if (branchEntries.size === 0 && cleanMrUrls.length === 0) {
+    missingSections.push('branches')
+    lines.push('   - (Chưa ghi nhận nhánh Git hoặc MR)')
+  } else {
+    for (const item of branchEntries.values()) {
+      lines.push(`   - ${item.label}: \`${item.branch}\``)
+    }
+    for (const mr of cleanMrUrls) {
+      lines.push(`   - MR: ${mr}`)
+    }
+  }
+
+  // 2. Commit Hash
+  const commits = [...branchEntries.values()].filter((b) => Boolean(b.commitSha))
+  lines.push('')
+  lines.push('2. Commit Hash:')
+  if (commits.length === 0) {
+    missingSections.push('commits')
+    lines.push('   - (Chưa có Commit SHA trong Manifest)')
+  } else {
+    for (const c of commits) {
+      const sha = c.commitSha!.trim()
+      lines.push(`   - ${c.label}: \`${sha.slice(0, 10)}\``)
+    }
+  }
+
+  // 3. Tóm tắt thay đổi (1–3 dòng)
+  const explicitSummaryPoints = (input.summaryPoints ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 3)
+  const manifestSummaryText = input.manifest?.releaseNotesInternal?.trim() || ''
+  const derivedPoints =
+    explicitSummaryPoints.length > 0
+      ? explicitSummaryPoints
+      : manifestSummaryText
+        ? manifestSummaryText
+            .split(/\r?\n|(?<=\.)\s+/)
+            .map((s) => s.replace(/^[-*]\s*/, '').trim())
+            .filter(Boolean)
+            .slice(0, 3)
+        : summary
+          ? [summary]
+          : []
+
+  lines.push('')
+  lines.push('3. Tóm tắt thay đổi:')
+  if (derivedPoints.length === 0) {
+    missingSections.push('summary')
+    lines.push('   - (Chưa có mô tả tóm tắt)')
+  } else {
+    for (const pt of derivedPoints) {
+      lines.push(`   - ${pt}`)
+    }
+  }
+
+  // 4. Cách test & Bằng chứng tự kiểm
+  lines.push('')
+  lines.push('4. Cách test & Bằng chứng tự kiểm:')
+  const ver = input.verification
+  if (!ver || !ver.exists) {
+    missingSections.push('verification')
+    lines.push('   - Chưa có file verification-report.md (Dev tự kiểm thử thủ công trước bàn giao).')
+  } else {
+    const verdict = ver.status || 'UNKNOWN'
+    const counts =
+      typeof ver.checkedCount === 'number' && typeof ver.totalChecks === 'number' && ver.totalChecks > 0
+        ? ` (${ver.checkedCount}/${ver.totalChecks} mục đạt)`
+        : ''
+    lines.push(`   - Verification Report: **${verdict}**${counts}`)
+    const highlights = extractVerificationHighlights(ver.previewMarkdown)
+    for (const h of highlights) {
+      lines.push(`   - ${h}`)
+    }
+  }
+
+  // 5. DB Migration & Env/Config
+  lines.push('')
+  lines.push('5. DB Migration & Env/Config:')
+  const mig = input.manifest?.migration
+  const cfg = input.manifest?.configChange
+  if (mig?.hasMigration) {
+    lines.push(`   - DB Migration: ${mig.scripts.length > 0 ? mig.scripts.join(', ') : 'Có thay đổi migration'}`)
+    if (mig.rollbackSteps.trim()) lines.push(`   - Rollback DB: ${mig.rollbackSteps.trim()}`)
+  } else {
+    lines.push('   - DB Migration: Không có')
+  }
+  if (cfg?.hasConfigChange) {
+    const keyList = cfg.keys.length > 0 ? cfg.keys.join(', ') : 'Có thay đổi biến cấu hình'
+    const notePart = cfg.note.trim() ? ` (${cfg.note.trim()})` : ''
+    lines.push(`   - Env / Config: ${keyList}${notePart}`)
+  } else {
+    lines.push('   - Env / Config: Không có')
+  }
+  if (input.manifest?.rollbackPlan?.trim()) {
+    lines.push(`   - Rollback Plan: ${input.manifest.rollbackPlan.trim()}`)
+  }
+
+  // 6. Ảnh hưởng module khác
+  lines.push('')
+  lines.push('6. Ảnh hưởng module khác:')
+  const depOrder = input.manifest?.dependencyOrder ?? []
+  const moduleNote = input.impactedModulesNote?.trim() || ''
+  if (moduleNote) {
+    lines.push(`   - ${moduleNote}`)
+  } else if (depOrder.length > 1) {
+    lines.push(`   - Thứ tự triển khai liên service: ${depOrder.join(' -> ')}`)
+  } else {
+    lines.push('   - Không ghi nhận ảnh hưởng ngoài phạm vi các service đã liệt kê.')
+  }
+
+  const rawComment = lines.join('\n')
+  const findings = detectSecrets(rawComment, { runtimeSecrets: input.runtimeSecrets })
+  const safeComment = redactText(rawComment, {
+    runtimeSecrets: input.runtimeSecrets,
+    includeEmailsAndPaths: false,
+  }).trim()
+
+  return {
+    comment: safeComment,
+    redactedCount: findings.length,
+    missingSections,
+  }
 }
