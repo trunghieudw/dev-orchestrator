@@ -98,6 +98,15 @@ type DesktopBridgeGlobal = {
   openQuickCapture?: () => Promise<void>
   hideQuickCapture?: () => Promise<void>
   notifyNotesChanged?: () => Promise<void>
+  getGoogleVaultMeta?: () => Promise<{
+    hasStoredTokens: boolean
+    encryptionAvailable: boolean
+    email: string | null
+    scopes: string[]
+    expiresAt: string | null
+    connectedAt: string | null
+  }>
+  clearGoogleVault?: () => Promise<{ ok: boolean }>
   onUpdateState: (listener: (state: DesktopUpdateInfo) => void) => () => void
   onQuickNote: (listener: () => void) => () => void
   onOpenUpdateModal: (listener: () => void) => () => void

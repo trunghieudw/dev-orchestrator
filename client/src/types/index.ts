@@ -3226,3 +3226,195 @@ export type PostMortemPlaybookResult = {
   markdown: string
   redactedCount: number
 }
+
+// ============================================================================
+// Google Ecosystem Bridge (Wave 4A: DO-019, DO-027, DO-028)
+// ============================================================================
+
+export type WorkspaceProviderKind = 'atlassian' | 'google_workspace'
+export type OriginKind = 'atlassian' | 'jira' | 'confluence' | 'google_workspace' | 'local'
+
+export type WorkspaceProviderBinding = {
+  workspaceRootHash: string
+  provider: WorkspaceProviderKind
+  updatedAt: string
+}
+
+export type GoogleBridgeSheetsConfig = {
+  spreadsheetId: string
+  sheetTabName: string
+  headerRow: number
+  columns: {
+    taskId: string
+    title: string
+    status: string
+    priorityScore: string
+    branchPrTag: string
+    acNotes: string
+    docSectionRef: string
+  }
+  dorColumns: {
+    objectiveAndNonScope: string
+    targetFilesOrModules: string
+    acceptanceCriteriaAndEdgeCases: string
+    agentMode: string
+  }
+}
+
+export type GoogleBridgeConfigView = {
+  schemaVersion: 1
+  enabled: boolean
+  oauthClientId: string
+  effectiveClientIdConfigured: boolean
+  maskedClientId: string | null
+  hasClientSecret: boolean
+  maskedClientSecret: string | null
+  appModeHint: 'testing' | 'production'
+  sheets: GoogleBridgeSheetsConfig
+  docs: {
+    specDocId: string
+    appendProgressLog: boolean
+  }
+  sanitizer: {
+    strictBlockOnResidualSecret: boolean
+    blockedPatterns: string[]
+  }
+  authMeta: {
+    email: string | null
+    scopes: string[]
+    connectedAt: string | null
+    expiresAt: string | null
+    needsReconnect: boolean
+  }
+  updatedAt?: string
+}
+
+export type GoogleBridgeConfigPatch = {
+  enabled?: boolean
+  oauthClientId?: string
+  oauthClientSecret?: string
+  clearOauthClientSecret?: boolean
+  appModeHint?: 'testing' | 'production'
+  sheets?: Partial<Omit<GoogleBridgeSheetsConfig, 'columns' | 'dorColumns'>> & {
+    columns?: Partial<GoogleBridgeSheetsConfig['columns']>
+    dorColumns?: Partial<GoogleBridgeSheetsConfig['dorColumns']>
+  }
+  docs?: Partial<GoogleBridgeConfigView['docs']>
+  sanitizer?: Partial<GoogleBridgeConfigView['sanitizer']>
+}
+
+export type GoogleVaultMode = 'dpapi' | 'session_memory_only' | 'unavailable'
+
+export type GoogleOAuthStatus = {
+  connected: boolean
+  email: string | null
+  scopes: string[]
+  connectedAt: string | null
+  expiresAt: string | null
+  needsReconnect: boolean
+  appModeHint: 'testing' | 'production'
+  vaultMode: GoogleVaultMode
+  testingTokenCheck: {
+    expired: boolean
+    warningSoon: boolean
+    daysElapsed: number | null
+    remainingHours: number | null
+  }
+  clientIdConfigured: boolean
+  pendingAuthInProgress: boolean
+}
+
+export type GoogleAgentMode = 'auto-safe' | 'supervised' | 'supervised-strict'
+
+export type GoogleDoRFieldKey =
+  | 'objectiveAndNonScope'
+  | 'targetFilesOrModules'
+  | 'acceptanceCriteriaAndEdgeCases'
+  | 'agentMode'
+
+export type GoogleTaskDoREvaluation = {
+  dorPassed: boolean
+  passedCount: number
+  totalRequired: 4
+  missingFields: GoogleDoRFieldKey[]
+  isNonGoal: boolean
+  extracted: {
+    objectiveAndNonScope: string
+    targetFilesOrModules: string
+    acceptanceCriteriaAndEdgeCases: string
+    agentMode: GoogleAgentMode | null
+  }
+}
+
+export type GoogleBacklogTaskRow = {
+  rowNumber: number
+  taskId: string
+  title: string
+  status: string
+  priorityScore: number | null
+  branchPrTag: string
+  acNotes: string
+  docSectionRef: string
+  originKind: 'google_workspace'
+  dor: GoogleTaskDoREvaluation
+}
+
+export type GoogleBacklogResponse = {
+  spreadsheetId: string
+  sheetTabName: string
+  cached: boolean
+  fetchedAt: string
+  totalCount: number
+  readyCount: number
+  testingCount: number
+  dorFailedCount: number
+  tasks: GoogleBacklogTaskRow[]
+}
+
+export type PullGoogleSpecResult = {
+  taskId: string
+  specPath: string
+  dorStatusPath: string
+  preservedExecutionNotes: boolean
+  dor: GoogleTaskDoREvaluation
+  specMarkdown: string
+}
+
+export type GoogleSheetCellDiff = {
+  field: 'status' | 'branchPrTag' | 'acNotes'
+  column: string
+  cellRef: string
+  previousValue: string
+  nextValue: string
+}
+
+export type SyncGoogleResultDryRunResponse = {
+  dryRun: true
+  taskId: string
+  rowNumber: number
+  sheetTabName: string
+  cellDiffs: GoogleSheetCellDiff[]
+  docAppendPreview: string | null
+  redactedCount: number
+  residualSecrets: Array<{ type: string; label: string; preview: string }>
+  blocked: boolean
+}
+
+export type SyncGoogleStepOutcome = {
+  id: 'sheets_update' | 'docs_append'
+  label: string
+  status: 'succeeded' | 'failed' | 'skipped'
+  detail: string
+  retryable: boolean
+}
+
+export type SyncGoogleResultExecuteResponse = {
+  dryRun: false
+  ok: boolean
+  partialSuccess: boolean
+  taskId: string
+  rowNumber: number
+  steps: SyncGoogleStepOutcome[]
+  warnings: string[]
+  redactedCount: number
+}

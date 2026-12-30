@@ -5,6 +5,7 @@ import { QUICK_CAPTURE_HOTKEY_OPTIONS, type DesktopUpdateChannel, type UseDeskto
 import { formatRelativeUpdateTime, resolveAboutUpdateCheckOutcome } from '../utils/desktop-update'
 import type { DailyConfig, LeaderCapabilities } from '../types'
 import { GitLabSettingsCard } from './GitLabSettingsCard'
+import { GoogleBridgeSettingsSection } from './GoogleBridgeSettingsSection'
 import { JiraSyncSettingsSection } from './JiraSyncSettingsSection'
 import { LeaderSettingsSection } from './LeaderSettingsSection'
 import { RepoRuntimeSettingsSection } from './RepoRuntimeSettingsSection'
@@ -35,7 +36,7 @@ type SettingRowItem = {
 
 const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 
-type SettingsTab = 'logwork' | 'sync' | 'repos' | 'leader' | 'workflow'
+type SettingsTab = 'logwork' | 'sync' | 'repos' | 'leader' | 'workflow' | 'google'
 
 const SETTINGS_TAB_KEY = 'orchestrator-settings-tab'
 
@@ -65,13 +66,18 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; subtitle: s
     label: 'Quy trình Enterprise',
     subtitle: 'Cấu hình nhánh chuẩn Staging/Hotfix, tag QC/Prod, cutoff và Deployment Manifest.',
   },
+  {
+    id: 'google',
+    label: 'Google Bridge',
+    subtitle: 'OAuth 2.0 PKCE, ánh xạ Google Sheets Backlog / Docs Spec và Zero-Leak Cloud Sanitizer.',
+  },
 ]
 
 // Nhớ tab cuối theo từng người xem; storage có thể bị chặn nên luôn try/catch.
 function readStoredTab(): SettingsTab {
   try {
     const raw = localStorage.getItem(SETTINGS_TAB_KEY)
-    if (raw === 'sync' || raw === 'repos' || raw === 'leader' || raw === 'workflow') return raw
+    if (raw === 'sync' || raw === 'repos' || raw === 'leader' || raw === 'workflow' || raw === 'google') return raw
     return 'logwork'
   } catch {
     return 'logwork'
@@ -621,6 +627,18 @@ export function AutoConfigSettingsPage({
               reloadKey={reloadKey}
               onNotify={onNotify}
               onPolicyChanged={onSaved}
+            />
+          </div>
+          <div
+            id="settings-panel-google"
+            role="tabpanel"
+            hidden={tab !== 'google'}
+            className={tab === 'google' ? 'settings-panel-active space-y-4' : 'space-y-4'}
+          >
+            <GoogleBridgeSettingsSection
+              reloadKey={reloadKey}
+              onNotify={onNotify}
+              onChanged={onSaved}
             />
           </div>
         </div>

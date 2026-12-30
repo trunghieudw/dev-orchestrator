@@ -46,7 +46,18 @@ import { getLatestVersionLabel, getUpdatePercent } from '../utils/desktop-update
 import { conflictStatusBadgeMeta } from './ConflictCheckModal'
 import { NotificationInboxPanel } from './NotificationInboxPanel'
 
-export type AppView = 'overview' | 'workspace' | 'notes' | 'daily-report' | 'daily' | 'report' | 'leader' | 'radar' | 'release' | 'settings'
+export type AppView =
+  | 'overview'
+  | 'workspace'
+  | 'notes'
+  | 'daily-report'
+  | 'daily'
+  | 'report'
+  | 'leader'
+  | 'radar'
+  | 'release'
+  | 'google-hub'
+  | 'settings'
 
 type Props = {
   view: AppView
@@ -56,6 +67,7 @@ type Props = {
   leaderTriageCount?: number | null
   radarNeedsActionCount?: number | null
   releaseEnabled?: boolean
+  googleHubEnabled?: boolean
   noteCounts: { open: number; urgent: number; running?: boolean }
   savedWipCount?: number
   lastConflicts?: ConflictCheckResponse | null
@@ -124,6 +136,7 @@ export function Sidebar({
   leaderTriageCount = null,
   radarNeedsActionCount = null,
   releaseEnabled = false,
+  googleHubEnabled = false,
   noteCounts,
   savedWipCount = 0,
   lastConflicts = null,
@@ -595,6 +608,7 @@ export function Sidebar({
               )
             : null}
           {releaseEnabled ? renderNavItem('release', 'Release & Hotfix', Rocket) : null}
+          {googleHubEnabled ? renderNavItem('google-hub', 'PO/PM Hub', Plug) : null}
         </div>
 
         {groupLabel('Hệ thống')}

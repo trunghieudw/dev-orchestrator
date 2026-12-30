@@ -7,6 +7,7 @@ import {
   getAboutInfo,
   getDailyPlan,
   getDoneTasksAudit,
+  getGoogleBridgeConfig,
   getHealth,
   getJiraNotifications,
   getLastGitConflicts,
@@ -46,6 +47,7 @@ import { LiveSyncBanner } from './components/LiveSyncBanner'
 import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
 import { ReleaseHubPage } from './components/ReleaseHubPage'
+import { GoogleBridgePage } from './pages/GoogleBridgePage'
 import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
@@ -156,6 +158,7 @@ function AppContent() {
   const [leaderCapabilities, setLeaderCapabilities] = useState<LeaderCapabilities | null>(null)
   const [leaderTriageCount, setLeaderTriageCount] = useState<number | null>(null)
   const [workflowEnabled, setWorkflowEnabled] = useState(false)
+  const [googleHubEnabled, setGoogleHubEnabled] = useState(false)
   const { summary: pipelineSummary } = usePipelineSummary(workflowEnabled)
   const [stgFreeze, setStgFreeze] = useState<EffectiveStgFreezeState | null>(null)
   const [releaseHubTab, setReleaseHubTab] = useState<'release-pack' | 'hotfix'>('release-pack')
@@ -506,6 +509,12 @@ function AppContent() {
         if (freeze) setStgFreeze(freeze)
       } else {
         setStgFreeze(null)
+      }
+      const gRes = await getGoogleBridgeConfig().catch(() => null)
+      if (gRes) {
+        const gActive = Boolean(gRes.config.enabled && gRes.providerBinding.provider === 'google_workspace')
+        setGoogleHubEnabled(gActive)
+        setView((current) => (!gActive && current === 'google-hub' ? 'overview' : current))
       }
     } catch {
       // Bỏ qua nếu server chưa khởi động xong.
@@ -1092,6 +1101,7 @@ function AppContent() {
             leaderTriageCount={leaderTriageCount}
             radarNeedsActionCount={pipelineSummary?.needsActionCount ?? null}
             releaseEnabled={workflowEnabled}
+            googleHubEnabled={googleHubEnabled}
             noteCounts={noteCounts}
             savedWipCount={wipSnapshots.length}
             lastConflicts={lastConflicts}
@@ -1282,6 +1292,19 @@ function AppContent() {
             onOpenSettings={() => {
               try {
                 localStorage.setItem('orchestrator-settings-tab', 'workflow')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
+          />
+        ) : view === 'google-hub' && googleHubEnabled ? (
+          <GoogleBridgePage
+            reloadKey={reloadKey}
+            onNotify={notify}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'google')
               } catch {
                 // Ignore storage errors
               }
@@ -1808,6 +1831,7 @@ function AppContent() {
         issues={issues}
         leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
         releaseEnabled={workflowEnabled}
+        googleHubEnabled={googleHubEnabled}
         onClose={() => setPaletteOpen(false)}
         onNavigate={(next) => {
           if (next === 'daily') setDailySeed(null)

@@ -27,12 +27,22 @@ import type {
   DependencyCheckResult,
   DevNote,
   DiagnosticsResponse,
+  GoogleBacklogResponse,
+  GoogleBridgeConfigPatch,
+  GoogleBridgeConfigView,
+  GoogleOAuthStatus,
+  OriginKind,
   PipelineRadarResponse,
   PipelineSummaryResponse,
   PipelineTaskRow,
   PreUndraftAuditResult,
+  PullGoogleSpecResult,
   ReplaceStagingMrResult,
   StagingConflictBranchResult,
+  SyncGoogleResultDryRunResponse,
+  SyncGoogleResultExecuteResponse,
+  WorkspaceProviderBinding,
+  WorkspaceProviderKind,
   UndraftStagingMrResult,
   DirectHandoffResult,
   EffectiveStgFreezeState,
@@ -1671,6 +1681,112 @@ export function savePostMortemToPlaybook(body: {
   followupIssueKey?: string | null
 }): Promise<PostMortemPlaybookResult> {
   return request('/api/hotfix/post-mortem', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function getGoogleBridgeConfig(): Promise<{
+  config: GoogleBridgeConfigView
+  providerBinding: WorkspaceProviderBinding
+}> {
+  return request('/api/google-bridge/config')
+}
+
+export function putGoogleBridgeConfig(patch: GoogleBridgeConfigPatch): Promise<{
+  config: GoogleBridgeConfigView
+  providerBinding: WorkspaceProviderBinding
+}> {
+  return request('/api/google-bridge/config', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  })
+}
+
+export function getGoogleAuthStatus(): Promise<GoogleOAuthStatus> {
+  return request('/api/google-bridge/auth/status')
+}
+
+export function startGoogleOAuth(): Promise<{
+  authUrl: string
+  redirectUri: string
+  expiresInSec: number
+  vaultMode: GoogleOAuthStatus['vaultMode']
+}> {
+  return request('/api/google-bridge/auth/start', { method: 'POST' })
+}
+
+export function disconnectGoogleOAuth(): Promise<GoogleOAuthStatus> {
+  return request('/api/google-bridge/auth/disconnect', { method: 'POST' })
+}
+
+export function getCurrentWorkspaceProvider(): Promise<WorkspaceProviderBinding> {
+  return request('/api/workspace-providers/current')
+}
+
+export function putCurrentWorkspaceProvider(
+  provider: WorkspaceProviderKind,
+): Promise<WorkspaceProviderBinding> {
+  return request('/api/workspace-providers/current', {
+    method: 'PUT',
+    body: JSON.stringify({ provider }),
+  })
+}
+
+export function getGoogleBacklog(opts?: { refresh?: boolean }): Promise<GoogleBacklogResponse> {
+  const qs = opts?.refresh ? '?refresh=1' : ''
+  return request(`/api/google-bridge/backlog${qs}`)
+}
+
+export function pullGoogleTaskSpec(
+  taskId: string,
+  body?: { originKind?: OriginKind; refreshBacklog?: boolean },
+): Promise<PullGoogleSpecResult> {
+  return request(`/api/google-bridge/tasks/${encodeURIComponent(taskId)}/pull-spec`, {
+    method: 'POST',
+    body: JSON.stringify(body ?? {}),
+  })
+}
+
+export function syncGoogleTaskResult(
+  taskId: string,
+  body: {
+    dryRun: true
+    status?: string
+    branchPrTag?: string
+    acNotes?: string
+    progressSummary?: string
+    appendDocLog?: boolean
+    originKind?: OriginKind
+  },
+): Promise<SyncGoogleResultDryRunResponse>
+export function syncGoogleTaskResult(
+  taskId: string,
+  body: {
+    dryRun: false
+    status?: string
+    branchPrTag?: string
+    acNotes?: string
+    progressSummary?: string
+    appendDocLog?: boolean
+    originKind?: OriginKind
+    skipStepIds?: Array<'sheets_update' | 'docs_append'>
+  },
+): Promise<SyncGoogleResultExecuteResponse>
+export function syncGoogleTaskResult(
+  taskId: string,
+  body: {
+    dryRun: boolean
+    status?: string
+    branchPrTag?: string
+    acNotes?: string
+    progressSummary?: string
+    appendDocLog?: boolean
+    originKind?: OriginKind
+    skipStepIds?: Array<'sheets_update' | 'docs_append'>
+  },
+): Promise<SyncGoogleResultDryRunResponse | SyncGoogleResultExecuteResponse> {
+  return request(`/api/google-bridge/tasks/${encodeURIComponent(taskId)}/sync-result`, {
     method: 'POST',
     body: JSON.stringify(body),
   })
