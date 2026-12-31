@@ -5,6 +5,7 @@ import {
   Archive,
   Bell,
   BellOff,
+  Bot,
   Box,
   ChartNoAxesColumn,
   ChevronsUpDown,
@@ -57,6 +58,7 @@ export type AppView =
   | 'radar'
   | 'release'
   | 'google-hub'
+  | 'agent-loop'
   | 'settings'
 
 type Props = {
@@ -68,6 +70,7 @@ type Props = {
   radarNeedsActionCount?: number | null
   releaseEnabled?: boolean
   googleHubEnabled?: boolean
+  agentLoopEnabled?: boolean
   noteCounts: { open: number; urgent: number; running?: boolean }
   savedWipCount?: number
   lastConflicts?: ConflictCheckResponse | null
@@ -137,6 +140,7 @@ export function Sidebar({
   radarNeedsActionCount = null,
   releaseEnabled = false,
   googleHubEnabled = false,
+  agentLoopEnabled = false,
   noteCounts,
   savedWipCount = 0,
   lastConflicts = null,
@@ -609,6 +613,7 @@ export function Sidebar({
             : null}
           {releaseEnabled ? renderNavItem('release', 'Release & Hotfix', Rocket) : null}
           {googleHubEnabled ? renderNavItem('google-hub', 'PO/PM Hub', Plug) : null}
+          {agentLoopEnabled ? renderNavItem('agent-loop', 'Agent Loop', Bot) : null}
         </div>
 
         {groupLabel('Hệ thống')}

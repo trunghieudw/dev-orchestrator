@@ -43,6 +43,15 @@ import type {
   SyncGoogleResultExecuteResponse,
   WorkspaceProviderBinding,
   WorkspaceProviderKind,
+  McpOrchestratorState,
+  McpOrchestratorConfigPatch,
+  McpReadyTasksResponse,
+  McpManagedWorktreeRecord,
+  McpInspectedWorktree,
+  PrepareMcpWorktreeResponse,
+  McpPendingLesson,
+  McpScheduleEntry,
+  McpClientConfigSnippet,
   UndraftStagingMrResult,
   DirectHandoffResult,
   EffectiveStgFreezeState,
@@ -1799,4 +1808,100 @@ export function errorText(error: unknown): string {
   }
   if (error instanceof Error) return error.message
   return 'Lỗi không xác định'
+}
+
+// ============================================================================
+// v1.5.0 Antigravity MCP Bridge, Worktree Scheduler & Self-Evolving Loop
+// ============================================================================
+
+export function getMcpConfig(): Promise<McpOrchestratorState> {
+  return request('/api/mcp/config')
+}
+
+export function putMcpConfig(patch: McpOrchestratorConfigPatch): Promise<McpOrchestratorState> {
+  return request('/api/mcp/config', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  })
+}
+
+export function getMcpReadyTasks(opts?: { refresh?: boolean }): Promise<McpReadyTasksResponse> {
+  const qs = opts?.refresh ? '?refresh=1' : ''
+  return request(`/api/mcp/tasks/ready${qs}`)
+}
+
+export function listMcpWorktrees(): Promise<{
+  managed: McpInspectedWorktree[]
+  records: McpManagedWorktreeRecord[]
+}> {
+  return request('/api/mcp/worktrees')
+}
+
+export function prepareMcpWorktree(body: {
+  taskId: string
+  repoId?: string
+  title?: string
+  baseRef?: string
+}): Promise<PrepareMcpWorktreeResponse> {
+  return request('/api/mcp/worktrees/prepare', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function cleanupMcpWorktree(
+  taskId: string,
+  repoId?: string,
+): Promise<{ ok: true; taskId: string; repoId: string; worktreePath: string; removed: boolean }> {
+  const qs = repoId ? `?repoId=${encodeURIComponent(repoId)}` : ''
+  return request(`/api/mcp/worktrees/${encodeURIComponent(taskId)}${qs}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getMcpPendingLessons(): Promise<{ lessons: McpPendingLesson[] }> {
+  return request('/api/mcp/lessons/pending')
+}
+
+export function approveMcpLesson(
+  id: string,
+): Promise<{ lesson: McpPendingLesson; note: { id: string; title: string } }> {
+  return request(`/api/mcp/lessons/${encodeURIComponent(id)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function dismissMcpLesson(id: string): Promise<McpPendingLesson> {
+  return request(`/api/mcp/lessons/${encodeURIComponent(id)}/dismiss`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function createMcpSchedule(body: {
+  taskId: string
+  scheduledAt?: string
+}): Promise<McpScheduleEntry> {
+  return request('/api/mcp/schedules', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function deleteMcpSchedule(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/mcp/schedules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function runMcpScheduleNow(id: string): Promise<McpScheduleEntry> {
+  return request(`/api/mcp/schedules/${encodeURIComponent(id)}/run-now`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export function getMcpClientConfigSnippet(): Promise<McpClientConfigSnippet> {
+  return request('/api/mcp/client-config-snippet')
 }
