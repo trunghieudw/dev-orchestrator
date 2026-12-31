@@ -1264,6 +1264,44 @@ describe('Demo Showcase Mode guard', { concurrency: false }, () => {
       const acDiff = drySyncJson.cellDiffs.find((c) => c.field === 'acNotes')
       assert.equal(acDiff?.nextValue.startsWith("'="), true)
       assert.equal(acDiff?.nextValue.includes('demo_fake_bearer_token_987654321'), false)
+
+      // v1.5.0 Antigravity MCP Bridge & Agent Loop Demo endpoints
+      const mcpCfgRes = await fetch(`${baseUrl}/api/mcp/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+      assert.equal(mcpCfgRes.status, 200)
+      const mcpReadyRes = await fetch(`${baseUrl}/api/mcp/tasks/ready`)
+      assert.equal(mcpReadyRes.status, 200)
+      const mcpReadyJson = (await mcpReadyRes.json()) as {
+        readyCount: number
+        autoSafeReadyCount: number
+        tasks: Array<{ taskId: string; dispatchEligibility: string }>
+      }
+      assert.equal(mcpReadyJson.readyCount, 3)
+      assert.equal(mcpReadyJson.autoSafeReadyCount, 1)
+      assert.equal(mcpReadyJson.tasks.find((t) => t.taskId === 'ACME-001')?.dispatchEligibility, 'auto_safe_ready')
+      assert.equal(mcpReadyJson.tasks.find((t) => t.taskId === 'ACME-003')?.dispatchEligibility, 'dor_blocked')
+
+      const mcpDorFail = await fetch(`${baseUrl}/api/mcp/worktrees/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: 'ACME-003' }),
+      })
+      assert.equal(mcpDorFail.status, 400)
+
+      const mcpNotesRes = await fetch(`${baseUrl}/api/mcp/notes/search`)
+      assert.equal(mcpNotesRes.status, 200)
+      const mcpLessonsRes = await fetch(`${baseUrl}/api/mcp/lessons/pending`)
+      assert.equal(mcpLessonsRes.status, 200)
+      const mcpLessonsJson = (await mcpLessonsRes.json()) as { lessons: Array<{ id: string }> }
+      assert.equal(mcpLessonsJson.lessons.length, 2)
+
+      const mcpSnippetRes = await fetch(`${baseUrl}/api/mcp/client-config-snippet`)
+      assert.equal(mcpSnippetRes.status, 200)
+      const mcpSnippetJson = (await mcpSnippetRes.json()) as { mcpServersJson: string }
+      assert.match(mcpSnippetJson.mcpServersJson, /"dev-orchestrator"/)
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))

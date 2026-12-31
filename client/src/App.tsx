@@ -13,6 +13,7 @@ import {
   getLastGitConflicts,
   getLeaderBoard,
   getLeaderCapabilities,
+  getMcpConfig,
   getMyTasks,
   getSchedulerStatus,
   getSetupStatus,
@@ -48,6 +49,7 @@ import { OverviewPage } from './components/OverviewPage'
 import { PinnedNotesStrip } from './components/PinnedNotesStrip'
 import { ReleaseHubPage } from './components/ReleaseHubPage'
 import { GoogleBridgePage } from './pages/GoogleBridgePage'
+import { OrchestratorHubPage } from './pages/OrchestratorHubPage'
 import { ReportSprintPage } from './components/ReportSprintPage'
 import { ShutdownCheckModal } from './components/ShutdownCheckModal'
 import { Sidebar, type AppView } from './components/Sidebar'
@@ -159,6 +161,7 @@ function AppContent() {
   const [leaderTriageCount, setLeaderTriageCount] = useState<number | null>(null)
   const [workflowEnabled, setWorkflowEnabled] = useState(false)
   const [googleHubEnabled, setGoogleHubEnabled] = useState(false)
+  const [agentLoopEnabled, setAgentLoopEnabled] = useState(false)
   const { summary: pipelineSummary } = usePipelineSummary(workflowEnabled)
   const [stgFreeze, setStgFreeze] = useState<EffectiveStgFreezeState | null>(null)
   const [releaseHubTab, setReleaseHubTab] = useState<'release-pack' | 'hotfix'>('release-pack')
@@ -515,6 +518,12 @@ function AppContent() {
         const gActive = Boolean(gRes.config.enabled && gRes.providerBinding.provider === 'google_workspace')
         setGoogleHubEnabled(gActive)
         setView((current) => (!gActive && current === 'google-hub' ? 'overview' : current))
+      }
+      const mcpRes = await getMcpConfig().catch(() => null)
+      if (mcpRes) {
+        const mActive = Boolean(mcpRes.enabled)
+        setAgentLoopEnabled(mActive)
+        setView((current) => (!mActive && current === 'agent-loop' ? 'overview' : current))
       }
     } catch {
       // Bỏ qua nếu server chưa khởi động xong.
@@ -1102,6 +1111,7 @@ function AppContent() {
             radarNeedsActionCount={pipelineSummary?.needsActionCount ?? null}
             releaseEnabled={workflowEnabled}
             googleHubEnabled={googleHubEnabled}
+            agentLoopEnabled={agentLoopEnabled}
             noteCounts={noteCounts}
             savedWipCount={wipSnapshots.length}
             lastConflicts={lastConflicts}
@@ -1305,6 +1315,24 @@ function AppContent() {
             onOpenSettings={() => {
               try {
                 localStorage.setItem('orchestrator-settings-tab', 'google')
+              } catch {
+                // Ignore storage errors
+              }
+              setView('settings')
+            }}
+          />
+        ) : view === 'agent-loop' && agentLoopEnabled ? (
+          <OrchestratorHubPage
+            reloadKey={reloadKey}
+            onNotify={notify}
+            onPlaybookApproved={(noteId) => {
+              void refreshNotes()
+              setSelectedNoteId(noteId)
+              setView('notes')
+            }}
+            onOpenSettings={() => {
+              try {
+                localStorage.setItem('orchestrator-settings-tab', 'mcp')
               } catch {
                 // Ignore storage errors
               }
@@ -1832,6 +1860,7 @@ function AppContent() {
         leaderEnabled={Boolean(leaderCapabilities?.effectiveEnabled)}
         releaseEnabled={workflowEnabled}
         googleHubEnabled={googleHubEnabled}
+        agentLoopEnabled={agentLoopEnabled}
         onClose={() => setPaletteOpen(false)}
         onNavigate={(next) => {
           if (next === 'daily') setDailySeed(null)

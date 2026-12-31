@@ -68,6 +68,16 @@ import {
 } from '../utils/google-bridge-config'
 import { sanitizeCloudPayload } from '../utils/cloud-sanitizer'
 import { evaluateGoogleTaskDoR } from '../utils/google-task-dor'
+import {
+  createDefaultMcpOrchestratorState,
+  mergeMcpOrchestratorConfig,
+  type McpOrchestratorConfigPatch,
+  type McpOrchestratorState,
+} from '../utils/mcp-orchestrator-config'
+import {
+  assertNoForbiddenAutonomousAction,
+  buildWorktreeBranchName,
+} from '../services/worktree-runner.service'
 import { formatSheetA1Cell } from '../connectors/google-workspace.connector'
 import { buildBranchSlug } from '../utils/slugify'
 import type { ReleaseManifestRecord } from '../services/release-manifest.service'
@@ -332,6 +342,91 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
     workspaceRootHash: 'demo-workspace-hash',
     provider: 'atlassian',
     updatedAt: new Date().toISOString(),
+  }
+  let demoMcpState: McpOrchestratorState = {
+    ...createDefaultMcpOrchestratorState(),
+    enabled: false,
+    autoSyncReportToSheets: false,
+    allowedAutoSafe: true,
+    worktrees: [
+      {
+        taskId: 'ACME-001',
+        repoId: 'be',
+        repoName: 'demo-repo',
+        repoPath: '<USER_HOME>/projects/demo-repo',
+        worktreePath: '<USER_HOME>/.dev-orchestrator/worktrees/demo-repo/ACME-001',
+        branchName: 'feat/ACME-001-toi-uu-bo-nho-dem',
+        baseRef: 'origin/staging',
+        agentMode: 'auto-safe',
+        dispatchMode: 'auto_safe_ready',
+        createdAt: new Date(Date.now() - 45 * 60_000).toISOString(),
+        lastReportedAt: null,
+      },
+    ],
+    schedules: [
+      {
+        id: 'sched-demo-1',
+        taskId: 'ACME-002',
+        scheduledAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+        enabled: true,
+        status: 'scheduled',
+        missingFields: [],
+        lastRunAt: null,
+        worktreePath: null,
+        branchName: null,
+        message: 'Chờ tới giờ hẹn chuẩn bị Task Pack & Worktree cô lập.',
+        createdAt: new Date(Date.now() - 20 * 60_000).toISOString(),
+      },
+    ],
+    pendingLessons: [
+      {
+        id: 'lesson-demo-1',
+        taskId: 'ACME-001',
+        title: 'Luôn dùng writeJsonAtomic + withFileLock khi cập nhật index cục bộ',
+        body: 'Khi agent chạy song song trong worktree, ghi JSON trực tiếp không khóa dễ gây cắt file trên Windows. Dùng withFileLock + writeJsonAtomic giúp an toàn 100%.',
+        tags: ['playbook', 'storage', 'windows'],
+        verificationStatus: 'PASS',
+        testsPassed: 636,
+        testsTotal: 636,
+        zeroLeakPassed: true,
+        commitSha: 'a1b2c3d4e5f6',
+        proposedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+        status: 'pending',
+        approvedNoteId: null,
+      },
+      {
+        id: 'lesson-demo-2',
+        taskId: 'ACME-004',
+        title: 'Lọc secret 2 vòng + tiền tố RAW trước khi ghi Google Sheets',
+        body: 'Chạy redactText trước, kiểm tra lại residual secrets và gắn dấu nháy đơn cho chuỗi bắt đầu bằng =, +, -, @ giúp tránh Formula Injection hoàn toàn.',
+        tags: ['security', 'cloud-sanitizer'],
+        verificationStatus: 'PASS',
+        testsPassed: 636,
+        testsTotal: 636,
+        zeroLeakPassed: true,
+        commitSha: 'f6e5d4c3b2a1',
+        proposedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+        status: 'pending',
+        approvedNoteId: null,
+      },
+    ],
+    lastReports: [
+      {
+        id: 'rpt-demo-1',
+        taskId: 'ACME-004',
+        commitSha: 'f6e5d4c3b2a1',
+        prUrl: 'https://github.com/example/demo-repo/pull/18',
+        testsPassed: 636,
+        testsTotal: 636,
+        zeroLeakPassed: true,
+        verificationStatus: 'PASS',
+        summary: 'Đã lọc sạch Bearer token & chạy đủ 4 cổng kiểm chứng trên worktree cô lập.',
+        sheetSyncStatus: 'preview_only',
+        sheetSyncDetail: 'Đã kiểm lọc qua Cloud Sanitizer (autoSyncReportToSheets đang tắt).',
+        redactedCount: 1,
+        reportedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+      },
+    ],
   }
   const demoPulledSpecs = new Set<string>()
   const demoGoogleBacklogRows = [
@@ -5949,6 +6044,491 @@ export function createDemoMiddleware(options?: { runtimeMode?: 'single-server' |
         ],
         warnings: [],
         redactedCount,
+      })
+      return
+    }
+
+    // ========================================================================
+    // v1.5.0 Antigravity MCP Bridge, Worktree Scheduler & Self-Evolving Loop
+    // ========================================================================
+    if (method === 'GET' && p === '/mcp/config') {
+      res.json(demoMcpState)
+      return
+    }
+    if (method === 'PUT' && p === '/mcp/config') {
+      const patch = (req.body ?? {}) as McpOrchestratorConfigPatch
+      demoMcpState = mergeMcpOrchestratorConfig(demoMcpState, patch)
+      res.json(demoMcpState)
+      return
+    }
+    if (method === 'GET' && p === '/mcp/tasks/ready') {
+      if (demoProviderBinding.provider !== 'google_workspace') {
+        res.json({
+          enabled: demoMcpState.enabled,
+          provider: demoProviderBinding.provider,
+          totalCount: 0,
+          readyCount: 0,
+          autoSafeReadyCount: 0,
+          tasks: [],
+          note: 'Workspace hiện tại đang gắn Atlassian Provider — chuyển sang Google Workspace Bridge hoặc bật Demo Google Backlog để xem task Ready.',
+        })
+        return
+      }
+      const mapped = demoGoogleBacklogRows.map((row) => {
+        const dor = evaluateGoogleTaskDoR({
+          taskId: row.taskId,
+          title: row.title,
+          status: row.status,
+          acNotes: row.acNotes,
+          dorFields: { agentMode: row.agentMode },
+        })
+        const dispatchEligibility = !dor.dorPassed
+          ? 'dor_blocked'
+          : dor.extracted.agentMode === 'auto-safe' && demoMcpState.allowedAutoSafe
+            ? 'auto_safe_ready'
+            : 'manual_1click_only'
+        return {
+          taskId: row.taskId,
+          title: row.title,
+          status: row.status,
+          priorityScore: row.priorityScore,
+          branchPrTag: row.branchPrTag,
+          originKind: 'google_workspace' as const,
+          agentMode: dor.extracted.agentMode,
+          dor,
+          dispatchEligibility,
+        }
+      })
+      const ready = mapped.filter((t) => t.status.toLowerCase() === 'ready')
+      res.json({
+        enabled: demoMcpState.enabled,
+        provider: demoProviderBinding.provider,
+        totalCount: mapped.length,
+        readyCount: ready.length,
+        autoSafeReadyCount: ready.filter((t) => t.dispatchEligibility === 'auto_safe_ready').length,
+        tasks: mapped,
+      })
+      return
+    }
+    const demoMcpCtxMatch = p.match(/^\/mcp\/tasks\/([^/]+)\/context$/)
+    if (method === 'GET' && demoMcpCtxMatch) {
+      const taskId = decodeURIComponent(demoMcpCtxMatch[1]!).trim().toUpperCase()
+      const row = demoGoogleBacklogRows.find((r) => r.taskId === taskId)
+      const dor = row
+        ? evaluateGoogleTaskDoR({
+            taskId: row.taskId,
+            title: row.title,
+            status: row.status,
+            acNotes: row.acNotes,
+            dorFields: { agentMode: row.agentMode },
+          })
+        : null
+      const dispatchEligibility = !dor?.dorPassed
+        ? 'dor_blocked'
+        : dor.extracted.agentMode === 'auto-safe' && demoMcpState.allowedAutoSafe
+          ? 'auto_safe_ready'
+          : 'manual_1click_only'
+      res.json({
+        taskId,
+        folderKey: taskId,
+        provider: demoProviderBinding.provider,
+        dor,
+        agentMode: dor?.extracted.agentMode ?? null,
+        dispatchEligibility,
+        autoDispatchEligible: dispatchEligibility === 'auto_safe_ready',
+        specMarkdown: row ? `# [${taskId}] ${row.title}\n\n${redactText(row.acNotes)}` : null,
+        handoverMarkdown: null,
+        relatedContextMarkdown: null,
+        repos: fx.setupStatus.repos,
+        existingWorktrees: demoMcpState.worktrees.filter((w) => w.taskId === taskId),
+      })
+      return
+    }
+    if (method === 'GET' && p === '/mcp/worktrees') {
+      res.json({
+        managed: demoMcpState.worktrees.map((w) => ({
+          path: w.worktreePath,
+          branch: w.branchName,
+          headSha: 'a1b2c3d4e5f6',
+          repoId: w.repoId,
+          repoName: w.repoName,
+          repoPath: w.repoPath,
+          isMainWorktree: false,
+          isManaged: true,
+          taskId: w.taskId,
+          dirty: false,
+          dirtyFiles: [],
+        })),
+        records: demoMcpState.worktrees,
+      })
+      return
+    }
+    if (method === 'POST' && p === '/mcp/worktrees/prepare') {
+      const body = (req.body ?? {}) as { taskId?: string; title?: string; baseRef?: string }
+      const taskId = String(body.taskId ?? '').trim().toUpperCase()
+      if (!taskId || /\.\.|\/|\\|\s/.test(taskId)) {
+        res.status(400).json({ error: 'taskId không hợp lệ', code: 'INVALID_TASK_ID', status: 400 })
+        return
+      }
+      const row = demoGoogleBacklogRows.find((r) => r.taskId === taskId)
+      const dor = row
+        ? evaluateGoogleTaskDoR({
+            taskId: row.taskId,
+            title: row.title,
+            status: row.status,
+            acNotes: row.acNotes,
+            dorFields: { agentMode: row.agentMode },
+          })
+        : null
+      if (!dor?.dorPassed) {
+        res.status(400).json({
+          error: `DOR_GATE_FAILED: Task ${taskId} chưa đạt đủ 4/4 trường DoR.`,
+          code: 'DOR_GATE_FAILED',
+          detail: { missingFields: dor?.missingFields ?? ['objectiveAndNonScope'] },
+          status: 400,
+        })
+        return
+      }
+      const branchName = buildWorktreeBranchName(taskId, body.title || row?.title || taskId)
+      const worktreePath = `<USER_HOME>/.dev-orchestrator/worktrees/demo-repo/${taskId}`
+      const dispatchMode =
+        dor.extracted.agentMode === 'auto-safe' && demoMcpState.allowedAutoSafe
+          ? ('auto_safe_ready' as const)
+          : ('supervised_1click_only' as const)
+      const rec = {
+        taskId,
+        repoId: 'be',
+        repoName: 'demo-repo',
+        repoPath: '<USER_HOME>/projects/demo-repo',
+        worktreePath,
+        branchName,
+        baseRef: body.baseRef?.trim() || 'origin/staging',
+        agentMode: dor.extracted.agentMode,
+        dispatchMode,
+        createdAt: new Date().toISOString(),
+        lastReportedAt: null,
+      }
+      demoMcpState = {
+        ...demoMcpState,
+        worktrees: [rec, ...demoMcpState.worktrees.filter((w) => w.taskId !== taskId)],
+      }
+      const runtimeHints = {
+        recommendedPort: 0 as const,
+        demoMode: true as const,
+        isolatedHomeDir: `${worktreePath}/.tmp-demo-home`,
+        envCommandHint: `PORT=0 DEV_ORCHESTRATOR_DEMO_MODE=true DEV_ORCHESTRATOR_HOME="${worktreePath}/.tmp-demo-home"`,
+      }
+      res.json({
+        ...rec,
+        reused: false,
+        runtimeHints,
+        autoDispatchAllowed: dispatchMode === 'auto_safe_ready',
+        dor,
+        dispatchPrompt: `Thực thi ${taskId} trong worktree cô lập ${worktreePath} (${branchName}) với ${runtimeHints.envCommandHint}`,
+      })
+      return
+    }
+    const demoMcpDeleteWtMatch = p.match(/^\/mcp\/worktrees\/([^/]+)$/)
+    if (method === 'DELETE' && demoMcpDeleteWtMatch) {
+      const taskId = decodeURIComponent(demoMcpDeleteWtMatch[1]!).trim().toUpperCase()
+      demoMcpState = {
+        ...demoMcpState,
+        worktrees: demoMcpState.worktrees.filter((w) => w.taskId !== taskId),
+      }
+      res.json({
+        ok: true,
+        taskId,
+        repoId: 'be',
+        worktreePath: `<USER_HOME>/.dev-orchestrator/worktrees/demo-repo/${taskId}`,
+        removed: true,
+      })
+      return
+    }
+    const demoMcpReportMatch = p.match(/^\/mcp\/tasks\/([^/]+)\/report$/)
+    if (method === 'POST' && demoMcpReportMatch) {
+      const taskId = decodeURIComponent(demoMcpReportMatch[1]!).trim().toUpperCase()
+      const body = (req.body ?? {}) as {
+        commitSha?: string
+        prUrl?: string | null
+        testsPassed?: number
+        testsTotal?: number
+        zeroLeakPassed?: boolean
+        verificationStatus?: 'PASS' | 'PARTIAL' | 'BLOCKED'
+        summary?: string
+      }
+      assertNoForbiddenAutonomousAction(body.summary ?? '')
+      const san = sanitizeCloudPayload(body.summary ?? '', {
+        runtimeSecrets: [],
+        strictBlockOnResidualSecret: true,
+        sheetCells: true,
+      })
+      const report = {
+        id: `rpt-demo-${Date.now().toString(36)}`,
+        taskId,
+        commitSha: (body.commitSha || 'abc1234').trim(),
+        prUrl: body.prUrl ?? null,
+        testsPassed: body.testsPassed ?? 0,
+        testsTotal: body.testsTotal ?? 0,
+        zeroLeakPassed: Boolean(body.zeroLeakPassed),
+        verificationStatus: body.verificationStatus ?? 'PASS',
+        summary: san.sanitized,
+        sheetSyncStatus:
+          demoProviderBinding.provider === 'google_workspace' && demoMcpState.autoSyncReportToSheets
+            ? ('synced' as const)
+            : ('preview_only' as const),
+        sheetSyncDetail: 'Demo Mode sanitized report',
+        redactedCount: san.redactedCount,
+        reportedAt: new Date().toISOString(),
+      }
+      demoMcpState = {
+        ...demoMcpState,
+        lastReports: [report, ...demoMcpState.lastReports],
+      }
+      res.json({ report, syncResponse: null })
+      return
+    }
+    if (method === 'GET' && p === '/mcp/notes/search') {
+      const q = (typeof req.query.q === 'string' ? req.query.q : '').trim()
+      const safeNotes = demoNotes.filter((n) => {
+        if ((n.secretWarnings?.length ?? 0) > 0) return false
+        if (n.sensitiveRedacted || (n as { sensitive?: boolean }).sensitive === true) return false
+        if (n.kind === 'leader_private') return false
+        return true
+      })
+      const matched = q ? safeNotes.filter((n) => matchSearchDocument(buildNoteSearchDocument(n), q)) : safeNotes
+      res.json({
+        notes: matched.map((n) => ({
+          id: n.id,
+          title: n.title,
+          body: n.body,
+          scope: n.scope,
+          kind: n.kind,
+          tags: n.tags,
+          linkedIssueKey: n.linkedIssueKey,
+          updatedAt: n.updatedAt,
+        })),
+      })
+      return
+    }
+    if (method === 'GET' && p === '/mcp/lessons/pending') {
+      res.json({ lessons: demoMcpState.pendingLessons })
+      return
+    }
+    if (method === 'POST' && p === '/mcp/lessons/propose') {
+      const body = (req.body ?? {}) as {
+        taskId?: string
+        title?: string
+        body?: string
+        tags?: string[]
+        verificationStatus?: 'PASS' | 'PARTIAL' | 'BLOCKED'
+        testsPassed?: number
+        testsTotal?: number
+        zeroLeakPassed?: boolean
+        commitSha?: string
+      }
+      if (
+        body.verificationStatus !== 'PASS' ||
+        !body.zeroLeakPassed ||
+        !body.testsTotal ||
+        (body.testsPassed ?? 0) < body.testsTotal
+      ) {
+        res.status(400).json({
+          error: 'LESSON_GATE_REJECTED: Chỉ nhận đề xuất khi PASS 100% test & verify:zero-leak.',
+          code: 'LESSON_GATE_REJECTED',
+          status: 400,
+        })
+        return
+      }
+      const lesson = {
+        id: `lesson-demo-${Date.now().toString(36)}`,
+        taskId: String(body.taskId ?? '').trim().toUpperCase(),
+        title: String(body.title ?? '').trim(),
+        body: String(body.body ?? '').trim(),
+        tags: body.tags ?? ['lesson-learned'],
+        verificationStatus: 'PASS' as const,
+        testsPassed: body.testsPassed ?? 1,
+        testsTotal: body.testsTotal,
+        zeroLeakPassed: true as const,
+        commitSha: (body.commitSha ?? 'abc1234').trim(),
+        proposedAt: new Date().toISOString(),
+        status: 'pending' as const,
+        approvedNoteId: null,
+      }
+      demoMcpState = {
+        ...demoMcpState,
+        pendingLessons: [lesson, ...demoMcpState.pendingLessons],
+      }
+      res.json(lesson)
+      return
+    }
+    const demoLessonApproveMatch = p.match(/^\/mcp\/lessons\/([^/]+)\/approve$/)
+    if (method === 'POST' && demoLessonApproveMatch) {
+      const id = decodeURIComponent(demoLessonApproveMatch[1]!)
+      const target = demoMcpState.pendingLessons.find((l) => l.id === id)
+      if (!target) {
+        res.status(404).json({ error: 'Không thấy bài học', status: 404 })
+        return
+      }
+      const nowIso = new Date().toISOString()
+      const createdNote: NoteView = {
+        id: `note-playbook-${Date.now().toString(36)}`,
+        title: target.title,
+        body: target.body,
+        category: 'tech',
+        status: 'todo',
+        scope: 'playbook',
+        kind: 'note',
+        pinned: false,
+        linkedIssueKey: target.taskId,
+        targetMemberUsername: null,
+        tags: target.tags,
+        checklist: [],
+        trackedSeconds: 0,
+        runningSince: null,
+        remindAt: null,
+        reminderFired: false,
+        targetDate: fx.today,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: null,
+        loggedToWorklog: false,
+        queuedForWorklog: false,
+        sortOrder: -demoNotes.length,
+        archived: false,
+        gitContext: null,
+        debugRecipe: null,
+        secretWarnings: [],
+        sensitiveRedacted: false,
+        mdRelativePath: null,
+        overdueDays: 0,
+        displaySeconds: 0,
+        running: false,
+      }
+      demoNotes = [createdNote, ...demoNotes]
+      const updated = { ...target, status: 'approved' as const, approvedNoteId: createdNote.id }
+      demoMcpState = {
+        ...demoMcpState,
+        pendingLessons: demoMcpState.pendingLessons.map((l) => (l.id === id ? updated : l)),
+      }
+      res.json({ lesson: updated, note: createdNote })
+      return
+    }
+    const demoLessonDismissMatch = p.match(/^\/mcp\/lessons\/([^/]+)\/dismiss$/)
+    if (method === 'POST' && demoLessonDismissMatch) {
+      const id = decodeURIComponent(demoLessonDismissMatch[1]!)
+      const target = demoMcpState.pendingLessons.find((l) => l.id === id)
+      if (!target) {
+        res.status(404).json({ error: 'Không thấy bài học', status: 404 })
+        return
+      }
+      const updated = { ...target, status: 'dismissed' as const }
+      demoMcpState = {
+        ...demoMcpState,
+        pendingLessons: demoMcpState.pendingLessons.map((l) => (l.id === id ? updated : l)),
+      }
+      res.json(updated)
+      return
+    }
+    if (method === 'POST' && p === '/mcp/schedules') {
+      const body = (req.body ?? {}) as { taskId?: string; scheduledAt?: string }
+      const entry = {
+        id: `sched-demo-${Date.now().toString(36)}`,
+        taskId: String(body.taskId ?? 'ACME-001').trim().toUpperCase(),
+        scheduledAt: body.scheduledAt || new Date().toISOString(),
+        enabled: true,
+        status: 'scheduled' as const,
+        missingFields: [],
+        lastRunAt: null,
+        worktreePath: null,
+        branchName: null,
+        message: 'Đã lên lịch chuẩn bị.',
+        createdAt: new Date().toISOString(),
+      }
+      demoMcpState = {
+        ...demoMcpState,
+        schedules: [entry, ...demoMcpState.schedules],
+      }
+      res.json(entry)
+      return
+    }
+    const demoSchedDeleteMatch = p.match(/^\/mcp\/schedules\/([^/]+)$/)
+    if (method === 'DELETE' && demoSchedDeleteMatch) {
+      const id = decodeURIComponent(demoSchedDeleteMatch[1]!)
+      demoMcpState = {
+        ...demoMcpState,
+        schedules: demoMcpState.schedules.filter((s) => s.id !== id),
+      }
+      res.json({ ok: true })
+      return
+    }
+    const demoSchedRunMatch = p.match(/^\/mcp\/schedules\/([^/]+)\/run-now$/)
+    if (method === 'POST' && demoSchedRunMatch) {
+      const id = decodeURIComponent(demoSchedRunMatch[1]!)
+      const target = demoMcpState.schedules.find((s) => s.id === id)
+      if (!target) {
+        res.status(404).json({ error: 'Không thấy lịch hẹn', status: 404 })
+        return
+      }
+      const row = demoGoogleBacklogRows.find((r) => r.taskId === target.taskId)
+      const dor = row
+        ? evaluateGoogleTaskDoR({
+            taskId: row.taskId,
+            title: row.title,
+            status: row.status,
+            acNotes: row.acNotes,
+            dorFields: { agentMode: row.agentMode },
+          })
+        : null
+      const nowIso = new Date().toISOString()
+      const updated = dor?.dorPassed
+        ? {
+            ...target,
+            status: 'ready_for_dispatch' as const,
+            missingFields: [],
+            lastRunAt: nowIso,
+            worktreePath: `<USER_HOME>/.dev-orchestrator/worktrees/demo-repo/${target.taskId}`,
+            branchName: buildWorktreeBranchName(target.taskId, row?.title || target.taskId),
+            message: `Ready for Dispatch (${dor.extracted.agentMode === 'auto-safe' ? 'auto-safe' : 'supervised'})`,
+          }
+        : {
+            ...target,
+            status: 'dor_blocked' as const,
+            missingFields: dor?.missingFields ?? ['targetFilesOrModules', 'acceptanceCriteriaAndEdgeCases'],
+            lastRunAt: nowIso,
+            worktreePath: null,
+            branchName: null,
+            message: `DOR_GATE_FAILED: Thiếu ${(dor?.missingFields ?? []).join(', ')}`,
+          }
+      demoMcpState = {
+        ...demoMcpState,
+        schedules: demoMcpState.schedules.map((s) => (s.id === id ? updated : s)),
+      }
+      res.json(updated)
+      return
+    }
+    if (method === 'GET' && p === '/mcp/client-config-snippet') {
+      const entryPath = '<APP_INSTALL_DIR>/resources/mcp/mcp-server.cjs'
+      const mcpServersJson = `${JSON.stringify(
+        {
+          mcpServers: {
+            'dev-orchestrator': {
+              command: 'node',
+              args: [entryPath],
+              env: {
+                DEV_ORCHESTRATOR_URL: 'http://127.0.0.1:3456',
+              },
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`
+      res.json({
+        entryPath,
+        command: 'node',
+        args: [entryPath],
+        env: { DEV_ORCHESTRATOR_URL: 'http://127.0.0.1:3456' },
+        mcpServersJson,
       })
       return
     }

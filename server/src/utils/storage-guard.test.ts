@@ -256,4 +256,26 @@ describe('storage-guard', () => {
       (err: unknown) => err instanceof SchemaVersionTooNewError && err.code === 'SCHEMA_VERSION_TOO_NEW',
     )
   })
+
+  it('registers mcp-orchestrator.json at schemaVersion=1 and blocks schemaVersion=2', () => {
+    assert.equal(SUPPORTED_SCHEMA_VERSIONS['mcp-orchestrator.json'], 1)
+    const home = makeTempHome()
+    fs.writeFileSync(
+      path.join(home, 'data', 'mcp-orchestrator.json'),
+      JSON.stringify({ schemaVersion: 1, enabled: false }),
+      'utf8',
+    )
+    assert.equal(auditStorageSchemas(home).ok, true)
+
+    fs.writeFileSync(
+      path.join(home, 'data', 'mcp-orchestrator.json'),
+      JSON.stringify({ schemaVersion: 2, enabled: true }),
+      'utf8',
+    )
+    assert.equal(auditStorageSchemas(home).ok, false)
+    assert.throws(
+      () => assertSchemaNotNewer({ schemaVersion: 2 }, 'mcp-orchestrator.json'),
+      (err: unknown) => err instanceof SchemaVersionTooNewError && err.code === 'SCHEMA_VERSION_TOO_NEW',
+    )
+  })
 })

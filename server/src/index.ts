@@ -2,6 +2,7 @@ import path from 'node:path'
 import { createApp } from './app'
 import { getConfig, resolveAppHomeDir } from './config'
 import { jiraSyncService } from './services/jira-sync.service'
+import { mcpOrchestratorService } from './services/mcp-orchestrator.service'
 import { taskPipelineService } from './services/task-pipeline.service'
 import { startScheduler } from './services/scheduler.service'
 import { getBuildInfo } from './utils/build-info'
@@ -34,6 +35,7 @@ if (storageGuard.ok) {
   // Tự bỏ qua khi Demo Mode, khi tắt trong cấu hình hoặc khi chưa có JIRA_PAT.
   jiraSyncService.start()
   taskPipelineService.start()
+  mcpOrchestratorService.startScheduler()
 } else {
   recordDiagnosticLog(
     'warn',
@@ -61,3 +63,20 @@ server.on('error', (error: NodeJS.ErrnoException) => {
   console.error(`[Dev Orchestrator] Lỗi khởi động server: ${error.message}`)
   process.exit(1)
 })
+
+let shuttingDown = false
+function handleShutdownSignal(): void {
+  if (shuttingDown) return
+  shuttingDown = true
+  mcpOrchestratorService.stopScheduler()
+  taskPipelineService.stop()
+  const forceTimer = setTimeout(() => process.exit(0), 2000)
+  if (typeof forceTimer.unref === 'function') forceTimer.unref()
+  server.close(() => {
+    clearTimeout(forceTimer)
+    process.exit(0)
+  })
+}
+
+process.once('SIGINT', handleShutdownSignal)
+process.once('SIGTERM', handleShutdownSignal)

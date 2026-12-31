@@ -34,6 +34,7 @@ import { releaseRouter } from './routes/release.route'
 import { hotfixRouter } from './routes/hotfix.route'
 import { pipelineRouter } from './routes/pipeline.route'
 import { googleBridgeRouter, workspaceProvidersRouter } from './routes/google-bridge.route'
+import { mcpRouter } from './routes/mcp.route'
 
 export type CreateAppOptions = {
   clientDistDir?: string
@@ -273,6 +274,7 @@ export function createApp(options?: CreateAppOptions): {
   app.use('/api/pipeline', pipelineRouter)
   app.use('/api/google-bridge', googleBridgeRouter)
   app.use('/api/workspace-providers', workspaceProvidersRouter)
+  app.use('/api/mcp', mcpRouter)
   app.use('/api/events', eventsRouter)
   app.use('/api/sync', syncRouter)
 

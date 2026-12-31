@@ -3418,3 +3418,160 @@ export type SyncGoogleResultExecuteResponse = {
   warnings: string[]
   redactedCount: number
 }
+
+// ============================================================================
+// v1.5.0 Antigravity MCP Bridge, Worktree Scheduler & Self-Evolving Loop
+// ============================================================================
+
+export type McpScheduleStatus =
+  | 'scheduled'
+  | 'ready_for_dispatch'
+  | 'dor_blocked'
+  | 'completed'
+  | 'error'
+
+export type McpScheduleEntry = {
+  id: string
+  taskId: string
+  scheduledAt: string
+  enabled: boolean
+  status: McpScheduleStatus
+  missingFields: string[]
+  lastRunAt: string | null
+  worktreePath: string | null
+  branchName: string | null
+  message: string | null
+  createdAt: string
+}
+
+export type McpManagedWorktreeRecord = {
+  taskId: string
+  repoId: string
+  repoName: string
+  repoPath: string
+  worktreePath: string
+  branchName: string
+  baseRef: string
+  agentMode: GoogleAgentMode | null
+  dispatchMode: 'auto_safe_ready' | 'supervised_1click_only'
+  createdAt: string
+  lastReportedAt: string | null
+}
+
+export type McpInspectedWorktree = {
+  path: string
+  branch: string | null
+  headSha: string | null
+  repoId: string
+  repoName: string
+  repoPath: string
+  isMainWorktree: boolean
+  isManaged: boolean
+  taskId: string | null
+  dirty: boolean
+  dirtyFiles: string[]
+}
+
+export type McpPendingLesson = {
+  id: string
+  taskId: string
+  title: string
+  body: string
+  tags: string[]
+  verificationStatus: 'PASS'
+  testsPassed: number
+  testsTotal: number
+  zeroLeakPassed: true
+  commitSha: string
+  proposedAt: string
+  status: 'pending' | 'approved' | 'dismissed'
+  approvedNoteId: string | null
+}
+
+export type McpTaskReportRecord = {
+  id: string
+  taskId: string
+  commitSha: string
+  prUrl: string | null
+  testsPassed: number
+  testsTotal: number
+  zeroLeakPassed: boolean
+  verificationStatus: 'PASS' | 'PARTIAL' | 'BLOCKED'
+  summary: string
+  sheetSyncStatus: 'not_requested' | 'preview_only' | 'synced' | 'blocked' | 'failed'
+  sheetSyncDetail: string | null
+  redactedCount: number
+  reportedAt: string
+}
+
+export type McpOrchestratorState = {
+  schemaVersion: 1
+  enabled: boolean
+  autoSyncReportToSheets: boolean
+  worktreeBaseDir: string
+  allowedAutoSafe: boolean
+  schedules: McpScheduleEntry[]
+  worktrees: McpManagedWorktreeRecord[]
+  pendingLessons: McpPendingLesson[]
+  lastReports: McpTaskReportRecord[]
+  updatedAt?: string
+}
+
+export type McpOrchestratorConfigPatch = {
+  enabled?: boolean
+  autoSyncReportToSheets?: boolean
+  worktreeBaseDir?: string
+  allowedAutoSafe?: boolean
+}
+
+export type McpReadyTaskItem = {
+  taskId: string
+  title: string
+  status: string
+  priorityScore: number | null
+  branchPrTag: string
+  originKind: 'google_workspace' | 'local'
+  agentMode: GoogleAgentMode | null
+  dor: GoogleTaskDoREvaluation
+  dispatchEligibility: 'auto_safe_ready' | 'manual_1click_only' | 'dor_blocked'
+}
+
+export type McpReadyTasksResponse = {
+  enabled: boolean
+  provider: WorkspaceProviderKind
+  totalCount: number
+  readyCount: number
+  autoSafeReadyCount: number
+  tasks: McpReadyTaskItem[]
+  note?: string
+}
+
+export type PrepareMcpWorktreeResponse = {
+  taskId: string
+  repoId: string
+  repoName: string
+  repoPath: string
+  worktreePath: string
+  branchName: string
+  baseRef: string
+  reused: boolean
+  runtimeHints: {
+    recommendedPort: 0
+    demoMode: true
+    isolatedHomeDir: string
+    envCommandHint: string
+  }
+  agentMode: GoogleAgentMode | null
+  dispatchMode: 'auto_safe_ready' | 'supervised_1click_only'
+  autoDispatchAllowed: boolean
+  dor: GoogleTaskDoREvaluation
+  dispatchPrompt: string
+}
+
+export type McpClientConfigSnippet = {
+  entryPath: string
+  command: string
+  args: string[]
+  env: Record<string, string>
+  mcpServersJson: string
+}
