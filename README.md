@@ -23,7 +23,7 @@
   <a href="https://github.com/trunghieudw/dev-orchestrator/releases/latest">
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4.svg" alt="Platform: Windows x64" />
   </a>
-  <img src="https://img.shields.io/badge/Tests-612%20passing-166534.svg" alt="Tests: 612 passing" />
+  <img src="https://img.shields.io/badge/Tests-645%20passing-166534.svg" alt="Tests: 645 passing" />
   <img src="https://img.shields.io/badge/Mode-Local--First-1D8BF1.svg" alt="Local-First" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-111111.svg" alt="Zero Telemetry" />
 </p>
@@ -143,15 +143,32 @@ On first launch, **Welcome Onboarding** walks you through connecting Jira Data C
 
 ---
 
+## Connection Paths (Opt-In Progressive Disclosure)
+
+All advanced workflows (`Quy trình Enterprise`, `Google Bridge`, and `Agent Loop & MCP`) are **100% opt-in** and disabled by default so the core developer flow stays fast and distraction-free:
+
+- **Path 0 — Demo Mode:** Instant local preview (`npm run demo:start`) with clean `ACME-*` fixtures and zero credentials required.
+- **Path 1 — Core Developer:** Jira DC PAT + Confluence PAT + Git Repos & `Repo & AI Runtime` ([01-core-atlassian-git.md](./docs/guides/01-core-atlassian-git.md)).
+- **Path 2 — Tech Lead:** `Leader Mode` (`Team Hub` workload, BA Triage, 9h Compliance, Standup/EOD Digest) ([02-leader-and-enterprise-gitlab.md](./docs/guides/02-leader-and-enterprise-gitlab.md)).
+- **Path 3 — Enterprise & GitLab (Opt-in):** `Quy trình Enterprise` (`-dev`/`-staging` guardrails, GitLab MR 5.6, `Release & Hotfix`, `Live Task Radar`) ([02-leader-and-enterprise-gitlab.md](./docs/guides/02-leader-and-enterprise-gitlab.md)).
+- **Path 4 — Google Bridge & Antigravity MCP (Opt-in):** OAuth 2.0 Desktop PKCE + DPAPI Vault + PO/PM Hub (Sheets/Docs) and local stdio MCP (`6 tools`, isolated worktrees, 1-click Lesson approval) ([03-google-bridge-oauth.md](./docs/guides/03-google-bridge-oauth.md), [04-antigravity-mcp-loop.md](./docs/guides/04-antigravity-mcp-loop.md)).
+
+---
+
 ## Documentation
 
 | Document | Audience | Purpose |
 |---|---|---|
-| [docs/install-guide.md](./docs/install-guide.md) | End Users & Colleagues | 1-page installation & onboarding guide (Windows `.exe`, `.cer`, PAT, SSO API Test, macOS) |
+| [docs/install-guide.md](./docs/install-guide.md) | End Users & Colleagues | 1-page installation, 5 Connection Paths selector, and `%USERPROFILE%\.dev-orchestrator\` layout |
+| [docs/guides/01-core-atlassian-git.md](./docs/guides/01-core-atlassian-git.md) | Developers | Core Atlassian PAT, Git Repos, `Repo & AI Runtime`, Task Pack `.ai/tasks/` |
+| [docs/guides/02-leader-and-enterprise-gitlab.md](./docs/guides/02-leader-and-enterprise-gitlab.md) | Tech Leads & Enterprise | Leader Mode, `Quy trình Enterprise`, `GITLAB_PAT`, `Release & Hotfix`, `Live Task Radar` |
+| [docs/guides/03-google-bridge-oauth.md](./docs/guides/03-google-bridge-oauth.md) | PO/PM & Solo Projects | Google Cloud Desktop OAuth PKCE, DPAPI Vault, Sheets/Docs mapping, `ADR-007` & Cloud Sanitizer |
+| [docs/guides/04-antigravity-mcp-loop.md](./docs/guides/04-antigravity-mcp-loop.md) | AI Agent Workflows | `Agent Loop & MCP` (6 tools), `mcpServers` JSON, isolated worktrees (`R-23`), Scheduler & Lesson Queue |
+| [docs/guides/05-troubleshooting.md](./docs/guides/05-troubleshooting.md) | Everyone | Quick error lookup table & Zero-Leak Diagnostics Bundle export |
 | [docs/documentation-map.md](./docs/documentation-map.md) | Everyone | Documentation map & source-of-truth hierarchy |
 | [docs/architecture.md](./docs/architecture.md) | Developers & Maintainers | Single-Server Mode, `%USERPROFILE%\.dev-orchestrator\`, services & build stamp |
 | [docs/development.md](./docs/development.md) | Contributors | Prerequisites, dev/prod modes, Clean Machine Testing, signing scripts |
-| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified `v1.2.5` (Stable) feature matrix & smoke-test results |
+| [docs/STATUS.md](./docs/STATUS.md) | Everyone | Verified feature matrix through `v1.5.0` & smoke-test status |
 | [DESIGN.md](./DESIGN.md) | UI Designers & Frontend Devs | Grok Monochrome Tonal Minimalism design contract |
 | [AGENTS.md](./AGENTS.md) | AI Coding Agents & Cursor | Engineering invariants, Zero-Leak rules, and required CI gates |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Contributors | Branching, Conventional Commits, and PR checklist |
