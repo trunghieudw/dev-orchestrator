@@ -9,6 +9,7 @@ const repoRoot = path.resolve(__dirname, '..')
 
 const resourcesRoot = path.join(repoRoot, 'desktop', 'resources')
 const serverOutDir = path.join(resourcesRoot, 'server')
+const mcpOutDir = path.join(resourcesRoot, 'mcp')
 const clientOutDir = path.join(resourcesRoot, 'client-dist')
 
 const clientDistSrc = path.join(repoRoot, 'client', 'dist')
@@ -23,11 +24,22 @@ if (!fs.existsSync(buildInfoSrc)) {
 
 fs.rmSync(resourcesRoot, { recursive: true, force: true })
 fs.mkdirSync(serverOutDir, { recursive: true })
+fs.mkdirSync(mcpOutDir, { recursive: true })
 fs.mkdirSync(clientOutDir, { recursive: true })
 
 await esbuild.build({
   entryPoints: [path.join(repoRoot, 'server', 'src', 'index.ts')],
   outfile: path.join(serverOutDir, 'index.cjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node20',
+  logLevel: 'info',
+})
+
+await esbuild.build({
+  entryPoints: [path.join(repoRoot, 'server', 'src', 'mcp', 'stdio-server.ts')],
+  outfile: path.join(mcpOutDir, 'mcp-server.cjs'),
   bundle: true,
   platform: 'node',
   format: 'cjs',

@@ -27,6 +27,7 @@ export const SUPPORTED_SCHEMA_VERSIONS: Record<string, number> = {
   'release-manifests.json': SUPPORTED_SCHEMA_VERSION,
   'google-bridge.json': SUPPORTED_SCHEMA_VERSION,
   'workspace-providers.json': SUPPORTED_SCHEMA_VERSION,
+  'mcp-orchestrator.json': SUPPORTED_SCHEMA_VERSION,
 }
 
 export type StorageSchemaConflict = {
