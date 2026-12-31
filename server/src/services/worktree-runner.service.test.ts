@@ -6,6 +6,8 @@ import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import {
   assertNoForbiddenAutonomousAction,
+  canonicalizePath,
+  isSameOrInsidePath,
   listManagedWorktrees,
   prepareIsolatedWorktree,
   removeCleanWorktree,
@@ -29,7 +31,7 @@ describe('worktree-runner.service (DO-030 / R-23)', () => {
   })
 
   function setupTempGitRepo(): { homeDir: string; repoDir: string; baseWorktreeDir: string } {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-runner-'))
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-runner-')))
     tempDirs.push(root)
     const homeDir = path.join(root, 'home')
     const repoDir = path.join(root, 'demo-repo')
@@ -133,5 +135,33 @@ describe('worktree-runner.service (DO-030 / R-23)', () => {
     assert.throws(() => assertNoForbiddenAutonomousAction('--force'), /FORBIDDEN_AUTONOMOUS_ACTION/)
     assert.throws(() => assertNoForbiddenAutonomousAction('git branch -D feat/x'), /FORBIDDEN_AUTONOMOUS_ACTION/)
     assert.throws(() => assertNoForbiddenAutonomousAction('gh pr merge 12'), /FORBIDDEN_AUTONOMOUS_ACTION/)
+  })
+
+  it('canonicalizePath và isSameOrInsidePath xử lý chuẩn đường dẫn chưa tồn tại, / vs \\, chữ hoa/thường và không báo giả prefix repo-other', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-canon-'))
+    tempDirs.push(root)
+    const repoDir = path.join(root, 'repo')
+    const siblingDir = path.join(root, 'repo-other')
+    fs.mkdirSync(repoDir, { recursive: true })
+    fs.mkdirSync(siblingDir, { recursive: true })
+
+    // Đích chưa tồn tại nằm trong thư mục cha tồn tại
+    const nonExistentInside = path.join(repoDir, '.worktrees', 'nested', 'ACME-001')
+    assert.equal(isSameOrInsidePath(nonExistentInside, repoDir), true)
+    assert.equal(isSameOrInsidePath(repoDir, repoDir), true)
+
+    // Không dương giả với prefix giống nhau (repo-other vs repo)
+    assert.equal(isSameOrInsidePath(path.join(siblingDir, 'ACME-001'), repoDir), false)
+
+    // Chuẩn hóa / vs \ và chữ hoa/thường ổ đĩa trên Windows
+    const forwardSlash = nonExistentInside.replace(/\\/g, '/')
+    assert.equal(isSameOrInsidePath(forwardSlash, repoDir), true)
+    if (process.platform === 'win32') {
+      const flippedDrive = /^[a-z]:/.test(forwardSlash)
+        ? `${forwardSlash[0]!.toUpperCase()}${forwardSlash.slice(1)}`
+        : `${forwardSlash[0]!.toLowerCase()}${forwardSlash.slice(1)}`
+      assert.equal(isSameOrInsidePath(flippedDrive, repoDir), true)
+      assert.equal(canonicalizePath(flippedDrive), canonicalizePath(nonExistentInside))
+    }
   })
 })

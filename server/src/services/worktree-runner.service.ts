@@ -91,18 +91,46 @@ function runGit(cwd: string, args: string[]): Promise<GitExecResult> {
   })
 }
 
-function normalizePathForCompare(p: string): string {
-  const resolved = path.resolve(p)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+export function canonicalizePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath)
+  const suffixParts: string[] = []
+  let probe = resolved
+
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe)
+    if (parent === probe) break
+    suffixParts.unshift(path.basename(probe))
+    probe = parent
+  }
+
+  let canonicalBase = probe
+  if (fs.existsSync(probe)) {
+    try {
+      canonicalBase = fs.realpathSync.native(probe)
+    } catch {
+      try {
+        canonicalBase = fs.realpathSync(probe)
+      } catch {
+        canonicalBase = probe
+      }
+    }
+  }
+
+  const joined = suffixParts.length > 0 ? path.join(canonicalBase, ...suffixParts) : canonicalBase
+  const normalized = path.normalize(joined)
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-export function isPathInsideOrEqual(candidate: string, parentDir: string): boolean {
-  const normCandidate = normalizePathForCompare(candidate)
-  const normParent = normalizePathForCompare(parentDir)
-  if (normCandidate === normParent) return true
-  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`
-  return normCandidate.startsWith(prefix)
+export function isSameOrInsidePath(candidate: string, parentDir: string): boolean {
+  const normCandidate = canonicalizePath(candidate)
+  const normParent = canonicalizePath(parentDir)
+  const rel = path.relative(normParent, normCandidate)
+  if (rel === '') return true
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false
+  return true
 }
+
+export const isPathInsideOrEqual = isSameOrInsidePath
 
 /**
  * Rào chắn DO-031 / DO-033: cấm cứng lệnh push main, force push, merge PR hoặc git branch -D.
@@ -250,7 +278,7 @@ export async function prepareIsolatedWorktree(input: {
   const targetWorktreePath = path.resolve(path.join(baseDir, repoFolder, taskId))
 
   // Cấm tạo worktree bên trong thư mục repo chính (cô lập tuyệt đối R-23)
-  if (isPathInsideOrEqual(targetWorktreePath, actualRepoRoot)) {
+  if (isSameOrInsidePath(targetWorktreePath, actualRepoRoot)) {
     throw new ApiError(
       400,
       'worktreeBaseDir không được nằm bên trong thư mục repository chính; phải đặt tại thư mục cô lập bên ngoài.',
@@ -267,7 +295,7 @@ export async function prepareIsolatedWorktree(input: {
   if (listRes.code === 0) {
     const existingList = parseWorktreePorcelain(listRes.stdout)
     const matchingPath = existingList.find(
-      (entry) => normalizePathForCompare(entry.worktreePath) === normalizePathForCompare(targetWorktreePath),
+      (entry) => canonicalizePath(entry.worktreePath) === canonicalizePath(targetWorktreePath),
     )
     if (matchingPath) {
       return {
@@ -349,8 +377,8 @@ export async function listManagedWorktrees(input?: {
     const parsed = parseWorktreePorcelain(listRes.stdout)
     for (const entry of parsed) {
       const wtAbs = path.resolve(entry.worktreePath)
-      const isMain = normalizePathForCompare(wtAbs) === normalizePathForCompare(actualRoot)
-      const isManaged = !isMain && isPathInsideOrEqual(wtAbs, baseDir)
+      const isMain = canonicalizePath(wtAbs) === canonicalizePath(actualRoot)
+      const isManaged = !isMain && isSameOrInsidePath(wtAbs, baseDir)
       if (!isManaged) continue
 
       let dirtyFiles: string[] = []
@@ -414,7 +442,7 @@ export async function removeCleanWorktree(input: {
   const repoFolder = sanitizeRepoDirName(repo.name, repo.id)
   const targetWorktreePath = path.resolve(path.join(baseDir, repoFolder, taskId))
 
-  if (normalizePathForCompare(targetWorktreePath) === normalizePathForCompare(actualRoot) || isPathInsideOrEqual(targetWorktreePath, actualRoot)) {
+  if (isSameOrInsidePath(targetWorktreePath, actualRoot)) {
     throw new ApiError(403, 'Từ chối xóa worktree nằm trong hoặc trùng với repository chính.')
   }
 
