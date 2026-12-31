@@ -1,6 +1,20 @@
 # Hướng dẫn cài đặt nhanh Dev Orchestrator (1 trang)
 
-Tài liệu cài đặt và thiết lập lần đầu cho đồng nghiệp — mất khoảng **3 phút** để cài xong và bắt đầu làm việc ngay trên máy cục bộ.
+Trang chủ onboarding giúp bạn cài đặt, chọn đúng **Đường kết nối** theo vai trò, và bắt đầu chạy trên máy cục bộ trong **3–5 phút**.
+
+---
+
+## Chọn nhanh Đường kết nối của bạn
+
+| Đường kết nối | Dành cho ai | Thời gian | Trạng thái kiểm chứng | Tài liệu chi tiết |
+|---|---|---|---|---|
+| **Đường 0 — Demo Mode** | Dùng thử nhanh không cần PAT/Jira thật | ~1 phút | **Stable** (dữ liệu mẫu `ACME-*`) | Chạy `npm run demo:start` hoặc xem [README.md](../README.md) |
+| **Đường 1 — Developer cơ bản** | Jira DC + Confluence + Git Repos + AI Runtime + Task Pack | ~3 phút | **Stable** (`v1.2.16` verified) | [01 — Core Atlassian, Git & AI Runtime](./guides/01-core-atlassian-git.md) |
+| **Đường 2 — Tech Lead** | Team Hub (`Leader Mode`), Capacity, Compliance 9h, Triage | ~5 phút | **Stable** (**ST-07** PASS trên Jira DC `9.17.5`) | [02 — Leader Mode & Enterprise GitLab](./guides/02-leader-and-enterprise-gitlab.md#1-leader-mode-team-hub) |
+| **Đường 3 — Enterprise & GitLab** | Git Guardrails (`-dev`/`-staging`), GitLab MR 5.6, `Release & Hotfix`, `Theo dõi Task` | ~10 phút | **Beta / Chờ smoke-test** (`ST-18..24`) | [02 — Leader Mode & Enterprise GitLab](./guides/02-leader-and-enterprise-gitlab.md#2-quy-trình-enterprise--gitlab) |
+| **Đường 4 — Google Bridge & MCP** | PO/PM Hub (Sheets/Docs OAuth PKCE) + Antigravity MCP (`6 tools`, Worktree) | ~10 phút | **Chờ smoke-test thực tế** (`ST-26`, `ST-09`) | [03 — Google Bridge](./guides/03-google-bridge-oauth.md) & [04 — Antigravity MCP Loop](./guides/04-antigravity-mcp-loop.md) |
+
+> Gặp lỗi khi kết nối? Tra nhanh tại [05 — Troubleshooting & Diagnostics](./guides/05-troubleshooting.md).
 
 ---
 
@@ -8,71 +22,60 @@ Tài liệu cài đặt và thiết lập lần đầu cho đồng nghiệp — 
 
 - **Hệ điều hành:** Windows 10 / Windows 11 (64-bit).
 - **Git:** phiên bản `>= 2.38` (hỗ trợ kiểm tra conflict chỉ đọc bằng `git merge-tree`).
-- **Node.js:** **không cần cài** khi dùng bộ cài `.exe` (ứng dụng đã đóng gói sẵn runtime cục bộ).
+- **Node.js:** **không cần cài** khi dùng bộ cài `.exe` (ứng dụng đã đóng gói sẵn runtime cục bộ); cần **Node.js `>= 20`** nếu chạy từ source hoặc dùng MCP server từ repo dev.
 
 ---
 
 ## Bước 1 — Tải bộ cài & Xác thực an toàn (1 phút)
 
 1. Mở trang tải chính thức tại **[Dev Orchestrator Website](https://trunghieudw.github.io/dev-orchestrator/)** hoặc **[GitHub Releases — Latest](https://github.com/trunghieudw/dev-orchestrator/releases/latest)** và tải 3 tệp sau về cùng một thư mục (ví dụ `Downloads`):
-   - `Dev-Orchestrator-Setup-<version>.exe` (bộ cài Windows)
+   - `Dev-Orchestrator-Setup-<version>.exe` (bộ cài Windows NSIS)
    - `SHA256SUMS.txt` (mã kiểm toàn vẹn)
    - `LeTrungHieu-CodeSign.cer` *(tùy chọn — kèm `install-cert.ps1` để tin cậy chữ ký tác giả)*
-2. Mở PowerShell tại thư mục vừa tải và chạy **1 dòng lệnh** đối chiếu SHA-256 trước khi cài:
+2. Mở PowerShell tại thư mục vừa tải và chạy lệnh đối chiếu SHA-256 trước khi cài:
 
 ```powershell
 Get-FileHash .\Dev-Orchestrator-Setup-*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" }; Get-Content .\SHA256SUMS.txt
 ```
 
-3. *(Khuyến nghị — chỉ làm 1 lần)* Cài chứng chỉ công khai `LeTrungHieu-CodeSign.cer` vào **Current User → Trusted Root Certification Authorities** để Windows xác thực chữ ký Authenticode:
+3. *(Khuyến nghị — chỉ làm 1 lần)* Cài chứng chỉ `LeTrungHieu-CodeSign.cer` vào **Current User → Trusted Root Certification Authorities**:
    - **Cách nhanh (PowerShell):** chạy `powershell -ExecutionPolicy Bypass -File .\install-cert.ps1` trong thư mục chứa tệp `.cer`.
    - **Cách thủ công:** click đúp `LeTrungHieu-CodeSign.cer` → **Install Certificate** → **Current User** → **Place all certificates in the following store** → chọn **Trusted Root Certification Authorities** → **Finish**.
-4. Chạy tệp cài đặt `Dev-Orchestrator-Setup-<version>.exe` vừa tải và hoàn tất theo hướng dẫn trên màn hình.
+4. Chạy tệp `Dev-Orchestrator-Setup-<version>.exe` vừa tải và hoàn tất cài đặt.
 
 ---
 
-## Bước 2 — Thiết lập lần đầu (Onboarding Wizard — 2 phút)
+## Bước 2 — Mở Wizard & Lưu trữ dữ liệu cô lập
 
-Ở lần mở đầu tiên, màn hình **Welcome Onboarding** tự hiện ra để kết nối môi trường làm việc:
+Ở lần mở đầu tiên, màn hình **Welcome Onboarding** tự hiện ra (hoặc mở lại bất kỳ lúc nào qua Sidebar → **Kết nối & Repos**).
 
-1. **Lấy Personal Access Token (PAT):**
-   - **Jira Data Center** (`https://jira.company.local`): mở **Profile** (góc trên bên phải) → **Personal Access Tokens** → **Create token** → copy PAT.
-   - **Confluence Data Center** (`https://confluence.company.local`): mở **Profile** → **Personal Access Tokens** → **Create token** → copy PAT.
-2. **Điền cấu hình & kiểm tra kết nối:**
-   - Nhập URL Jira, Jira PAT, URL Confluence, Confluence PAT.
-   - Chọn đường dẫn các thư mục **Git repo cục bộ** (BE/FE) và thư mục lưu Task Pack (mặc định `.ai/tasks`).
-   - Bấm **Test kết nối** từng mục để xác nhận trạng thái xanh, sau đó bấm **Lưu** (ứng dụng tự hot-reload, không cần khởi động lại).
+> **Cam kết bảo mật & sơ đồ lưu trữ (`%USERPROFILE%\.dev-orchestrator\`):**
+> - **100% Local-First · 0 Telemetry:** ứng dụng chỉ lắng nghe `127.0.0.1:3456`, không gửi dữ liệu ra ngoài.
+> - **Tách biệt hoàn toàn khỏi Git repo:** cài đè hoặc nâng cấp `.exe` không làm mất cấu hình hay ghi chú của bạn.
 
-> **Cam kết bảo mật & dữ liệu:**
-> - **100% Local-First · 0 Telemetry:** ứng dụng không gửi bất kỳ dữ liệu theo dõi nào ra ngoài; chỉ kết nối tới máy chủ Jira, Confluence và API do chính bạn cấu hình.
-> - **Chỉ lắng nghe nội bộ (`127.0.0.1:3456`):** không mở cổng ra mạng LAN/WAN và khóa chặt CORS theo loopback.
-> - **Lưu trữ tách biệt:** toàn bộ `.env` (PAT), `workspace.config.json` và `data/*.json` được lưu tại `%USERPROFILE%\.dev-orchestrator\` — **không bị mất khi cập nhật hoặc cài đè phiên bản mới**.
-
----
-
-## Bước 3 — Cấu hình nhanh API Test cho hệ thống SSO (JWT ngắn hạn)
-
-Trong **Task Workspace → tab API Test → Cấu hình môi trường**, thiết lập nhanh cho các hệ thống dùng SSO/JWT hết hạn nhanh:
-
-1. Chọn chế độ xác thực **`Refresh Token (SSO)`** và nhập URL làm mới token (ví dụ `https://sso.company.local/auth/refresh-token`).
-2. Bấm nút **`Dán Token / JSON`** (*Smart Paste*) rồi dán nguyên response JSON đăng nhập hoặc chuỗi `Bearer ...` — ứng dụng tự tách `accessToken`, `refreshToken` và hiển thị đồng hồ đếm ngược hạn JWT.
-3. Bật **`Tự gia hạn khi sắp hết hạn / gặp 401`** để ứng dụng tự xoay vòng token an toàn (có khóa chống gọi trùng) và tự cảnh báo nếu request còn biến `{{...}}` chưa điền giá trị.
+```text
+%USERPROFILE%\.dev-orchestrator\
+├── .env                         # JIRA_PAT, CONFLUENCE_PAT, GITLAB_PAT, GOOGLE_OAUTH_CLIENT_SECRET
+├── workspace.config.json        # Danh sách Git repos, aiTasksRoot, leaderMode (schemaVersion: 2)
+├── secure_storage\
+│   └── google-oauth-vault.enc   # Token Google OAuth mã hóa DPAPI (chỉ khi bật Đường 4)
+├── worktrees\                   # Git worktree cô lập theo task (chỉ khi bật Đường 4 MCP)
+└── data\                        # Toàn bộ JSON cục bộ (schemaVersion: 1/2), Dev Notes, attachments, backups
+```
 
 ---
 
-## Bước 4 — Chạy ngầm, Tự cập nhật & Báo lỗi an toàn
+## Bước 3 — Chạy ngầm, Tự cập nhật & Xuất gói lỗi sạch
 
-- **System Tray & Close-to-Tray:** Khi bấm dấu **`X`** đóng cửa sổ, Dev Orchestrator thu gọn xuống **khay hệ thống (System Tray)** để giữ nguyên đồng hồ bấm giờ, phím tắt ghi chú nhanh toàn cục (`Ctrl+Alt+N` / `Alt+N` mở **Quick Note**) và lịch nhắc **Logwork 9h**. Muốn thoát hẳn, chuột phải vào icon ở khay hệ thống → **Thoát**.
-- **Khởi động cùng Windows & Tự cập nhật:** Mở **Thông tin ứng dụng (`AboutModal`)** ở góc dưới Sidebar (hoặc tab *Đồng bộ & Thông báo* trong Cài đặt) để bật/tắt **Khởi động cùng Windows**, kiểm tra, tải và cài đặt bản cập nhật trực tiếp ngay tại chỗ, và chọn kênh:
-  - **`Stable`** *(mặc định)*: chỉ nhận các bản phát hành chính thức (`latest.yml`).
-  - **`Beta`**: nhận sớm bản thử nghiệm (`beta.yml`); trước khi nâng cấp, ứng dụng tự sao lưu thư mục `data/` (giữ tối đa 5 bản gần nhất).
-- **Báo lỗi an toàn không lộ bí mật:** Khi cần báo sự cố, bấm **`Gói chẩn đoán lỗi (Sạch PAT)`** trong **Thông tin ứng dụng (`AboutModal`)** để sao chép thông tin môi trường + log gần nhất — mọi PAT, token, email và domain nội bộ đều được tự động che ẩn trước khi bạn dán vào GitHub Issue.
+- **System Tray & Phím tắt:** Đóng cửa sổ (`X`) sẽ thu gọn xuống System Tray để giữ đồng hồ bấm giờ, **Quick Note** (`Ctrl+Alt+N` / `Alt+N`), và nhắc **Logwork 9h**. Chuột phải icon khay hệ thống → **Thoát** để tắt hẳn.
+- **Tự cập nhật (`Stable` | `Beta`):** Mở **Thông tin ứng dụng (`AboutModal`)** ở góc dưới Sidebar để kiểm tra, tải và cài bản mới (tự sao lưu `data/` trước khi nâng cấp).
+- **Chẩn đoán sự cố an toàn:** Bấm **`Gói chẩn đoán lỗi (Sạch PAT)`** trong **Thông tin ứng dụng** — mọi PAT, token, email và đường dẫn cá nhân đều được tự động che ẩn trước khi bạn gửi báo lỗi.
 
 ---
 
-## Phụ lục — Chạy nhanh trên macOS (Single-Server Mode)
+## Phụ lục — Chạy từ Source (Windows / macOS)
 
-Trên macOS (chưa có gói `.dmg` ở phiên bản hiện tại), bạn chạy trực tiếp ở chế độ **Single-Server Mode** với **Node.js `>= 20`** và **Git `>= 2.38`**:
+Yêu cầu **Node.js `>= 20`** và **Git `>= 2.38`**:
 
 ```bash
 git clone https://github.com/trunghieudw/dev-orchestrator.git
@@ -82,4 +85,4 @@ npm run build
 npm start
 ```
 
-Sau khi chạy xong, mở trình duyệt tại `http://127.0.0.1:3456`. Toàn bộ cấu hình và dữ liệu cá nhân được lưu cô lập tại `~/.dev-orchestrator/`.
+Mở trình duyệt tại `http://127.0.0.1:3456` (hoặc chạy `npm run demo:start` để xem ngay Demo Mode `ACME-*`).
